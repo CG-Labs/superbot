@@ -659,6 +659,8 @@ async fn main() {
         iso.teammates = teammate_accounts;
     }
     let screen_addr = screen::init_listen_addr(&env("SCREEN_ADDR", "")).unwrap_or_else(|e| exit(e));
+    let screen_public_port = screen::parse_public_port(&env("SCREEN_PUBLIC_PORT", "")).unwrap_or_else(|e| exit(e));
+    screen::init_public_port(screen_public_port);
     let chromium_sandbox = chromium::parse_sandbox(&env("SUPERBOT_CHROMIUM_SANDBOX", "")).unwrap_or_else(|e| exit(e));
     // With per-user accounts each screen runs as its run's account (ADR 0342).
     let screens = paths::child(&data_dir, "screens").and_then(|d| screen::Screens::from_env(d, isolation.is_some()));
@@ -1092,6 +1094,9 @@ async fn main() {
             (false, _) => "off (install Xvfb and openbox to turn them on)".into(),
         }
     );
+    if app.screens.is_some() && app.isolation().is_some() && screen_public_port.is_none() {
+        log_warn!("Screens: their viewers share the app's origin, where a page a Bot's account serves could act as whoever opens it. Serve them on their own port and set SCREEN_PUBLIC_PORT (docs/computer.md, ADR 0351).");
+    }
     // The image's Chromium (ADR 0107); a bash install's Chrome for Testing keeps agent-browser's own choice.
     if let Some(browser) = chromium::browser() {
         if chromium_sandbox {
@@ -3212,9 +3217,19 @@ async fn screen_info(
     Extension(by): Extension<Who>,
     Path(id): Path<String>,
     Query(q): Query<HashMap<String, String>>,
+    headers: axum::http::HeaderMap,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
 ) -> Res {
     // The link gives control of the screen.
     let (bot, _) = need_bot_access(&app, &c, &by, &id, Access::Operate)?;
+    let link = |path: String| {
+        let host = headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
+        let scheme = match setup::scheme(&headers, peer.as_ref().map(|Extension(ConnectInfo(p))| p.ip()), a.trust_forwarded) {
+            "https" => "https",
+            _ => "http",
+        };
+        screen::link(&path, screen::public_port(), host, scheme)
+    };
     let on_machine = !matches!(machines::screens::target(&app, &bot).await, Ok(None));
     let per_teammate = match on_machine {
         true => app.control_plane.get().is_some_and(|cp| cp.teammate_users()) && app.shared_bots() == acl::SharedBots::Isolated,
@@ -3228,7 +3243,7 @@ async fn screen_info(
         None => Err(ApiError(StatusCode::UNAUTHORIZED, "Your session has ended. Sign in again.".into())),
     };
     if let Some(url) = machines::screens::open(&app, &by, &bot, for_user.as_deref(), still).await? {
-        return Ok(Json(json!({ "url": url })));
+        return Ok(Json(json!({ "url": link(url) })));
     }
     let off = || ApiError(StatusCode::NOT_FOUND, "Screens are off on this server. Install Xvfb, openbox, and voxl.".into());
     let screens = app.screens.as_ref().filter(|_| screen::on_path("voxl")).ok_or_else(off)?;
@@ -3256,7 +3271,7 @@ async fn screen_info(
         return Err(ApiError(StatusCode::SERVICE_UNAVAILABLE, "The screen is still starting. Try again in a moment.".into()));
     }
     // The proxy in front serves /screen/<port>/ from that local voxl port (or botd's, piping to an account's).
-    Ok(Json(json!({ "url": format!("/screen/{}/?token={}", info.port, info.token) })))
+    Ok(Json(json!({ "url": link(format!("/screen/{}/?token={}", info.port, info.token)) })))
 }
 
 /// With per-user accounts (ADR 0342): the account `bot`'s screen for `for_user` (None:

@@ -12,7 +12,10 @@ COMPOSE_FILES=(-f "$DIR/docker-compose.yml")
 PROJECT=${SMOKE_PROJECT:-superbot-smoke}
 HTTP_PORT=${SMOKE_HTTP_PORT:-18080}
 HTTPS_PORT=${SMOKE_HTTPS_PORT:-18443}
+SCREEN_PORT=${SMOKE_SCREEN_PORT:-17443}
 BASE="http://127.0.0.1:$HTTP_PORT"
+# The Bots' screens: their own origin, the same host on their own port (ADR 0351).
+SCREENS="http://127.0.0.1:$SCREEN_PORT"
 WORK=$(mktemp -d)
 export SUPERBOT_ENV_FILE="$WORK/.env"
 # Made by load-hermes below; external, so compose down -v leaves it.
@@ -53,11 +56,12 @@ ENV_FILE="$SUPERBOT_ENV_FILE" BACKUP_IDENTITY_FILE="$WORK/init-identity.txt" "$D
 if command -v age-keygen >/dev/null 2>&1; then
   grep -q "^SUPERBOT_BACKUP_AGE_RECIPIENTS='age1" "$SUPERBOT_ENV_FILE" || fail "init.sh made no backup key"
 fi
-grep -Ev '^(SUPERBOT_HTTP_PORT|SUPERBOT_HTTPS_PORT|ALLOWED_HOSTS|SUPERBOT_BACKUP_AGE_RECIPIENTS)=' "$SUPERBOT_ENV_FILE" >"$WORK/env.tmp"
+grep -Ev '^(SUPERBOT_HTTP_PORT|SUPERBOT_HTTPS_PORT|SUPERBOT_SCREEN_PORT|ALLOWED_HOSTS|SUPERBOT_BACKUP_AGE_RECIPIENTS)=' "$SUPERBOT_ENV_FILE" >"$WORK/env.tmp"
 mv "$WORK/env.tmp" "$SUPERBOT_ENV_FILE"
 {
   echo "SUPERBOT_HTTP_PORT=$HTTP_PORT"
   echo "SUPERBOT_HTTPS_PORT=$HTTPS_PORT"
+  echo "SUPERBOT_SCREEN_PORT=$SCREEN_PORT"
   echo "ALLOWED_HOSTS=127.0.0.1:$HTTP_PORT,localhost:$HTTP_PORT"
 } >>"$SUPERBOT_ENV_FILE"
 PASSWORD=$(sed -n "s/^AUTH_PASSWORD='\(.*\)'$/\1/p" "$SUPERBOT_ENV_FILE")
@@ -170,13 +174,13 @@ iso_bot=$(curl -fsS "${AUTH[@]}" -H 'Content-Type: application/json' -d '{"name"
 [[ -n "$iso_bot" ]] || fail "no id for the new Bot"
 iso_screen=$(curl -fsS "${AUTH[@]}" "$BASE/api/bots/$iso_bot/screen") || fail "the Bot's screen didn't start under per-user accounts: $(dc logs --no-color botd | grep -i screen | tail -5)"
 iso_url=$(sed -n 's/.*"url":"\([^"]*\)".*/\1/p' <<<"$iso_screen")
-[[ "$iso_url" =~ ^/screen/(69[0-9][0-9])/\?token=([0-9a-f]{32})$ ]] || fail "unexpected screen link: $iso_screen"
+[[ "$iso_url" =~ ^$SCREENS/screen/(69[0-9][0-9])/\?token=([0-9a-f]{32})$ ]] || fail "the screen link isn't on the screens' own origin: $iso_screen"
 iso_port=${BASH_REMATCH[1]} iso_token=${BASH_REMATCH[2]}
 [[ -z "${GITHUB_ACTIONS:-}" ]] || echo "::add-mask::$iso_token"
-grep -qi '<html' <<<"$(curl -fsS "$BASE$iso_url")" || fail "Caddy didn't serve the account's screen at $BASE/screen/$iso_port/"
+grep -qi '<html' <<<"$(curl -fsS "$iso_url")" || fail "Caddy didn't serve the account's screen at $SCREENS/screen/$iso_port/"
 iso_ws() {
   curl -s -o /dev/null -m 3 -w '%{http_code}' -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
-    -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' "$BASE/screen/$iso_port/ws?token=$1" || true
+    -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' "$SCREENS/screen/$iso_port/ws?token=$1" || true
 }
 [[ $(iso_ws "$iso_token") == 101 ]] || fail "the account's screen's live stream didn't open through Caddy"
 [[ $(iso_ws "$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')") == 401 ]] || fail "the account's screen's live stream opened with a wrong token"
@@ -334,15 +338,19 @@ bot_id=$(curl -fsS "${AUTH[@]}" -H 'Content-Type: application/json' -d '{"name":
 [[ -n "$bot_id" ]] || fail "no id for the new Bot"
 screen=$(curl -fsS "${AUTH[@]}" "$BASE/api/bots/$bot_id/screen") || fail "the Bot's screen didn't start"
 url=$(sed -n 's/.*"url":"\([^"]*\)".*/\1/p' <<<"$screen")
-[[ "$url" =~ ^/screen/(69[0-9][0-9])/\?token=([0-9a-f]{32})$ ]] || fail "unexpected screen link: $screen"
+[[ "$url" =~ ^$SCREENS/screen/(69[0-9][0-9])/\?token=([0-9a-f]{32})$ ]] || fail "the screen link isn't on the screens' own origin: $screen"
 port=${BASH_REMATCH[1]} token=${BASH_REMATCH[2]}
 [[ -z "${GITHUB_ACTIONS:-}" ]] || echo "::add-mask::$token"
 display=":$((port - 6800))"
-expect_code 200 "$BASE$url"
-grep -qi '<html' <<<"$(curl -fsS "$BASE$url")" || fail "Caddy didn't serve the screen's viewer at $BASE/screen/$port/"
+expect_code 200 "$url"
+grep -qi '<html' <<<"$(curl -fsS "$url")" || fail "Caddy didn't serve the screen's viewer at $SCREENS/screen/$port/"
+# The app's origin never serves a viewer, and the screens' origin serves nothing else.
+if grep -q '<script src="client.js">' <<<"$(curl -s "$BASE/screen/$port/?token=$token")"; then fail "the app's own origin served a screen"; fi
+expect_code 404 "$SCREENS/api/state"
+grep -qi '^referrer-policy: no-referrer' <<<"$(curl -fsSI "$url")" || fail "the screen's viewer has no Referrer-Policy: no-referrer"
 ws_code() { # The viewer's live stream, opened through Caddy with the given token.
   curl -s -o /dev/null -m 3 -w '%{http_code}' -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
-    -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' "$BASE/screen/$port/ws?token=$1" || true
+    -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' "$SCREENS/screen/$port/ws?token=$1" || true
 }
 [[ $(ws_code "$token") == 101 ]] || fail "the screen's live stream didn't open through Caddy"
 [[ $(ws_code "$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')") == 401 ]] || fail "the screen's live stream opened with a wrong token"

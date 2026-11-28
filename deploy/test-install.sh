@@ -432,11 +432,28 @@ grep -q 'Could not install the Bots. computer' "$T/err" || fail "a failed comput
 rm "$shim/share/install-computer.sh"
 if ! run_computer; then fail "a release without install-computer.sh stopped the installer"; fi
 grep -q 'this release has no install-computer.sh' "$T/err" || fail "a release without install-computer.sh didn't warn"
+ok "the Bots' computer (Xvfb, Openbox, voxl) is installed when missing, skipped with --no-computer, or without install-computer.sh"
+
+# Screens have their own origin (docs/adr/0351-screens-on-their-own-origin.md): the app's site never
+# serves /screen/, and the screens' site on SCREEN_PORT serves only /screen/69xx/, with no cookies
+# passed on or set.
 caddy_out=$(render_caddyfile bots.example.com 127.0.0.1:3000 "" "")
-grep -qxF $'\t@screen path_regexp screen ^/screen/(69[0-9][0-9])/' <<<"$caddy_out" || fail "the Caddyfile has no /screen/ route"
-grep -qxF $'\t\treverse_proxy 127.0.0.1:{re.screen.1} {' <<<"$caddy_out" || fail "/screen/ doesn't go to voxl on loopback"
-grep -qxF $'\t\t\theader_up -Cookie' <<<"$caddy_out" || fail "/screen/ passes the app's session cookie to voxl"
-[[ "$(grep -n '@screen path_regexp' <<<"$caddy_out" | cut -d: -f1)" -lt "$(grep -n '^	handle {' <<<"$caddy_out" | cut -d: -f1)" ]] || fail "/screen/ comes after the catch-all"
-ok "the Bots' computer (Xvfb, Openbox, voxl) is installed when missing, skipped with --no-computer, and /screen/ is routed"
+app_site=$(sed -n '/^bots.example.com {$/,/^}$/p' <<<"$caddy_out")
+screen_site=$(sed -n '/^bots.example.com:7443 {$/,/^}$/p' <<<"$caddy_out")
+[[ -n "$app_site" && -n "$screen_site" ]] || { printf '%s\n' "$caddy_out" >&2; fail "the Caddyfile has no app site and screens' site on 7443"; }
+if grep -q 'screen' <<<"$app_site"; then fail "the app's own origin still serves /screen/"; fi
+grep -qxF $'\t@screen path_regexp screen ^/screen/(69[0-9][0-9])/' <<<"$screen_site" || fail "the screens' site has no /screen/ route"
+grep -qxF $'\t\treverse_proxy 127.0.0.1:{re.screen.1} {' <<<"$screen_site" || fail "/screen/ doesn't go to voxl on loopback"
+for want in 'header_up -Cookie' 'header_down -Set-Cookie' 'header_down -Clear-Site-Data' 'header_down Referrer-Policy no-referrer'; do
+  grep -qxF $'\t\t\t'"$want" <<<"$screen_site" || fail "the screens' site is missing $want"
+done
+grep -qxF $'\t\trespond 404' <<<"$screen_site" || fail "the screens' site serves more than /screen/"
+[[ "$(render_caddyfile :18090 127.0.0.1:3999 "" "" "" 6443 | grep -c '^:6443 {$')" == 1 ]] || fail "a bare :port site has no screens' site on --screen-port"
+grep -q -- '--screen-port' <<<"$(usage)" || fail "the help doesn't list --screen-port"
+(parse_args --screen-port 6443 && [[ "$SCREEN_PORT" == 6443 ]]) || fail "--screen-port was not read"
+for bad in 0 443 80 65536 abc; do
+  if (parse_args --screen-port "$bad") 2>/dev/null; then fail "--screen-port $bad was accepted"; fi
+done
+ok "screens are served on their own origin (--screen-port, default 7443), never the app's, and with no cookies"
 
 echo "all install checks passed"

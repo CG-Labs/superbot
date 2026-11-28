@@ -21,6 +21,9 @@ WITH_HERMES=false
 # The Bots' computer (docs/computer.md): Xvfb, Openbox, voxl and the browser tools, installed by
 # deploy/install-computer.sh unless --no-computer, so the app can show a Bot's screen.
 WITH_COMPUTER=true
+# The Bots' screens are served on DOMAIN at this port, their own origin, never the app's
+# (docs/adr/0351-screens-on-their-own-origin.md).
+SCREEN_PORT=7443
 LICENSE_FILE=""
 # Off-host copies of server backups (docs/adr/0109-server-backups-off-the-host.md). Empty:
 # .env keeps what it has. The keys come from the installer's environment, never flags:
@@ -155,7 +158,7 @@ Usage: install.sh [options]
   --branch NAME       Git branch (default: main)
   --source-dir PATH   Use a local checkout instead of cloning
   --upgrade           git pull + rebuild + restart
-  --ufw               Enable UFW (allow 22, 80, 443)
+  --ufw               Enable UFW (allow 22, 80, 443 and --screen-port)
   --no-backup         Skip daily DATA_DIR backup timer
   --backup-s3-endpoint URL, --backup-s3-bucket NAME
                       Copy server backups off this host to S3-compatible storage (ADR 0109).
@@ -197,6 +200,8 @@ Usage: install.sh [options]
   --no-client         Skip building the web client (served at /app/)
   --no-computer       Don't install the Bots' computer (Xvfb, Openbox, voxl, agent-browser, Chrome;
                       deploy/install-computer.sh). Without it the app can't show a Bot's screen
+  --screen-port PORT  Serve Bots' screens on --domain at this HTTPS port, their own origin apart
+                      from the app's (default 7443). Open it in your firewall
   --offline BUNDLE    Install or upgrade (with --upgrade) from an offline bundle made by
                       deploy/offline-bundle.sh, with no network: no apt, git, curl, cargo, npm
                       or certificate authority. Needs the system packages already installed
@@ -263,6 +268,7 @@ parse_args() {
       --no-isolation) ISOLATION_MODE=off; shift ;;
       --no-client) BUILD_CLIENT=false; shift ;;
       --no-computer) WITH_COMPUTER=false; shift ;;
+      --screen-port) SCREEN_PORT=$2; shift 2 ;;
       --offline) OFFLINE_BUNDLE=$2; shift 2 ;;
       --bundle-sha256) OFFLINE_BUNDLE_SHA256=$2; shift 2 ;;
       --hermes-bundle) HERMES_BUNDLE=$2; shift 2 ;;
@@ -281,6 +287,8 @@ parse_args() {
       *) die "Unknown option: $1" ;;
     esac
   done
+  [[ "$SCREEN_PORT" =~ ^[1-9][0-9]{0,4}$ && "$SCREEN_PORT" -le 65535 && "$SCREEN_PORT" != 80 && "$SCREEN_PORT" != 443 ]] \
+    || die "--screen-port must be a port number other than 80 and 443, such as 7443, not \"$SCREEN_PORT\""
 }
 
 prompt_missing() {
@@ -840,6 +848,8 @@ configure_env() {
   if [[ -n "$DOMAIN" ]]; then
     set_env_var "$env_file" ALLOWED_HOSTS "$DOMAIN"
     set_env_var "$env_file" CORS_ORIGINS "https://${DOMAIN}"
+    # botd links screens to the Caddy site render_caddyfile serves on this port.
+    set_env_var "$env_file" SCREEN_PUBLIC_PORT "$SCREEN_PORT"
   fi
 
   if ! grep -q '^AUTH_PASSWORD=.' "$env_file" && ! grep -q '^AUTH_PASSWORD_FILE=.' "$env_file"; then
@@ -1604,9 +1614,10 @@ install_computer() {
 # client at /app/ when CLIENT_ROOT is set; everything else (/console/, /login, /api, the
 # /api/events SSE stream, /healthz, the /status page) goes to botd, which also has the landing built in.
 # With TLS_DIR (an operator's certificate there), Caddy serves it and never asks a CA for one or
-# staples OCSP, so it makes no outbound calls (docs/adr/0128-air-gapped-self-host.md).
+# staples OCSP, so it makes no outbound calls (docs/adr/0128-air-gapped-self-host.md). The Bots'
+# screens get a site of their own on SCREEN_PORT (default $SCREEN_PORT).
 render_caddyfile() {
-  local site=$1 upstream=$2 client_root=${3:-} site_root=${4:-} tls_dir=${5:-}
+  local site=$1 upstream=$2 client_root=${3:-} site_root=${4:-} tls_dir=${5:-} screen_port=${6:-$SCREEN_PORT}
   if [[ -n "$tls_dir" ]]; then
     printf '{\n\tauto_https disable_certs\n\tocsp_stapling off\n}\n\n'
   fi
@@ -1653,16 +1664,6 @@ CADDY
 CADDY
   fi
   cat <<CADDY
-	# Bots' screens (docs/computer.md): /screen/<port>/ is that screen's voxl viewer on loopback.
-	# Its own token guards it. The app's session cookie stays here: a viewer never needs it, and
-	# a port a Bot's account listens on must never see it (docs/adr/0342-per-user-screens-on-one-server.md).
-	@screen path_regexp screen ^/screen/(69[0-9][0-9])/
-	handle @screen {
-		uri strip_prefix /screen/{re.screen.1}
-		reverse_proxy 127.0.0.1:{re.screen.1} {
-			header_up -Cookie
-		}
-	}
 	handle {
 		reverse_proxy ${upstream} {
 			flush_interval -1
@@ -1670,6 +1671,38 @@ CADDY
 	}
 }
 CADDY
+  printf '\n%s {\n' "$(screen_site "$site" "$screen_port")"
+  if [[ -n "$tls_dir" ]]; then
+    printf '\ttls %s/cert.pem %s/key.pem\n' "$tls_dir" "$tls_dir"
+  fi
+  cat <<'CADDY'
+	# Bots' screens (docs/computer.md): /screen/<port>/ is that screen's voxl viewer on loopback,
+	# guarded by its own token. They have this origin, never the app's: a port a Bot's account
+	# listens on serves what it likes, and here that can't run as the app or with its session
+	# (docs/adr/0351-screens-on-their-own-origin.md). Cookies are neither passed on nor set.
+	@screen path_regexp screen ^/screen/(69[0-9][0-9])/
+	handle @screen {
+		uri strip_prefix /screen/{re.screen.1}
+		reverse_proxy 127.0.0.1:{re.screen.1} {
+			header_up -Cookie
+			header_down -Set-Cookie
+			header_down -Clear-Site-Data
+			header_down Referrer-Policy no-referrer
+			header_down Cross-Origin-Opener-Policy same-origin
+			header_down X-Content-Type-Options nosniff
+		}
+	}
+	handle {
+		respond 404
+	}
+}
+CADDY
+}
+
+# The screens' Caddy site: SITE's host name (none for a bare ":port") on SCREEN_PORT.
+screen_site() {
+  local site=$1 port=$2
+  printf '%s:%s\n' "${site%:*}" "$port"
 }
 
 client_installed() {
@@ -1694,7 +1727,7 @@ install_caddy() {
   fi
   log "Installing Caddy"
   if [[ "$DRY_RUN" == true ]]; then
-    log "[dry-run] would write /etc/caddy/Caddyfile for $DOMAIN: ${site_root:+landing page at / from $site_root, }${client_root:+web client at /app/ from $client_root, }everything else to botd on 127.0.0.1:3000"
+    log "[dry-run] would write /etc/caddy/Caddyfile for $DOMAIN: ${site_root:+landing page at / from $site_root, }${client_root:+web client at /app/ from $client_root, }everything else to botd on 127.0.0.1:3000, and Bots' screens on port $SCREEN_PORT"
     [[ -z "$TLS_CERT" ]] || log "[dry-run] would serve $DOMAIN with the certificate in $TLS_CERT (copied to $TLS_DIR), never asking a CA"
     return
   fi
@@ -1713,6 +1746,7 @@ install_caddy() {
   render_caddyfile "$DOMAIN" 127.0.0.1:3000 "$client_root" "$site_root" "$tls_dir" >/etc/caddy/Caddyfile
   systemctl enable caddy
   systemctl reload caddy || systemctl restart caddy
+  log "Bots' screens are served at https://$DOMAIN:$SCREEN_PORT/screen/: open TCP port $SCREEN_PORT in your firewall, as for 443"
 }
 
 configure_ufw() {
@@ -1727,6 +1761,7 @@ configure_ufw() {
   ufw allow 22/tcp
   ufw allow 80/tcp
   ufw allow 443/tcp
+  ufw allow "$SCREEN_PORT/tcp"
   ufw --force enable
 }
 
@@ -1868,7 +1903,7 @@ next_env_settings() {
   local env_file=$1 home=$2 key policy
   NEXT_ENV_SETTINGS=(--set HOST=127.0.0.1 --set PORT=3000 --set "DATA_DIR=$home/superbot/data" --set "WORKSPACE_DIR=$home/superbot/workspace")
   [[ "$TESTING_MODE_ON" != true ]] || NEXT_ENV_SETTINGS+=(--set TESTING_MODE=on)
-  [[ -z "$DOMAIN" ]] || NEXT_ENV_SETTINGS+=(--set "ALLOWED_HOSTS=$DOMAIN" --set "CORS_ORIGINS=https://${DOMAIN}")
+  [[ -z "$DOMAIN" ]] || NEXT_ENV_SETTINGS+=(--set "ALLOWED_HOSTS=$DOMAIN" --set "CORS_ORIGINS=https://${DOMAIN}" --set "SCREEN_PUBLIC_PORT=$SCREEN_PORT")
   if ! grep -q '^AUTH_PASSWORD=.' "$env_file" && ! grep -q '^AUTH_PASSWORD_FILE=.' "$env_file"; then
     NEXT_ENV_SETTINGS+=(--set AUTH_PASSWORD=made-by-the-installer)
   fi

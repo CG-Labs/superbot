@@ -33,22 +33,35 @@
 		try_files {path} /index.html
 		file_server
 	}
-	# Bots' screens (docs/computer.md): /screen/<port>/ is that screen's viewer in the botd
-	# container, which listens there with SCREEN_ADDR=0.0.0.0. Its own token guards it. The
-	# app's session cookie stays here: a viewer never needs it, and a port a Bot's account
-	# listens on must never see it (docs/adr/0342-per-user-screens-on-one-server.md).
-	@screen path_regexp screen ^/screen/(69[0-9][0-9])/
-	handle @screen {
-		uri strip_prefix /screen/{re.screen.1}
-		reverse_proxy botd:{re.screen.1} {
-			header_up -Cookie
-		}
-	}
 	# Everything else: botd's console at /console/, /login, /api, /healthz, /status.
 	handle {
 		reverse_proxy botd:3000 {
 			# /api/events is an SSE stream: never buffer.
 			flush_interval -1
 		}
+	}
+}
+
+# SUPERBOT_SCREEN_SITE is the same host name on its own port (":7443" with no domain).
+{$SUPERBOT_SCREEN_SITE} {
+	# Bots' screens (docs/computer.md): /screen/<port>/ is that screen's viewer in the botd
+	# container, which listens there with SCREEN_ADDR=0.0.0.0, guarded by its own token. They
+	# have this origin, never the app's: a port a Bot's account listens on serves what it likes,
+	# and here that can't run as the app or with its session
+	# (docs/adr/0351-screens-on-their-own-origin.md). Cookies are neither passed on nor set.
+	@screen path_regexp screen ^/screen/(69[0-9][0-9])/
+	handle @screen {
+		uri strip_prefix /screen/{re.screen.1}
+		reverse_proxy botd:{re.screen.1} {
+			header_up -Cookie
+			header_down -Set-Cookie
+			header_down -Clear-Site-Data
+			header_down Referrer-Policy no-referrer
+			header_down Cross-Origin-Opener-Policy same-origin
+			header_down X-Content-Type-Options nosniff
+		}
+	}
+	handle {
+		respond 404
 	}
 }

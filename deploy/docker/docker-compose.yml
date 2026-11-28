@@ -37,6 +37,9 @@ services:
       # Each checks its own token. With per-user accounts botd holds these ports and pipes each view
       # to the account's own viewer on loopback (docs/computer.md).
       SCREEN_ADDR: 0.0.0.0
+      # Caddy serves the screens on this port, their own origin apart from the app's
+      # (docs/adr/0351-screens-on-their-own-origin.md); botd links them there.
+      SCREEN_PUBLIC_PORT: ${SUPERBOT_SCREEN_PORT:-7443}
       # Where the backup sidecar writes archives, which botd copies off the host when
       # SERVER_BACKUP_S3_BUCKET is set in .env (docs/adr/0109-server-backups-off-the-host.md).
       BACKUP_DIR: /backups
@@ -81,10 +84,13 @@ services:
     environment:
       # A hostname gets automatic HTTPS (Let's Encrypt); ":80" serves plain HTTP for localhost.
       SUPERBOT_SITE: ${SUPERBOT_DOMAIN:-:80}
+      # The Bots' screens: the same host on a port of their own (plain HTTP with no domain).
+      SUPERBOT_SCREEN_SITE: ${SUPERBOT_DOMAIN:-}:7443
     ports:
       - "${SUPERBOT_BIND:-127.0.0.1}:${SUPERBOT_HTTP_PORT:-80}:80"
       - "${SUPERBOT_BIND:-127.0.0.1}:${SUPERBOT_HTTPS_PORT:-443}:443"
       - "${SUPERBOT_BIND:-127.0.0.1}:${SUPERBOT_HTTPS_PORT:-443}:443/udp"
+      - "${SUPERBOT_BIND:-127.0.0.1}:${SUPERBOT_SCREEN_PORT:-7443}:7443"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data

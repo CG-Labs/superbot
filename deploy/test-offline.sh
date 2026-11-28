@@ -1628,7 +1628,7 @@ out=$(SERVER_BACKUP_S3_SECRET_ACCESS_KEY=s3-secret-9f1c mcheck ok DOMAIN=bot.cor
   BACKUP_S3_ENDPOINT=https://s3.corp.example BACKUP_S3_REGION=eu-west-2 BACKUP_OFF_HOST=on BACKUP_ENCRYPTION=required BACKUP_AGE_GENERATE=true \
   DATABASE_ENCRYPTION=required ISOLATION_MODE=off MACHINE_HERMES_BUNDLE_VALUE=/srv/b/hermes.tar.gz) || fail "a good settings check with flags stopped the install: $out"
 given=$(cat "$T/mbundle/args")
-for want in ALLOWED_HOSTS=bot.corp.example CORS_ORIGINS=https://bot.corp.example TESTING_MODE=on SERVER_BACKUP_S3_ENDPOINT=https://s3.corp.example \
+for want in ALLOWED_HOSTS=bot.corp.example CORS_ORIGINS=https://bot.corp.example SCREEN_PUBLIC_PORT=7443 TESTING_MODE=on SERVER_BACKUP_S3_ENDPOINT=https://s3.corp.example \
   SERVER_BACKUP_S3_BUCKET=sb-backups SERVER_BACKUP_S3_REGION=eu-west-2 SERVER_BACKUP_S3_SECRET_ACCESS_KEY=given-to-the-installer \
   SERVER_BACKUP_S3_SECRET_ACCESS_KEY_FILE= SERVER_BACKUP_OFF_HOST=on SUPERBOT_BACKUP_ENCRYPTION=required \
   SUPERBOT_BACKUP_AGE_RECIPIENTS=made-by-the-installer SUPERBOT_DATABASE_ENCRYPTION=required ISOLATION=off MACHINE_HERMES_BUNDLE=/srv/b/hermes.tar.gz; do

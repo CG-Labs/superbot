@@ -253,6 +253,7 @@ pub fn check(var: &dyn Fn(&str) -> String, names: &[String], process: &dyn Secre
         _ => r.skip("Teammates' accounts", "isolation and shared Bots"),
     }
     r.judge("Screen viewers", false, screen::init_listen_addr(&var("SCREEN_ADDR")));
+    r.judge("Screens' own port", false, screen::parse_public_port(&var("SCREEN_PUBLIC_PORT")));
     r.judge("Chromium sandbox", false, chromium::parse_sandbox(&var("SUPERBOT_CHROMIUM_SANDBOX")));
     r.judge("Runs at once", false, slots::parse_cap(&var("MAX_CONCURRENT_RUNS")));
     r.judge("Approval hook test timeout", false, runner::test_hook_secs(&var(runner::TEST_HOOK_TIMEOUT)));
