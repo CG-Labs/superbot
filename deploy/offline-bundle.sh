@@ -286,7 +286,7 @@ cmd_build() {
     OCI_TOOL=$(find_oci "$bin_dir/superbot-oci") \
       || die "No superbot-oci runs on this machine to copy the images' signatures ($bin_dir/superbot-oci is for $arch): set SUPERBOT_OCI to one built for $(uname -m)"
   fi
-  for f in "${DEPLOY_FILES[@]}" install.sh offline-bundle.sh; do
+  for f in "${DEPLOY_FILES[@]}" "${OPTIONAL_DEPLOY_FILES[@]}" install.sh offline-bundle.sh; do
     install -m "$(script_mode "$f")" "$root/deploy/$f" "$stage/deploy/$f"
   done
   for f in "${DOCKER_FILES[@]}"; do

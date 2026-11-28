@@ -121,7 +121,10 @@ BUILD_CLIENT=true
 # Exit status when everything else installed but this run's web client did not.
 CLIENT_NOT_INSTALLED_EXIT=3
 CLIENT_NOT_INSTALLED=""
-DEPLOY_FILES=(superbot.service superbot-backup.sh superbot-restore.sh superbot-backup.service superbot-backup.timer superbot-userctl.sh hermes-share.sh install-computer.sh)
+DEPLOY_FILES=(superbot.service superbot-backup.sh superbot-restore.sh superbot-backup.service superbot-backup.timer superbot-userctl.sh hermes-share.sh)
+# Staged with them when the source has them, never required: offline bundles made before a file
+# was added must still install and roll back.
+OPTIONAL_DEPLOY_FILES=(install-computer.sh)
 # Per-user accounts (docs/adr/0037-per-user-unix-accounts.md): "" keeps what root set up last.
 ISOLATION_MODE=""
 # Unset: the one in root's isolation.conf, else /srv/superbot/users (isolation_dir).
@@ -349,6 +352,15 @@ install_trusted_files() {
     [[ -f "$src/$f" ]] || die "Missing deploy template: $src/$f"
     install -m 0644 -o root -g root "$src/$f" "$dest/$f"
   done
+  for f in "${OPTIONAL_DEPLOY_FILES[@]}"; do
+    if [[ -f "$src/$f" ]]; then
+      install -m 0644 -o root -g root "$src/$f" "$dest/$f"
+    else
+      # A copy left from a newer release would run with this one.
+      rm -f "$dest/$f"
+      warn "No deploy/$f in this release: skipping it"
+    fi
+  done
 }
 
 # Local checkout: copy its deploy/ (same trust as this script).
@@ -370,7 +382,7 @@ stage_trusted_deploy() {
     src=$(realpath -m "$INSTALL_DIR")
     assert_not_service_owned "$src"
     assert_not_service_owned "$src/deploy"
-    for f in "${DEPLOY_FILES[@]}"; do
+    for f in "${DEPLOY_FILES[@]}" "${OPTIONAL_DEPLOY_FILES[@]}"; do
       assert_not_service_owned "$src/deploy/$f"
     done
     if [[ "$DRY_RUN" == true ]]; then
@@ -393,6 +405,9 @@ stage_trusted_deploy() {
   tmp=$(mktemp -d)
   for f in "${DEPLOY_FILES[@]}"; do
     git --git-dir="$git_dir" show "$rev:deploy/$f" >"$tmp/$f" || die "Missing deploy/$f at $REPO_URL@$rev"
+  done
+  for f in "${OPTIONAL_DEPLOY_FILES[@]}"; do
+    git --git-dir="$git_dir" show "$rev:deploy/$f" >"$tmp/$f" 2>/dev/null || rm -f "$tmp/$f"
   done
   install_trusted_files "$tmp" "$dest"
   rm -rf "$tmp"
@@ -1570,6 +1585,8 @@ install_computer() {
   missing=$(computer_missing)
   if [[ -z "$missing" ]]; then
     log "The Bots' computer is installed ($COMPUTER_TOOLS)"
+  elif [[ ! -f "$script" ]]; then
+    warn "The Bots' computer isn't installed ($missing missing) and this release has no install-computer.sh, so the app can't show a Bot's screen (docs/computer.md)"
   else
     log "Installing the Bots' computer (missing: $missing); building voxl takes a few minutes"
     sh "$script" "$SUPERBOT_USER" >&2 || warn "Could not install the Bots' computer: the app can't show a Bot's screen. Fix it and run: sudo sh $script $SUPERBOT_USER"

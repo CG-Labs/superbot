@@ -66,7 +66,7 @@ export SUPERBOT_INSTALL_NO_MAIN=1
 source "$1"
 shift
 for f in need_root detect_source_dir ensure_user install_packages install_node install_rustup_user sync_repo \
-  stage_trusted_deploy build_botd install_site configure_env ensure_master_key install_hermes install_systemd \
+  stage_trusted_deploy build_botd install_site configure_env install_computer ensure_master_key install_hermes install_systemd \
   install_backup install_caddy configure_ufw; do
   eval "$f() { :; }"
 done
@@ -388,7 +388,8 @@ ok "--source-dir keeps .env, data, the workspace, backups and every state path .
 # The Bots' computer: the installer runs deploy/install-computer.sh from its root-owned copy so the app
 # can show a Bot's screen (screen.rs wants Xvfb and openbox on PATH, and voxl for the viewer), the
 # Caddyfile routes /screen/<port>/ to voxl, and --no-computer skips it.
-printf '%s\n' "${DEPLOY_FILES[@]}" | grep -qx install-computer.sh || fail "install-computer.sh isn't a trusted deploy file"
+printf '%s\n' "${OPTIONAL_DEPLOY_FILES[@]}" | grep -qx install-computer.sh || fail "install-computer.sh isn't a trusted deploy file"
+if printf '%s\n' "${DEPLOY_FILES[@]}" | grep -qx install-computer.sh; then fail "install-computer.sh is required, so older offline bundles are refused"; fi
 [[ -f "$DIR/install-computer.sh" ]] || fail "deploy/install-computer.sh is missing"
 for want in xvfb openbox voxl; do
   grep -qi "$want" "$DIR/install-computer.sh" || fail "install-computer.sh no longer installs $want"
@@ -428,6 +429,9 @@ grep -q 'the app can.t show a Bot.s screen' "$T/err" || fail "an offline install
 printf '#!/bin/sh\nexit 1\n' >"$shim/share/install-computer.sh"
 if ! (SUPERBOT_USER=ci-user DRY_RUN=false OFFLINE_BUNDLE="" PATH="$shim/bin:/usr/bin:/bin" install_computer) >"$T/out" 2>"$T/err"; then fail "a failed computer install stopped the installer"; fi
 grep -q 'Could not install the Bots. computer' "$T/err" || fail "a failed computer install didn't warn"
+rm "$shim/share/install-computer.sh"
+if ! run_computer; then fail "a release without install-computer.sh stopped the installer"; fi
+grep -q 'this release has no install-computer.sh' "$T/err" || fail "a release without install-computer.sh didn't warn"
 caddy_out=$(render_caddyfile bots.example.com 127.0.0.1:3000 "" "")
 grep -qxF $'\t@screen path_regexp screen ^/screen/(69[0-9][0-9])/' <<<"$caddy_out" || fail "the Caddyfile has no /screen/ route"
 grep -qxF $'\t\treverse_proxy 127.0.0.1:{re.screen.1} {' <<<"$caddy_out" || fail "/screen/ doesn't go to voxl on loopback"
