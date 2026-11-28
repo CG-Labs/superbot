@@ -435,7 +435,7 @@ Without a store, archives stay on the host: the installer's summary, botd's log,
 
 ## Computer / screens
 
-For Xvfb, browser automation, and live screens, run [`install-computer.sh`](install-computer.sh) after the base install.
+`install.sh` installs the Bots' computer (Xvfb, Openbox, voxl, agent-browser with Chrome, agent-desktop) when any of them is missing, so the app can show a Bot's screen, and its Caddyfile routes `/screen/<port>/` to voxl on loopback. Building voxl takes a few minutes. `--no-computer` skips it (screens stay off; botd says `Screens: off`). A failure there only warns. With `--offline` nothing is downloaded: install `xvfb` and `openbox` from your mirror and put `voxl` on `PATH` (the installer warns while they are missing). To install or update it by hand, run [`install-computer.sh`](install-computer.sh) as root.
 
 ## Audit log retention
 

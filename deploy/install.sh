@@ -18,6 +18,9 @@ UPGRADE=false
 DRY_RUN=false
 INTERACTIVE=true
 WITH_HERMES=false
+# The Bots' computer (docs/computer.md): Xvfb, Openbox, voxl and the browser tools, installed by
+# deploy/install-computer.sh unless --no-computer, so the app can show a Bot's screen.
+WITH_COMPUTER=true
 LICENSE_FILE=""
 # Off-host copies of server backups (docs/adr/0109-server-backups-off-the-host.md). Empty:
 # .env keeps what it has. The keys come from the installer's environment, never flags:
@@ -118,7 +121,7 @@ BUILD_CLIENT=true
 # Exit status when everything else installed but this run's web client did not.
 CLIENT_NOT_INSTALLED_EXIT=3
 CLIENT_NOT_INSTALLED=""
-DEPLOY_FILES=(superbot.service superbot-backup.sh superbot-restore.sh superbot-backup.service superbot-backup.timer superbot-userctl.sh hermes-share.sh)
+DEPLOY_FILES=(superbot.service superbot-backup.sh superbot-restore.sh superbot-backup.service superbot-backup.timer superbot-userctl.sh hermes-share.sh install-computer.sh)
 # Per-user accounts (docs/adr/0037-per-user-unix-accounts.md): "" keeps what root set up last.
 ISOLATION_MODE=""
 # Unset: the one in root's isolation.conf, else /srv/superbot/users (isolation_dir).
@@ -189,6 +192,8 @@ Usage: install.sh [options]
                       where their folders go (default /srv/superbot/users)
   --no-isolation      Turn that off (accounts and their folders are kept)
   --no-client         Skip building the web client (served at /app/)
+  --no-computer       Don't install the Bots' computer (Xvfb, Openbox, voxl, agent-browser, Chrome;
+                      deploy/install-computer.sh). Without it the app can't show a Bot's screen
   --offline BUNDLE    Install or upgrade (with --upgrade) from an offline bundle made by
                       deploy/offline-bundle.sh, with no network: no apt, git, curl, cargo, npm
                       or certificate authority. Needs the system packages already installed
@@ -254,6 +259,7 @@ parse_args() {
       --isolation) ISOLATION_MODE=users; shift ;;
       --no-isolation) ISOLATION_MODE=off; shift ;;
       --no-client) BUILD_CLIENT=false; shift ;;
+      --no-computer) WITH_COMPUTER=false; shift ;;
       --offline) OFFLINE_BUNDLE=$2; shift 2 ;;
       --bundle-sha256) OFFLINE_BUNDLE_SHA256=$2; shift 2 ;;
       --hermes-bundle) HERMES_BUNDLE=$2; shift 2 ;;
@@ -1532,6 +1538,51 @@ install_backup() {
   systemctl enable --now superbot-backup.timer
 }
 
+# Programs the app's screens need on PATH (screen.rs: Xvfb and openbox; voxl is the viewer) and the
+# ones Bots drive them with. Space-separated, as `command -v` takes them.
+COMPUTER_TOOLS="Xvfb openbox voxl agent-browser agent-desktop"
+
+computer_missing() {
+  local c missing=()
+  for c in $COMPUTER_TOOLS; do
+    command -v "$c" >/dev/null 2>&1 || missing+=("$c")
+  done
+  printf '%s\n' "${missing[*]:-}"
+}
+
+# The Bots' computer, from the root-owned copy of deploy/install-computer.sh that stage_trusted_deploy
+# made (never the checkout, which SUPERBOT_USER can write). Idempotent, and only run when a program
+# is missing: a rerun of the script by hand updates the pinned versions. A failure warns, since
+# botd and its Bots run without screens.
+install_computer() {
+  local missing script
+  [[ "$WITH_COMPUTER" == true ]] || { log "Skipping the Bots' computer (--no-computer): the app can't show a Bot's screen"; return; }
+  if [[ -n "$OFFLINE_BUNDLE" ]]; then
+    missing=$(computer_missing)
+    [[ -z "$missing" ]] || warn "Offline: the Bots' computer isn't installed ($missing missing), so the app can't show a Bot's screen. Install xvfb and openbox from your mirror, plus voxl (docs/computer.md)"
+    return
+  fi
+  script="$(trusted_deploy_dir)/install-computer.sh"
+  if [[ "$DRY_RUN" == true ]]; then
+    log "[dry-run] would run $script $SUPERBOT_USER for Xvfb, Openbox, voxl and the browser tools, unless they are installed"
+    return
+  fi
+  missing=$(computer_missing)
+  if [[ -z "$missing" ]]; then
+    log "The Bots' computer is installed ($COMPUTER_TOOLS)"
+  else
+    log "Installing the Bots' computer (missing: $missing); building voxl takes a few minutes"
+    sh "$script" "$SUPERBOT_USER" >&2 || warn "Could not install the Bots' computer: the app can't show a Bot's screen. Fix it and run: sudo sh $script $SUPERBOT_USER"
+  fi
+  local skills=/opt/computer/share/agent-browser-skills env_file
+  env_file="$(user_home)/superbot/.env"
+  if [[ -d "$skills" && -f "$env_file" ]] && ! grep -q '^AGENT_BROWSER_SKILLS_DIR=.' "$env_file"; then
+    set_env_var "$env_file" AGENT_BROWSER_SKILLS_DIR "$skills"
+    chown "$SUPERBOT_USER:$SUPERBOT_USER" "$env_file"
+    chmod 0600 "$env_file"
+  fi
+}
+
 # Caddyfile for SITE: the landing page at / and /get-started when SITE_ROOT is set, the web
 # client at /app/ when CLIENT_ROOT is set; everything else (/console/, /login, /api, the
 # /api/events SSE stream, /healthz, the /status page) goes to botd, which also has the landing built in.
@@ -1585,6 +1636,16 @@ CADDY
 CADDY
   fi
   cat <<CADDY
+	# Bots' screens (docs/computer.md): /screen/<port>/ is that screen's voxl viewer on loopback.
+	# Its own token guards it. The app's session cookie stays here: a viewer never needs it, and
+	# a port a Bot's account listens on must never see it (docs/adr/0342-per-user-screens-on-one-server.md).
+	@screen path_regexp screen ^/screen/(69[0-9][0-9])/
+	handle @screen {
+		uri strip_prefix /screen/{re.screen.1}
+		reverse_proxy 127.0.0.1:{re.screen.1} {
+			header_up -Cookie
+		}
+	}
 	handle {
 		reverse_proxy ${upstream} {
 			flush_interval -1
@@ -3057,6 +3118,7 @@ main() {
   build_client
   install_site
   configure_env
+  install_computer
   ensure_master_key
   install_license
   install_hermes

@@ -32,7 +32,9 @@ Such a Bot is shown from its machine or not at all, never from this server. When
 
 ## Install
 
-On Ubuntu 24.04 or later, as root:
+`deploy/install.sh` does this for you: it installs the computer when Xvfb, Openbox, voxl, agent-browser or agent-desktop is missing (`--no-computer` skips it), sets `AGENT_BROWSER_SKILLS_DIR`, writes the Caddy `/screen/` route below, and restarts botd. Without Xvfb, Openbox or voxl the app says "Screens are off on this server. Install Xvfb, openbox, and voxl." (`SCREENS=off` does too).
+
+To install it by hand, on Ubuntu 24.04 or later, as root:
 
 ```sh
 deploy/install-computer.sh <user that runs botd>
@@ -48,7 +50,7 @@ The script also adds 4 GB of swap and earlyoom, which kills the biggest Chrome b
 
 ## Proxy
 
-The live view needs `/screen/<port>/` routed to that local voxl port. With Caddy:
+The live view needs `/screen/<port>/` routed to that local voxl port. The installer's Caddyfile has it; with your own Caddy:
 
 ```
 @screen path_regexp screen ^/screen/(69[0-9][0-9])/
