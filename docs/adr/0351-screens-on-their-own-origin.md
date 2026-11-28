@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (28 Nov 2026). Amends the proxy route of the live view ([ADR 0008](0008-bot-screen-live-view.md)) and per-user screens ([ADR 0342](0342-per-user-screens-on-one-server.md)).
+Accepted (28 Nov 2026). Amends the proxy route of the live view ([ADR 0008](0008-client-screen-auth.md)) and per-user screens ([ADR 0342](0342-per-user-screens-on-one-server.md)).
 
 ## Context
 

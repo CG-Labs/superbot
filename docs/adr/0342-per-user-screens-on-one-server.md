@@ -4,6 +4,8 @@
 
 Accepted (26 Nov 2026). The last slice of [#30](https://github.com/CG-Labs/superbot/issues/30) (M3, per-user isolation): per-user screens on one server and in Docker Compose. It closes the "Per-user screens" item [ADR 0037](0037-per-user-unix-accounts.md) deferred and the "Screens with accounts on" item of [ADR 0058](0058-harness-os-user-by-default.md). It builds on ADR 0037 (per-user accounts), [ADR 0064](0064-teammate-accounts-on-one-server.md) (teammates' own accounts), [ADR 0045](0045-screens-on-machines.md) and [ADR 0048](0048-teammates-own-os-user-on-machines.md) (screens on machines, a cookie per teammate's display), and is checked by the red-team suite of [ADR 0145](0145-locked-down-run-users-and-red-team.md).
 
+The proxy serves screens on their own origin, apart from the app's, since [ADR 0351](0351-screens-on-their-own-origin.md).
+
 ## Context
 
 What the code did before this change:

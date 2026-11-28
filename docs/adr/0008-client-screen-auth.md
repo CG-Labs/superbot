@@ -2,6 +2,8 @@
 
 Date: 2026-11-19. Status: accepted.
 
+The proxy serves screens on their own origin since [ADR 0351](0351-screens-on-their-own-origin.md).
+
 ## Context
 
 The Expo client (`apps/client`, ADR 0004) authenticates every API call with an HTTP Basic header built from `AUTH_PASSWORD`. A Bot's live screen is a voxl page at `/screen/<port>/`, which the proxy routes straight to voxl, not through `botd`. An iframe (web, Electron) or a WebView (iOS, Android) can't attach that header to the page's own requests or its WebSocket. Putting `user:password@host` or the password in a query string would leak it into history, logs, and referrers.
