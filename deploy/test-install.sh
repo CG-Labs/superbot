@@ -67,7 +67,7 @@ source "$1"
 shift
 for f in need_root detect_source_dir ensure_user install_packages install_node install_rustup_user sync_repo \
   stage_trusted_deploy build_botd install_site configure_env install_computer ensure_master_key install_hermes install_systemd \
-  install_backup install_caddy configure_ufw; do
+  install_backup install_caddy configure_ufw sync_ufw_screen_port; do
   eval "$f() { :; }"
 done
 user_home() { printf '%s\n' "$TEST_HOME"; }
@@ -455,5 +455,72 @@ for bad in 0 443 80 65536 abc; do
   if (parse_args --screen-port "$bad") 2>/dev/null; then fail "--screen-port $bad was accepted"; fi
 done
 ok "screens are served on their own origin (--screen-port, default 7443), never the app's, and with no cookies"
+
+# UFW and the screen port: every run (--upgrade too, online or offline) allows SCREEN_PORT when
+# UFW is active, and removes only a screen port this installer added when --screen-port changes.
+ufw_dir="$T/ufw"
+mkdir -p "$ufw_dir/bin"
+cat >"$ufw_dir/bin/ufw" <<'EOF'
+#!/usr/bin/env bash
+rules="$UFW_FAKE/rules"
+touch "$rules"
+[[ "${LC_ALL:-}" == C ]] || { echo "Statut : actif"; exit 0; }
+case "$1" in
+  status) [[ -e "$UFW_FAKE/active" ]] && echo "Status: active" || echo "Status: inactive" ;;
+  allow)
+    if grep -qxF "$2" "$rules"; then echo "Skipping adding existing rule"; else echo "$2" >>"$rules"; echo "Rule added"; fi ;;
+  delete)
+    [[ "$2" == allow && ! -e "$UFW_FAKE/fail-delete" ]] || { echo "ERROR: couldn't delete"; exit 1; }
+    if grep -qxF "$3" "$rules"; then grep -vxF "$3" "$rules" >"$rules.new" || true; mv "$rules.new" "$rules"; echo "Rule deleted"
+    else echo "Could not delete non-existent rule"; fi ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x "$ufw_dir/bin/ufw"
+rules() { sort "$ufw_dir/rules" 2>/dev/null | tr '\n' ' '; }
+sync_ufw() { # [flags...]: an upgrade's UFW step
+  (parse_args --upgrade --domain bots.example.com "$@" && UFW_FAKE=$ufw_dir PATH="$ufw_dir/bin:$PATH" SHARE_DIR="$ufw_dir/share" \
+    DRY_RUN=false sync_ufw_screen_port) >"$T/out" 2>"$T/err" || { cat "$T/out" "$T/err" >&2; fail "sync_ufw_screen_port failed"; }
+}
+printf '22/tcp\n80/tcp\n443/tcp\n' >"$ufw_dir/rules"
+sync_ufw
+[[ "$(rules)" == "22/tcp 443/tcp 80/tcp " ]] || fail "a screen port was allowed with UFW inactive: $(rules)"
+touch "$ufw_dir/active"
+sync_ufw
+[[ "$(rules)" == "22/tcp 443/tcp 7443/tcp 80/tcp " ]] || fail "an upgrade didn't allow the screen port: $(rules)"
+[[ "$(cat "$ufw_dir/share/ufw-screen-port")" == 7443 ]] || fail "the installer didn't record the screen port it allowed"
+sync_ufw
+[[ "$(rules)" == "22/tcp 443/tcp 7443/tcp 80/tcp " && "$(cat "$ufw_dir/share/ufw-screen-port")" == 7443 ]] || fail "a second upgrade changed the screen port rule"
+sync_ufw --screen-port 6443
+[[ "$(rules)" == "22/tcp 443/tcp 6443/tcp 80/tcp " ]] || fail "a new --screen-port didn't replace the installer's old rule: $(rules)"
+[[ "$(cat "$ufw_dir/share/ufw-screen-port")" == 6443 ]] || fail "the new screen port wasn't recorded"
+# A removal that fails stays recorded beside the new port, and the next run tries again.
+touch "$ufw_dir/fail-delete"
+sync_ufw --screen-port 5443
+[[ "$(rules)" == "22/tcp 443/tcp 5443/tcp 6443/tcp 80/tcp " ]] || fail "a failed removal changed the rules: $(rules)"
+[[ "$(sort "$ufw_dir/share/ufw-screen-port" | tr '\n' ' ')" == "5443 6443 " ]] || fail "a failed removal was forgotten"
+grep -q "Couldn't remove TCP port 6443" "$T/err" || fail "no warning for the failed removal"
+rm "$ufw_dir/fail-delete"
+sync_ufw --screen-port 6443
+[[ "$(rules)" == "22/tcp 443/tcp 6443/tcp 80/tcp " ]] || fail "the retried removal didn't happen: $(rules)"
+[[ "$(cat "$ufw_dir/share/ufw-screen-port")" == 6443 ]] || fail "the record after the retry isn't just 6443"
+# A port the operator had allowed already is theirs: it stays when --screen-port moves on.
+echo 8443/tcp >>"$ufw_dir/rules"
+sync_ufw --screen-port 8443
+[[ "$(rules)" == "22/tcp 443/tcp 80/tcp 8443/tcp " ]] || fail "moving to the operator's port didn't remove the installer's: $(rules)"
+[[ ! -e "$ufw_dir/share/ufw-screen-port" ]] || fail "the operator's port was recorded as the installer's"
+sync_ufw
+[[ "$(rules)" == "22/tcp 443/tcp 7443/tcp 80/tcp 8443/tcp " ]] || fail "the operator's screen port rule was removed: $(rules)"
+# 22, 80 and 443 are never removed, even if a record names one.
+echo 22 >"$ufw_dir/share/ufw-screen-port"
+sync_ufw
+[[ "$(rules)" == "22/tcp 443/tcp 7443/tcp 80/tcp 8443/tcp " ]] || fail "a recorded port 22 was removed: $(rules)"
+# No --domain, no screens' site: UFW is left alone.
+rm -f "$ufw_dir/share/ufw-screen-port"
+(UFW_FAKE=$ufw_dir PATH="$ufw_dir/bin:$PATH" SHARE_DIR="$ufw_dir/share" DOMAIN="" SCREEN_PORT=5443 DRY_RUN=false sync_ufw_screen_port) >/dev/null 2>&1
+if grep -qx 5443/tcp "$ufw_dir/rules"; then fail "a screen port was allowed without --domain"; fi
+# main runs the step on an upgrade, not only with --ufw.
+grep -qE '^ +sync_ufw_screen_port;?$' <<<"$(declare -f main)" || fail "main doesn't sync the screen port in UFW"
+ok "UFW: the screen port is allowed on upgrades when active, and only the installer's old screen port is removed"
 
 echo "all install checks passed"
