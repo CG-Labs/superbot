@@ -1766,44 +1766,49 @@ configure_ufw() {
   ufw --force enable
 }
 
-# The screen port this installer allowed in UFW itself, so it can take that rule away when
-# --screen-port changes. A rule it found already there isn't recorded: that one is the operator's.
+# The screen ports this installer allowed in UFW itself, one per line: the current one, and any
+# older one it couldn't remove yet. A rule it found already there isn't recorded: that's the operator's.
 ufw_screen_port_file() { printf '%s\n' "${UFW_SCREEN_PORT_FILE:-$SHARE_DIR/ufw-screen-port}"; }
 
 # On every install and upgrade, online or offline: when UFW is active and Caddy serves the screens'
-# site (--domain), allow SCREEN_PORT, and remove the screen port this installer allowed before if it
-# changed. Never removes a rule it didn't add, nor 22, 80 or 443.
+# site (--domain), allow SCREEN_PORT, and remove screen ports this installer allowed before once
+# --screen-port moves on. Never removes a rule it didn't add, nor 22, 80 or 443.
 sync_ufw_screen_port() {
   [[ -n "$DOMAIN" ]] || return 0
   command -v ufw >/dev/null 2>&1 || return 0
-  local record old="" out owned=false
+  local record port out
+  local -a recorded=() keep=()
   record=$(ufw_screen_port_file)
   if [[ -f "$record" && ! -L "$record" ]]; then
-    old=$(<"$record")
-    [[ "$old" =~ ^[1-9][0-9]{0,4}$ ]] || old=""
+    while IFS= read -r port; do
+      [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] && recorded+=("$port")
+    done <"$record"
   fi
   if [[ "$DRY_RUN" == true ]]; then
-    log "[dry-run] would allow TCP port $SCREEN_PORT (Bots' screens) in UFW if it's active${old:+, removing port $old the installer allowed before}"
+    log "[dry-run] would allow TCP port $SCREEN_PORT (Bots' screens) in UFW if it's active${recorded[*]:+, removing other ports the installer allowed before (${recorded[*]})}"
     return
   fi
-  [[ "$(ufw status 2>/dev/null)" == "Status: active"* ]] || return 0
-  out=$(ufw allow "$SCREEN_PORT/tcp" 2>&1) || die "Couldn't allow TCP port $SCREEN_PORT in UFW for Bots' screens: $out"
-  if [[ "$old" == "$SCREEN_PORT" || "$out" == *"Rule added"* ]]; then
-    owned=true
+  # ufw's messages are translated; these checks read the English ones.
+  [[ "$(LC_ALL=C ufw status 2>/dev/null)" == "Status: active"* ]] || return 0
+  out=$(LC_ALL=C ufw allow "$SCREEN_PORT/tcp" 2>&1) || die "Couldn't allow TCP port $SCREEN_PORT in UFW for Bots' screens: $out"
+  if [[ " ${recorded[*]} " == *" $SCREEN_PORT "* || "$out" == *"Rule added"* ]]; then
+    keep+=("$SCREEN_PORT")
     log "UFW: TCP port $SCREEN_PORT is allowed for Bots' screens"
   else
     log "UFW: TCP port $SCREEN_PORT was already allowed, so it's left as the operator's"
   fi
-  if [[ -n "$old" && "$old" != "$SCREEN_PORT" && "$old" != 22 && "$old" != 80 && "$old" != 443 ]]; then
-    if out=$(ufw delete allow "$old/tcp" 2>&1); then
-      log "UFW: removed TCP port $old, which the installer allowed for Bots' screens before --screen-port $SCREEN_PORT"
+  for port in "${recorded[@]}"; do
+    [[ "$port" != "$SCREEN_PORT" && "$port" != 22 && "$port" != 80 && "$port" != 443 ]] || continue
+    if out=$(LC_ALL=C ufw delete allow "$port/tcp" 2>&1); then
+      log "UFW: removed TCP port $port, which the installer allowed for Bots' screens before --screen-port $SCREEN_PORT"
     else
-      warn "Couldn't remove TCP port $old from UFW (Bots' screens before --screen-port $SCREEN_PORT): $out"
+      keep+=("$port")
+      warn "Couldn't remove TCP port $port from UFW (Bots' screens before --screen-port $SCREEN_PORT), so the next run tries again: $out"
     fi
-  fi
-  if [[ "$owned" == true ]]; then
+  done
+  if [[ ${#keep[@]} -gt 0 ]]; then
     install -d -m 0755 "$(dirname "$record")"
-    printf '%s\n' "$SCREEN_PORT" >"$record.tmp"
+    printf '%s\n' "${keep[@]}" >"$record.tmp"
     chmod 0644 "$record.tmp"
     mv -f "$record.tmp" "$record"
   else

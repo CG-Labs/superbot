@@ -464,12 +464,13 @@ cat >"$ufw_dir/bin/ufw" <<'EOF'
 #!/usr/bin/env bash
 rules="$UFW_FAKE/rules"
 touch "$rules"
+[[ "${LC_ALL:-}" == C ]] || { echo "Statut : actif"; exit 0; }
 case "$1" in
   status) [[ -e "$UFW_FAKE/active" ]] && echo "Status: active" || echo "Status: inactive" ;;
   allow)
     if grep -qxF "$2" "$rules"; then echo "Skipping adding existing rule"; else echo "$2" >>"$rules"; echo "Rule added"; fi ;;
   delete)
-    [[ "$2" == allow ]] || exit 1
+    [[ "$2" == allow && ! -e "$UFW_FAKE/fail-delete" ]] || { echo "ERROR: couldn't delete"; exit 1; }
     if grep -qxF "$3" "$rules"; then grep -vxF "$3" "$rules" >"$rules.new" || true; mv "$rules.new" "$rules"; echo "Rule deleted"
     else echo "Could not delete non-existent rule"; fi ;;
   *) exit 1 ;;
@@ -493,6 +494,16 @@ sync_ufw
 sync_ufw --screen-port 6443
 [[ "$(rules)" == "22/tcp 443/tcp 6443/tcp 80/tcp " ]] || fail "a new --screen-port didn't replace the installer's old rule: $(rules)"
 [[ "$(cat "$ufw_dir/share/ufw-screen-port")" == 6443 ]] || fail "the new screen port wasn't recorded"
+# A removal that fails stays recorded beside the new port, and the next run tries again.
+touch "$ufw_dir/fail-delete"
+sync_ufw --screen-port 5443
+[[ "$(rules)" == "22/tcp 443/tcp 5443/tcp 6443/tcp 80/tcp " ]] || fail "a failed removal changed the rules: $(rules)"
+[[ "$(sort "$ufw_dir/share/ufw-screen-port" | tr '\n' ' ')" == "5443 6443 " ]] || fail "a failed removal was forgotten"
+grep -q "Couldn't remove TCP port 6443" "$T/err" || fail "no warning for the failed removal"
+rm "$ufw_dir/fail-delete"
+sync_ufw --screen-port 6443
+[[ "$(rules)" == "22/tcp 443/tcp 6443/tcp 80/tcp " ]] || fail "the retried removal didn't happen: $(rules)"
+[[ "$(cat "$ufw_dir/share/ufw-screen-port")" == 6443 ]] || fail "the record after the retry isn't just 6443"
 # A port the operator had allowed already is theirs: it stays when --screen-port moves on.
 echo 8443/tcp >>"$ufw_dir/rules"
 sync_ufw --screen-port 8443

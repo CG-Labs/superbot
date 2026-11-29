@@ -439,7 +439,7 @@ Without a store, archives stay on the host: the installer's summary, botd's log,
 
 The screens' port must be reachable from outside, like 443:
 
-- **UFW:** when it's active, every install and `--upgrade` (online or offline) allows the screens' port. If you change `--screen-port`, the installer removes the old port's rule, but only one it added itself (recorded in `/usr/local/share/superbot/ufw-screen-port`). A rule you added, and 22, 80 and 443, are never touched.
+- **UFW:** when it's active, every install and `--upgrade` (online or offline) allows the screens' port. If you change `--screen-port`, the installer removes the old port's rule, but only one it added itself (recorded in `/usr/local/share/superbot/ufw-screen-port`; one it fails to remove stays recorded and is retried next run). A rule you added, and 22, 80 and 443, are never touched.
 - **Cloud firewall:** open TCP 7443 (or your `--screen-port`) in your provider's firewall or security group too. The installer can't see it.
 - **Troubleshooting:** if the app loads but a Bot's screen doesn't, check the port from the viewer's machine: `curl -sI https://<domain>:7443/screen/` should answer 404 from Caddy. Some client networks, corporate proxies and captive portals pass only 80 and 443, so the screens' origin is unreachable from there even when the server is fine. Use another network or VPN, or have the proxy allow the port.
 
