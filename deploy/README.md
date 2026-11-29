@@ -47,7 +47,7 @@ Run from a checkout (or with `--source-dir <path>`), the installer syncs it over
    - `SUPERBOT_MASTER_KEY_FILE`, after creating the [master key](#master-key) if it is missing (never replaced)
 7. **systemd** `superbot.service` (hardened, runs as the service user)
 8. **Caddy** automatic HTTPS when `--domain` is set: the [landing page](#landing-page-and-sign-ups) at `/`, the web client at `/app/`, everything else to `botd` (`flush_interval -1` for SSE)
-9. Optional **UFW** (`--ufw`): allow 22, 80, 443
+9. Optional **UFW** (`--ufw`): allow 22, 80, 443. On every run, `--upgrade` included, when UFW is active and `--domain` is set, it also allows the [screens' port](#computer--screens) (7443, `--screen-port`)
 10. Daily **backup** timer (on by default; `--no-backup` to skip), plus `superbot-restore`: see [Backups and restore](#backups-and-restore)
 11. With `--with-hermes`: [Hermes Agent](#hermes-agent) for the service user
 12. On new installs (or with `--isolation`): [one Unix account per user](#one-unix-account-per-user)
@@ -435,7 +435,13 @@ Without a store, archives stay on the host: the installer's summary, botd's log,
 
 ## Computer / screens
 
-`install.sh` installs the Bots' computer (Xvfb, Openbox, voxl, agent-browser with Chrome, agent-desktop) when any of them is missing, so the app can show a Bot's screen, and its Caddyfile serves `/screen/<port>/` from voxl on loopback at `https://<domain>:7443`, the screens' own origin (`--screen-port`; open it in your firewall; [ADR 0351](../docs/adr/0351-screens-on-their-own-origin.md)). Building voxl takes a few minutes. `--no-computer` skips it (screens stay off; botd says `Screens: off`). A failure there only warns. With `--offline` nothing is downloaded: install `xvfb` and `openbox` from your mirror and put `voxl` on `PATH` (the installer warns while they are missing). To install or update it by hand, run [`install-computer.sh`](install-computer.sh) as root.
+`install.sh` installs the Bots' computer (Xvfb, Openbox, voxl, agent-browser with Chrome, agent-desktop) when any of them is missing, so the app can show a Bot's screen, and its Caddyfile serves `/screen/<port>/` from voxl on loopback at `https://<domain>:7443`, the screens' own origin (`--screen-port`; [ADR 0351](../docs/adr/0351-screens-on-their-own-origin.md)). Building voxl takes a few minutes. `--no-computer` skips it (screens stay off; botd says `Screens: off`). A failure there only warns. With `--offline` nothing is downloaded: install `xvfb` and `openbox` from your mirror and put `voxl` on `PATH` (the installer warns while they are missing). To install or update it by hand, run [`install-computer.sh`](install-computer.sh) as root.
+
+The screens' port must be reachable from outside, like 443:
+
+- **UFW:** when it's active, every install and `--upgrade` (online or offline) allows the screens' port. If you change `--screen-port`, the installer removes the old port's rule, but only one it added itself (recorded in `/usr/local/share/superbot/ufw-screen-port`). A rule you added, and 22, 80 and 443, are never touched.
+- **Cloud firewall:** open TCP 7443 (or your `--screen-port`) in your provider's firewall or security group too. The installer can't see it.
+- **Troubleshooting:** if the app loads but a Bot's screen doesn't, check the port from the viewer's machine: `curl -sI https://<domain>:7443/screen/` should answer 404 from Caddy. Some client networks, corporate proxies and captive portals pass only 80 and 443, so the screens' origin is unreachable from there even when the server is fine. Use another network or VPN, or have the proxy allow the port.
 
 ## Audit log retention
 

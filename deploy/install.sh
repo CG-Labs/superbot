@@ -158,7 +158,7 @@ Usage: install.sh [options]
   --branch NAME       Git branch (default: main)
   --source-dir PATH   Use a local checkout instead of cloning
   --upgrade           git pull + rebuild + restart
-  --ufw               Enable UFW (allow 22, 80, 443 and --screen-port)
+  --ufw               Enable UFW (allow 22, 80, 443, and --screen-port with --domain)
   --no-backup         Skip daily DATA_DIR backup timer
   --backup-s3-endpoint URL, --backup-s3-bucket NAME
                       Copy server backups off this host to S3-compatible storage (ADR 0109).
@@ -201,7 +201,9 @@ Usage: install.sh [options]
   --no-computer       Don't install the Bots' computer (Xvfb, Openbox, voxl, agent-browser, Chrome;
                       deploy/install-computer.sh). Without it the app can't show a Bot's screen
   --screen-port PORT  Serve Bots' screens on --domain at this HTTPS port, their own origin apart
-                      from the app's (default 7443). Open it in your firewall
+                      from the app's (default 7443). Allowed in UFW when it's active (a port the
+                      installer allowed before is removed when this changes); open it in any
+                      cloud firewall too
   --offline BUNDLE    Install or upgrade (with --upgrade) from an offline bundle made by
                       deploy/offline-bundle.sh, with no network: no apt, git, curl, cargo, npm
                       or certificate authority. Needs the system packages already installed
@@ -1746,7 +1748,7 @@ install_caddy() {
   render_caddyfile "$DOMAIN" 127.0.0.1:3000 "$client_root" "$site_root" "$tls_dir" >/etc/caddy/Caddyfile
   systemctl enable caddy
   systemctl reload caddy || systemctl restart caddy
-  log "Bots' screens are served at https://$DOMAIN:$SCREEN_PORT/screen/: open TCP port $SCREEN_PORT in your firewall, as for 443"
+  log "Bots' screens are served at https://$DOMAIN:$SCREEN_PORT/screen/: open TCP port $SCREEN_PORT in any cloud or network firewall too, as for 443"
 }
 
 configure_ufw() {
@@ -1761,8 +1763,52 @@ configure_ufw() {
   ufw allow 22/tcp
   ufw allow 80/tcp
   ufw allow 443/tcp
-  ufw allow "$SCREEN_PORT/tcp"
   ufw --force enable
+}
+
+# The screen port this installer allowed in UFW itself, so it can take that rule away when
+# --screen-port changes. A rule it found already there isn't recorded: that one is the operator's.
+ufw_screen_port_file() { printf '%s\n' "${UFW_SCREEN_PORT_FILE:-$SHARE_DIR/ufw-screen-port}"; }
+
+# On every install and upgrade, online or offline: when UFW is active and Caddy serves the screens'
+# site (--domain), allow SCREEN_PORT, and remove the screen port this installer allowed before if it
+# changed. Never removes a rule it didn't add, nor 22, 80 or 443.
+sync_ufw_screen_port() {
+  [[ -n "$DOMAIN" ]] || return 0
+  command -v ufw >/dev/null 2>&1 || return 0
+  local record old="" out owned=false
+  record=$(ufw_screen_port_file)
+  if [[ -f "$record" && ! -L "$record" ]]; then
+    old=$(<"$record")
+    [[ "$old" =~ ^[1-9][0-9]{0,4}$ ]] || old=""
+  fi
+  if [[ "$DRY_RUN" == true ]]; then
+    log "[dry-run] would allow TCP port $SCREEN_PORT (Bots' screens) in UFW if it's active${old:+, removing port $old the installer allowed before}"
+    return
+  fi
+  [[ "$(ufw status 2>/dev/null)" == "Status: active"* ]] || return 0
+  out=$(ufw allow "$SCREEN_PORT/tcp" 2>&1) || die "Couldn't allow TCP port $SCREEN_PORT in UFW for Bots' screens: $out"
+  if [[ "$old" == "$SCREEN_PORT" || "$out" == *"Rule added"* ]]; then
+    owned=true
+    log "UFW: TCP port $SCREEN_PORT is allowed for Bots' screens"
+  else
+    log "UFW: TCP port $SCREEN_PORT was already allowed, so it's left as the operator's"
+  fi
+  if [[ -n "$old" && "$old" != "$SCREEN_PORT" && "$old" != 22 && "$old" != 80 && "$old" != 443 ]]; then
+    if out=$(ufw delete allow "$old/tcp" 2>&1); then
+      log "UFW: removed TCP port $old, which the installer allowed for Bots' screens before --screen-port $SCREEN_PORT"
+    else
+      warn "Couldn't remove TCP port $old from UFW (Bots' screens before --screen-port $SCREEN_PORT): $out"
+    fi
+  fi
+  if [[ "$owned" == true ]]; then
+    install -d -m 0755 "$(dirname "$record")"
+    printf '%s\n' "$SCREEN_PORT" >"$record.tmp"
+    chmod 0644 "$record.tmp"
+    mv -f "$record.tmp" "$record"
+  else
+    rm -f "$record"
+  fi
 }
 
 summary() {
@@ -3181,6 +3227,7 @@ main() {
   install_backup
   install_caddy
   configure_ufw
+  sync_ufw_screen_port
   summary
   finish
 }

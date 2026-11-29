@@ -32,7 +32,7 @@ Such a Bot is shown from its machine or not at all, never from this server. When
 
 ## Install
 
-`deploy/install.sh` does this for you: it installs the computer when Xvfb, Openbox, voxl, agent-browser or agent-desktop is missing (`--no-computer` skips it), sets `AGENT_BROWSER_SKILLS_DIR`, writes the screens' Caddy site below on port 7443 (`--screen-port`) with `SCREEN_PUBLIC_PORT`, and restarts botd. Open that port in your firewall, as for 443. Without Xvfb, Openbox or voxl the app says "Screens are off on this server. Install Xvfb, openbox, and voxl." (`SCREENS=off` does too).
+`deploy/install.sh` does this for you: it installs the computer when Xvfb, Openbox, voxl, agent-browser or agent-desktop is missing (`--no-computer` skips it), sets `AGENT_BROWSER_SKILLS_DIR`, writes the screens' Caddy site below on port 7443 (`--screen-port`) with `SCREEN_PUBLIC_PORT`, and restarts botd. When UFW is active, the installer allows that port on every run, `--upgrade` included, and removes a screen port it allowed before if `--screen-port` changes. Open it in any cloud firewall or security group too, as for 443 ([firewall notes](../deploy/README.md#computer--screens)). Without Xvfb, Openbox or voxl the app says "Screens are off on this server. Install Xvfb, openbox, and voxl." (`SCREENS=off` does too).
 
 To install it by hand, on Ubuntu 24.04 or later, as root:
 
@@ -75,6 +75,10 @@ bots.example.com:7443 {
 Ports are `6800 + SCREEN_BASE + slot`: 6901, 6902, ... by default. botd refuses to start if `SCREEN_BASE` and `MAX_SCREENS` put them outside this route's 6900-6999. voxl checks its own token, so the route needs no extra login.
 
 Why its own origin ([ADR 0351](adr/0351-screens-on-their-own-origin.md)): with per-user accounts any account may listen on a port in this range that no screen holds, and an account's own screen runs its own voxl. A page served there is the account's, not botd's. On the app's origin its scripts would act as whoever opened it; on its own they can't read the app or send it writes. The route also passes and sets no cookies, since browsers share cookies across a host's ports ([ADR 0342](adr/0342-per-user-screens-on-one-server.md)). Without `SCREEN_PUBLIC_PORT`, botd links screens on the app's origin as before, and warns at startup when per-user accounts are on.
+
+## Troubleshooting
+
+If the app works but a Bot's screen won't load, the screens' port (7443) is probably blocked between the viewer and the server: a cloud firewall that doesn't allow it, or UFW on a server installed by hand. From the viewer's machine, `curl -sI https://<domain>:7443/screen/` should get a 404 from Caddy. Some client networks, corporate proxies and captive portals pass only ports 80 and 443; from there the screens' origin is unreachable even when the server is fine. Use another network or a VPN, or ask for the port to be allowed.
 
 ## Sizing
 
