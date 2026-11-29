@@ -93,6 +93,9 @@ ARG AGENT_BROWSER_SHA256_ARM64=34be55c2b92d8d199fb9d1d62a905ee5b6ac5b1f3e8c24e5b
 ARG AGENT_DESKTOP_VERSION=v1.3.1
 ARG AGENT_DESKTOP_SHA256_AMD64=ca77b6b75034eeb12e537dd8c0a4f2a3424119253f38b7e6bd79ba0d2fef1264
 ARG AGENT_DESKTOP_SHA256_ARM64=438990a703fbeb19775596c341c3701435e80adbfa1b2f64b82ff17567d5573b
+# The oldest Chromium the image may ship: raise it to Debian's fixed version when the image scan
+# flags Chromium. A new value also rebuilds this layer, which a cached build would otherwise keep (ADR 0101).
+ARG CHROMIUM_MIN_VERSION=156.0.8078.114
 RUN set -eu; \
     case "$COMPUTER" in on) ;; off) exit 0 ;; *) echo "COMPUTER must be on or off, not $COMPUTER" >&2; exit 1 ;; esac; \
     apt-get update; \
@@ -100,6 +103,9 @@ RUN set -eu; \
         xvfb openbox x11-utils dbus-x11 at-spi2-core fonts-noto-core fonts-noto-color-emoji chromium \
         libjpeg62-turbo libopus0 libx264-164 libyuv0; \
     rm -rf /var/lib/apt/lists/*; \
+    chromium_version=$(dpkg-query -W -f='${Version}' chromium); \
+    dpkg --compare-versions "$chromium_version" ge "$CHROMIUM_MIN_VERSION" \
+        || { echo "Debian's Chromium is $chromium_version, older than CHROMIUM_MIN_VERSION $CHROMIUM_MIN_VERSION" >&2; exit 1; }; \
     case "$TARGETARCH" in \
         amd64) ab=x64; ad=x86_64; ab_sum=$AGENT_BROWSER_SHA256_AMD64; ad_sum=$AGENT_DESKTOP_SHA256_AMD64 ;; \
         arm64) ab=arm64; ad=aarch64; ab_sum=$AGENT_BROWSER_SHA256_ARM64; ad_sum=$AGENT_DESKTOP_SHA256_ARM64 ;; \
