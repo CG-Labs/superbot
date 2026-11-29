@@ -7,7 +7,7 @@ Each Bot gets its own screen on the server, with a real browser. You can watch i
 - **Screen:** a virtual display (Xvfb) with a window manager (Openbox) and its own D-Bus session. `botd` starts it on a Bot's first task and stops it after `SCREEN_IDLE_MINUTES` without use. Code: `server/src/screen.rs`.
 - **Browser:** [agent-browser](https://github.com/vercel-labs/agent-browser). Each Bot has its own session and Chrome profile in `DATA_DIR/bots/<id>/browser`, so sign-ins persist. Chrome runs headed on the Bot's screen.
 - **Desktop apps:** [agent-desktop](https://github.com/vercel-labs/agent-desktop) reads apps through the screen's accessibility bus.
-- **Live view:** [voxl](https://github.com/tembo/voxl) streams each screen. `GET /api/bots/<id>/screen` returns `/screen/<port>/?token=...`. The page is view-only until you click **Take over**. The web app and the Expo client (iframe, or a WebView on phones) both show it; see [ADR 0008](adr/0008-client-screen-auth.md) for how the client keeps the password out of the link.
+- **Live view:** [voxl](https://github.com/tembo/voxl) streams each screen. `GET /api/bots/<id>/screen` returns `https://<host>:<SCREEN_PUBLIC_PORT>/screen/<port>/?token=...`: the screens have their own origin, apart from the app's ([below](#proxy)). The page is view-only until you click **Take over**. The web app and the Expo client (iframe, or a WebView on phones) both show it; see [ADR 0008](adr/0008-client-screen-auth.md) for how the client keeps the password out of the link.
 - **Handoff:** for logins, 2FA, or CAPTCHAs, a Bot runs `botctl handoff "<what it needs>"`. You get a card with **Open screen** and **Done**. The Bot's command waits for your answer. The client also flags the Bot in the sidebar ("Needs you"), pins a banner over its chat, and puts **Done** in the screen panel.
 
 All tools are plain CLIs, so this works the same on every harness. The Bot's system prompt explains them.
@@ -32,7 +32,9 @@ Such a Bot is shown from its machine or not at all, never from this server. When
 
 ## Install
 
-On Ubuntu 24.04 or later, as root:
+`deploy/install.sh` does this for you: it installs the computer when Xvfb, Openbox, voxl, agent-browser or agent-desktop is missing (`--no-computer` skips it), sets `AGENT_BROWSER_SKILLS_DIR`, writes the screens' Caddy site below on port 7443 (`--screen-port`) with `SCREEN_PUBLIC_PORT`, and restarts botd. Open that port in your firewall, as for 443. Without Xvfb, Openbox or voxl the app says "Screens are off on this server. Install Xvfb, openbox, and voxl." (`SCREENS=off` does too).
+
+To install it by hand, on Ubuntu 24.04 or later, as root:
 
 ```sh
 deploy/install-computer.sh <user that runs botd>
@@ -40,7 +42,7 @@ deploy/install-computer.sh <user that runs botd>
 
 Then add `AGENT_BROWSER_SKILLS_DIR=/opt/computer/share/agent-browser-skills` to botd's environment and restart it. It prints `Screens: on.`
 
-With Docker Compose there's nothing to install: the published image has all of it, with Debian's Chromium (it has arm64 builds, unlike Chrome for Testing), and Compose's Caddy serves the `/screen/` route below from the `botd` container (`SCREEN_ADDR=0.0.0.0`). Chromium keeps its sandbox there too, through a seccomp profile Compose gives `botd` ([ADR 0107](adr/0107-chromium-sandbox-in-the-container.md)). See [Screens and computer use in Docker](../deploy/README.md#screens-and-computer-use-in-docker) and [ADR 0084](adr/0084-published-image-with-computer-use.md).
+With Docker Compose there's nothing to install: the published image has all of it, with Debian's Chromium (it has arm64 builds, unlike Chrome for Testing), and Compose's Caddy serves the screens' site below from the `botd` container (`SCREEN_ADDR=0.0.0.0`) on port 7443 (`SUPERBOT_SCREEN_PORT`). Chromium keeps its sandbox there too, through a seccomp profile Compose gives `botd` ([ADR 0107](adr/0107-chromium-sandbox-in-the-container.md)). See [Screens and computer use in Docker](../deploy/README.md#screens-and-computer-use-in-docker) and [ADR 0084](adr/0084-published-image-with-computer-use.md).
 
 Screens work the same with per-user accounts (`ISOLATION=users`, Compose's default), each as its run's account ([above](#with-per-user-accounts)).
 
@@ -48,19 +50,31 @@ The script also adds 4 GB of swap and earlyoom, which kills the biggest Chrome b
 
 ## Proxy
 
-The live view needs `/screen/<port>/` routed to that local voxl port. With Caddy:
+The live view needs `/screen/<port>/` routed to that local voxl port, on an origin of its own: the app's host on another port, set as `SCREEN_PUBLIC_PORT` in botd's environment so its links go there. Never route `/screen/` on the app's own origin. The installer's Caddyfile does this; with your own Caddy, next to the app's site:
 
 ```
-@screen path_regexp screen ^/screen/(69[0-9][0-9])/
-handle @screen {
-	uri strip_prefix /screen/{re.screen.1}
-	reverse_proxy 127.0.0.1:{re.screen.1} {
-		header_up -Cookie
+bots.example.com:7443 {
+	@screen path_regexp screen ^/screen/(69[0-9][0-9])/
+	handle @screen {
+		uri strip_prefix /screen/{re.screen.1}
+		reverse_proxy 127.0.0.1:{re.screen.1} {
+			header_up -Cookie
+			header_down -Set-Cookie
+			header_down -Clear-Site-Data
+			header_down Referrer-Policy no-referrer
+			header_down Cross-Origin-Opener-Policy same-origin
+			header_down X-Content-Type-Options nosniff
+		}
+	}
+	handle {
+		respond 404
 	}
 }
 ```
 
-Ports are `6800 + SCREEN_BASE + slot`: 6901, 6902, ... by default. botd refuses to start if `SCREEN_BASE` and `MAX_SCREENS` put them outside this route's 6900-6999. voxl checks its own token, so the route needs no extra login. It drops the app's session cookie: a viewer never needs it, and with per-user accounts any account may listen on a port in this range that no screen holds ([ADR 0342](adr/0342-per-user-screens-on-one-server.md)).
+Ports are `6800 + SCREEN_BASE + slot`: 6901, 6902, ... by default. botd refuses to start if `SCREEN_BASE` and `MAX_SCREENS` put them outside this route's 6900-6999. voxl checks its own token, so the route needs no extra login.
+
+Why its own origin ([ADR 0351](adr/0351-screens-on-their-own-origin.md)): with per-user accounts any account may listen on a port in this range that no screen holds, and an account's own screen runs its own voxl. A page served there is the account's, not botd's. On the app's origin its scripts would act as whoever opened it; on its own they can't read the app or send it writes. The route also passes and sets no cookies, since browsers share cookies across a host's ports ([ADR 0342](adr/0342-per-user-screens-on-one-server.md)). Without `SCREEN_PUBLIC_PORT`, botd links screens on the app's origin as before, and warns at startup when per-user accounts are on.
 
 ## Sizing
 

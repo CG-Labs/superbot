@@ -73,6 +73,47 @@ pub fn listen_addr() -> IpAddr {
     LISTEN.get().copied().unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST))
 }
 
+static PUBLIC_PORT: OnceLock<Option<u16>> = OnceLock::new();
+
+/// SCREEN_PUBLIC_PORT: a port number, or empty for none.
+pub(crate) fn parse_public_port(s: &str) -> Result<Option<u16>, String> {
+    match s.trim() {
+        "" => Ok(None),
+        v => v.parse::<u16>().ok().filter(|p| *p != 0).map(Some).ok_or_else(|| format!("SCREEN_PUBLIC_PORT must be a port number such as 7443, not \"{v}\"")),
+    }
+}
+
+/// Sets the screens' own port, once at startup.
+pub fn init_public_port(port: Option<u16>) {
+    let _ = PUBLIC_PORT.set(port);
+}
+
+/// The port the proxy serves the screens' own origin on (SCREEN_PUBLIC_PORT), if any.
+pub fn public_port() -> Option<u16> {
+    PUBLIC_PORT.get().copied().flatten()
+}
+
+/// The live view's link for `path` (`/screen/<port>/?token=...`). With `public_port`, on the
+/// screens' own origin: `host` (the request's Host, which botd checked against ALLOWED_HOSTS)
+/// and `scheme` on that port, so a page a Bot's account serves there never runs as the app
+/// or with its session (ADR 0351). Without, `path` on the app's origin.
+pub fn link(path: &str, public_port: Option<u16>, host: &str, scheme: &str) -> String {
+    let Some(port) = public_port else {
+        return path.to_string();
+    };
+    let name = match host.trim().strip_prefix('[') {
+        Some(rest) => rest.split_once(']').map(|(ip, _)| ip).filter(|ip| !ip.is_empty() && ip.bytes().all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')).map(|ip| format!("[{ip}]")),
+        None => {
+            let h = host.trim().rsplit_once(':').map_or(host.trim(), |(h, _)| h).trim_end_matches('.');
+            (!h.is_empty() && h.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')).then(|| h.to_string())
+        }
+    };
+    match name {
+        Some(name) => format!("{scheme}://{}:{port}{path}", name.to_ascii_lowercase()),
+        None => path.to_string(),
+    }
+}
+
 /// The address botd dials to reach a viewer listening on `listen`.
 fn dial_addr(listen: IpAddr) -> IpAddr {
     match listen {
@@ -938,6 +979,28 @@ mod tests {
         assert_eq!(parse_listen_addr("::"), Ok(IpAddr::V6(Ipv6Addr::UNSPECIFIED)));
         for bad in ["localhost", "0.0.0.0:6901", "botd", "127.0.0.1 --allowed-hosts"] {
             assert!(parse_listen_addr(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn screen_public_port_is_a_port_or_none() {
+        assert_eq!(parse_public_port(""), Ok(None));
+        assert_eq!(parse_public_port(" 7443 "), Ok(Some(7443)));
+        for bad in ["0", "65536", "https://bots.example.com:7443", "-1", "x"] {
+            assert!(parse_public_port(bad).unwrap_err().contains("SCREEN_PUBLIC_PORT"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn links_go_to_the_screens_own_origin_on_the_apps_host() {
+        let path = "/screen/6901/?token=abc";
+        assert_eq!(link(path, None, "bots.example.com", "https"), path, "no port: the app's origin, as before");
+        assert_eq!(link(path, Some(7443), "Bots.Example.com", "https"), "https://bots.example.com:7443/screen/6901/?token=abc");
+        assert_eq!(link(path, Some(7443), "bots.example.com:443", "https"), "https://bots.example.com:7443/screen/6901/?token=abc");
+        assert_eq!(link(path, Some(7443), "127.0.0.1:8080", "http"), "http://127.0.0.1:7443/screen/6901/?token=abc");
+        assert_eq!(link(path, Some(7443), "[::1]:3000", "http"), "http://[::1]:7443/screen/6901/?token=abc");
+        for bad in ["", "evil.example/x", "a b", "user@bots.example.com", "[::1", "[]:80", "[x]"] {
+            assert_eq!(link(path, Some(7443), bad, "https"), path, "{bad:?}");
         }
     }
 

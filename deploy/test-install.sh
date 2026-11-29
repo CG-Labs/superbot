@@ -66,7 +66,7 @@ export SUPERBOT_INSTALL_NO_MAIN=1
 source "$1"
 shift
 for f in need_root detect_source_dir ensure_user install_packages install_node install_rustup_user sync_repo \
-  stage_trusted_deploy build_botd install_site configure_env ensure_master_key install_hermes install_systemd \
+  stage_trusted_deploy build_botd install_site configure_env install_computer ensure_master_key install_hermes install_systemd \
   install_backup install_caddy configure_ufw; do
   eval "$f() { :; }"
 done
@@ -384,5 +384,76 @@ printf 'EVIDENCE_DIR=%s/\n' "$live" >>"$live/.env"
 if (INSTALL_DIR=$src OFFLINE_BUNDLE="" DRY_RUN=false sync_repo) >/dev/null 2>"$T/err"; then fail "a setting pointing at the install folder itself was synced over"; fi
 grep -q 'which --source-dir syncs over' "$T/err" || { cat "$T/err" >&2; fail "no word about the setting at the install folder"; }
 ok "--source-dir keeps .env, data, the workspace, backups and every state path .env names inside the install"
+
+# The Bots' computer: the installer runs deploy/install-computer.sh from its root-owned copy so the app
+# can show a Bot's screen (screen.rs wants Xvfb and openbox on PATH, and voxl for the viewer), the
+# Caddyfile routes /screen/<port>/ to voxl, and --no-computer skips it.
+printf '%s\n' "${OPTIONAL_DEPLOY_FILES[@]}" | grep -qx install-computer.sh || fail "install-computer.sh isn't a trusted deploy file"
+if printf '%s\n' "${DEPLOY_FILES[@]}" | grep -qx install-computer.sh; then fail "install-computer.sh is required, so older offline bundles are refused"; fi
+[[ -f "$DIR/install-computer.sh" ]] || fail "deploy/install-computer.sh is missing"
+for want in xvfb openbox voxl; do
+  grep -qi "$want" "$DIR/install-computer.sh" || fail "install-computer.sh no longer installs $want"
+done
+grep -q -- '--no-computer' <<<"$(usage)" || fail "the help doesn't list --no-computer"
+parse_args --no-computer
+[[ "$WITH_COMPUTER" == false ]] || fail "--no-computer was not read"
+WITH_COMPUTER=true
+shim="$T/computer"
+mkdir -p "$shim/bin" "$shim/share"
+printf '#!/bin/sh\necho "$@" >>"%s/ran"\n' "$shim" >"$shim/share/install-computer.sh"
+trusted_deploy_dir() { printf '%s\n' "$shim/share"; }
+user_home() { echo "$T/home"; }
+run_computer() { # run install_computer with PATH holding only $shim/bin (plus the basics)
+  rm -f "$shim/ran"
+  (SUPERBOT_USER=ci-user DRY_RUN=false OFFLINE_BUNDLE="" PATH="$shim/bin:/usr/bin:/bin" install_computer) >"$T/out" 2>"$T/err"
+}
+none=$(PATH="$shim/bin" computer_missing)
+for want in Xvfb openbox voxl agent-browser agent-desktop; do
+  grep -qw "$want" <<<"$none" || fail "an empty PATH isn't missing $want"
+done
+run_computer
+[[ "$(cat "$shim/ran")" == "ci-user" ]] || fail "install_computer didn't run install-computer.sh for the Bots' user"
+for c in Xvfb openbox voxl agent-browser agent-desktop; do printf '#!/bin/sh\n' >"$shim/bin/$c"; chmod +x "$shim/bin/$c"; done
+run_computer
+[[ ! -e "$shim/ran" ]] || fail "install_computer ran again with every program installed"
+rm "$shim/bin/voxl"
+run_computer
+[[ -e "$shim/ran" ]] || fail "install_computer didn't run with voxl missing"
+WITH_COMPUTER=false run_computer
+[[ ! -e "$shim/ran" ]] || fail "--no-computer still installed the computer"
+WITH_COMPUTER=true
+rm -f "$shim/bin/Xvfb"
+if ! (SUPERBOT_USER=ci-user DRY_RUN=false OFFLINE_BUNDLE=offline.tar PATH="$shim/bin:/usr/bin:/bin" install_computer) >"$T/out" 2>"$T/err"; then fail "an offline install failed over the computer"; fi
+grep -q 'the app can.t show a Bot.s screen' "$T/err" || fail "an offline install without the computer didn't warn"
+[[ ! -e "$shim/ran" ]] || fail "an offline install tried to install the computer"
+printf '#!/bin/sh\nexit 1\n' >"$shim/share/install-computer.sh"
+if ! (SUPERBOT_USER=ci-user DRY_RUN=false OFFLINE_BUNDLE="" PATH="$shim/bin:/usr/bin:/bin" install_computer) >"$T/out" 2>"$T/err"; then fail "a failed computer install stopped the installer"; fi
+grep -q 'Could not install the Bots. computer' "$T/err" || fail "a failed computer install didn't warn"
+rm "$shim/share/install-computer.sh"
+if ! run_computer; then fail "a release without install-computer.sh stopped the installer"; fi
+grep -q 'this release has no install-computer.sh' "$T/err" || fail "a release without install-computer.sh didn't warn"
+ok "the Bots' computer (Xvfb, Openbox, voxl) is installed when missing, skipped with --no-computer, or without install-computer.sh"
+
+# Screens have their own origin (docs/adr/0351-screens-on-their-own-origin.md): the app's site never
+# serves /screen/, and the screens' site on SCREEN_PORT serves only /screen/69xx/, with no cookies
+# passed on or set.
+caddy_out=$(render_caddyfile bots.example.com 127.0.0.1:3000 "" "")
+app_site=$(sed -n '/^bots.example.com {$/,/^}$/p' <<<"$caddy_out")
+screen_site=$(sed -n '/^bots.example.com:7443 {$/,/^}$/p' <<<"$caddy_out")
+[[ -n "$app_site" && -n "$screen_site" ]] || { printf '%s\n' "$caddy_out" >&2; fail "the Caddyfile has no app site and screens' site on 7443"; }
+if grep -q 'screen' <<<"$app_site"; then fail "the app's own origin still serves /screen/"; fi
+grep -qxF $'\t@screen path_regexp screen ^/screen/(69[0-9][0-9])/' <<<"$screen_site" || fail "the screens' site has no /screen/ route"
+grep -qxF $'\t\treverse_proxy 127.0.0.1:{re.screen.1} {' <<<"$screen_site" || fail "/screen/ doesn't go to voxl on loopback"
+for want in 'header_up -Cookie' 'header_down -Set-Cookie' 'header_down -Clear-Site-Data' 'header_down Referrer-Policy no-referrer'; do
+  grep -qxF $'\t\t\t'"$want" <<<"$screen_site" || fail "the screens' site is missing $want"
+done
+grep -qxF $'\t\trespond 404' <<<"$screen_site" || fail "the screens' site serves more than /screen/"
+[[ "$(render_caddyfile :18090 127.0.0.1:3999 "" "" "" 6443 | grep -c '^:6443 {$')" == 1 ]] || fail "a bare :port site has no screens' site on --screen-port"
+grep -q -- '--screen-port' <<<"$(usage)" || fail "the help doesn't list --screen-port"
+(parse_args --screen-port 6443 && [[ "$SCREEN_PORT" == 6443 ]]) || fail "--screen-port was not read"
+for bad in 0 443 80 65536 abc; do
+  if (parse_args --screen-port "$bad") 2>/dev/null; then fail "--screen-port $bad was accepted"; fi
+done
+ok "screens are served on their own origin (--screen-port, default 7443), never the app's, and with no cookies"
 
 echo "all install checks passed"

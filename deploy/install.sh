@@ -18,6 +18,12 @@ UPGRADE=false
 DRY_RUN=false
 INTERACTIVE=true
 WITH_HERMES=false
+# The Bots' computer (docs/computer.md): Xvfb, Openbox, voxl and the browser tools, installed by
+# deploy/install-computer.sh unless --no-computer, so the app can show a Bot's screen.
+WITH_COMPUTER=true
+# The Bots' screens are served on DOMAIN at this port, their own origin, never the app's
+# (docs/adr/0351-screens-on-their-own-origin.md).
+SCREEN_PORT=7443
 LICENSE_FILE=""
 # Off-host copies of server backups (docs/adr/0109-server-backups-off-the-host.md). Empty:
 # .env keeps what it has. The keys come from the installer's environment, never flags:
@@ -119,6 +125,9 @@ BUILD_CLIENT=true
 CLIENT_NOT_INSTALLED_EXIT=3
 CLIENT_NOT_INSTALLED=""
 DEPLOY_FILES=(superbot.service superbot-backup.sh superbot-restore.sh superbot-backup.service superbot-backup.timer superbot-userctl.sh hermes-share.sh)
+# Staged with them when the source has them, never required: offline bundles made before a file
+# was added must still install and roll back.
+OPTIONAL_DEPLOY_FILES=(install-computer.sh)
 # Per-user accounts (docs/adr/0037-per-user-unix-accounts.md): "" keeps what root set up last.
 ISOLATION_MODE=""
 # Unset: the one in root's isolation.conf, else /srv/superbot/users (isolation_dir).
@@ -149,7 +158,7 @@ Usage: install.sh [options]
   --branch NAME       Git branch (default: main)
   --source-dir PATH   Use a local checkout instead of cloning
   --upgrade           git pull + rebuild + restart
-  --ufw               Enable UFW (allow 22, 80, 443)
+  --ufw               Enable UFW (allow 22, 80, 443 and --screen-port)
   --no-backup         Skip daily DATA_DIR backup timer
   --backup-s3-endpoint URL, --backup-s3-bucket NAME
                       Copy server backups off this host to S3-compatible storage (ADR 0109).
@@ -189,6 +198,10 @@ Usage: install.sh [options]
                       where their folders go (default /srv/superbot/users)
   --no-isolation      Turn that off (accounts and their folders are kept)
   --no-client         Skip building the web client (served at /app/)
+  --no-computer       Don't install the Bots' computer (Xvfb, Openbox, voxl, agent-browser, Chrome;
+                      deploy/install-computer.sh). Without it the app can't show a Bot's screen
+  --screen-port PORT  Serve Bots' screens on --domain at this HTTPS port, their own origin apart
+                      from the app's (default 7443). Open it in your firewall
   --offline BUNDLE    Install or upgrade (with --upgrade) from an offline bundle made by
                       deploy/offline-bundle.sh, with no network: no apt, git, curl, cargo, npm
                       or certificate authority. Needs the system packages already installed
@@ -254,6 +267,8 @@ parse_args() {
       --isolation) ISOLATION_MODE=users; shift ;;
       --no-isolation) ISOLATION_MODE=off; shift ;;
       --no-client) BUILD_CLIENT=false; shift ;;
+      --no-computer) WITH_COMPUTER=false; shift ;;
+      --screen-port) SCREEN_PORT=$2; shift 2 ;;
       --offline) OFFLINE_BUNDLE=$2; shift 2 ;;
       --bundle-sha256) OFFLINE_BUNDLE_SHA256=$2; shift 2 ;;
       --hermes-bundle) HERMES_BUNDLE=$2; shift 2 ;;
@@ -272,6 +287,8 @@ parse_args() {
       *) die "Unknown option: $1" ;;
     esac
   done
+  [[ "$SCREEN_PORT" =~ ^[1-9][0-9]{0,4}$ && "$SCREEN_PORT" -le 65535 && "$SCREEN_PORT" != 80 && "$SCREEN_PORT" != 443 ]] \
+    || die "--screen-port must be a port number other than 80 and 443, such as 7443, not \"$SCREEN_PORT\""
 }
 
 prompt_missing() {
@@ -343,6 +360,15 @@ install_trusted_files() {
     [[ -f "$src/$f" ]] || die "Missing deploy template: $src/$f"
     install -m 0644 -o root -g root "$src/$f" "$dest/$f"
   done
+  for f in "${OPTIONAL_DEPLOY_FILES[@]}"; do
+    if [[ -f "$src/$f" ]]; then
+      install -m 0644 -o root -g root "$src/$f" "$dest/$f"
+    else
+      # A copy left from a newer release would run with this one.
+      rm -f "$dest/$f"
+      warn "No deploy/$f in this release: skipping it"
+    fi
+  done
 }
 
 # Local checkout: copy its deploy/ (same trust as this script).
@@ -364,7 +390,7 @@ stage_trusted_deploy() {
     src=$(realpath -m "$INSTALL_DIR")
     assert_not_service_owned "$src"
     assert_not_service_owned "$src/deploy"
-    for f in "${DEPLOY_FILES[@]}"; do
+    for f in "${DEPLOY_FILES[@]}" "${OPTIONAL_DEPLOY_FILES[@]}"; do
       assert_not_service_owned "$src/deploy/$f"
     done
     if [[ "$DRY_RUN" == true ]]; then
@@ -387,6 +413,9 @@ stage_trusted_deploy() {
   tmp=$(mktemp -d)
   for f in "${DEPLOY_FILES[@]}"; do
     git --git-dir="$git_dir" show "$rev:deploy/$f" >"$tmp/$f" || die "Missing deploy/$f at $REPO_URL@$rev"
+  done
+  for f in "${OPTIONAL_DEPLOY_FILES[@]}"; do
+    git --git-dir="$git_dir" show "$rev:deploy/$f" >"$tmp/$f" 2>/dev/null || rm -f "$tmp/$f"
   done
   install_trusted_files "$tmp" "$dest"
   rm -rf "$tmp"
@@ -819,6 +848,8 @@ configure_env() {
   if [[ -n "$DOMAIN" ]]; then
     set_env_var "$env_file" ALLOWED_HOSTS "$DOMAIN"
     set_env_var "$env_file" CORS_ORIGINS "https://${DOMAIN}"
+    # botd links screens to the Caddy site render_caddyfile serves on this port.
+    set_env_var "$env_file" SCREEN_PUBLIC_PORT "$SCREEN_PORT"
   fi
 
   if ! grep -q '^AUTH_PASSWORD=.' "$env_file" && ! grep -q '^AUTH_PASSWORD_FILE=.' "$env_file"; then
@@ -1532,13 +1563,61 @@ install_backup() {
   systemctl enable --now superbot-backup.timer
 }
 
+# Programs the app's screens need on PATH (screen.rs: Xvfb and openbox; voxl is the viewer) and the
+# ones Bots drive them with. Space-separated, as `command -v` takes them.
+COMPUTER_TOOLS="Xvfb openbox voxl agent-browser agent-desktop"
+
+computer_missing() {
+  local c missing=()
+  for c in $COMPUTER_TOOLS; do
+    command -v "$c" >/dev/null 2>&1 || missing+=("$c")
+  done
+  printf '%s\n' "${missing[*]:-}"
+}
+
+# The Bots' computer, from the root-owned copy of deploy/install-computer.sh that stage_trusted_deploy
+# made (never the checkout, which SUPERBOT_USER can write). Idempotent, and only run when a program
+# is missing: a rerun of the script by hand updates the pinned versions. A failure warns, since
+# botd and its Bots run without screens.
+install_computer() {
+  local missing script
+  [[ "$WITH_COMPUTER" == true ]] || { log "Skipping the Bots' computer (--no-computer): the app can't show a Bot's screen"; return; }
+  if [[ -n "$OFFLINE_BUNDLE" ]]; then
+    missing=$(computer_missing)
+    [[ -z "$missing" ]] || warn "Offline: the Bots' computer isn't installed ($missing missing), so the app can't show a Bot's screen. Install xvfb and openbox from your mirror, plus voxl (docs/computer.md)"
+    return
+  fi
+  script="$(trusted_deploy_dir)/install-computer.sh"
+  if [[ "$DRY_RUN" == true ]]; then
+    log "[dry-run] would run $script $SUPERBOT_USER for Xvfb, Openbox, voxl and the browser tools, unless they are installed"
+    return
+  fi
+  missing=$(computer_missing)
+  if [[ -z "$missing" ]]; then
+    log "The Bots' computer is installed ($COMPUTER_TOOLS)"
+  elif [[ ! -f "$script" ]]; then
+    warn "The Bots' computer isn't installed ($missing missing) and this release has no install-computer.sh, so the app can't show a Bot's screen (docs/computer.md)"
+  else
+    log "Installing the Bots' computer (missing: $missing); building voxl takes a few minutes"
+    sh "$script" "$SUPERBOT_USER" >&2 || warn "Could not install the Bots' computer: the app can't show a Bot's screen. Fix it and run: sudo sh $script $SUPERBOT_USER"
+  fi
+  local skills=/opt/computer/share/agent-browser-skills env_file
+  env_file="$(user_home)/superbot/.env"
+  if [[ -d "$skills" && -f "$env_file" ]] && ! grep -q '^AGENT_BROWSER_SKILLS_DIR=.' "$env_file"; then
+    set_env_var "$env_file" AGENT_BROWSER_SKILLS_DIR "$skills"
+    chown "$SUPERBOT_USER:$SUPERBOT_USER" "$env_file"
+    chmod 0600 "$env_file"
+  fi
+}
+
 # Caddyfile for SITE: the landing page at / and /get-started when SITE_ROOT is set, the web
 # client at /app/ when CLIENT_ROOT is set; everything else (/console/, /login, /api, the
 # /api/events SSE stream, /healthz, the /status page) goes to botd, which also has the landing built in.
 # With TLS_DIR (an operator's certificate there), Caddy serves it and never asks a CA for one or
-# staples OCSP, so it makes no outbound calls (docs/adr/0128-air-gapped-self-host.md).
+# staples OCSP, so it makes no outbound calls (docs/adr/0128-air-gapped-self-host.md). The Bots'
+# screens get a site of their own on SCREEN_PORT (default $SCREEN_PORT).
 render_caddyfile() {
-  local site=$1 upstream=$2 client_root=${3:-} site_root=${4:-} tls_dir=${5:-}
+  local site=$1 upstream=$2 client_root=${3:-} site_root=${4:-} tls_dir=${5:-} screen_port=${6:-$SCREEN_PORT}
   if [[ -n "$tls_dir" ]]; then
     printf '{\n\tauto_https disable_certs\n\tocsp_stapling off\n}\n\n'
   fi
@@ -1592,6 +1671,38 @@ CADDY
 	}
 }
 CADDY
+  printf '\n%s {\n' "$(screen_site "$site" "$screen_port")"
+  if [[ -n "$tls_dir" ]]; then
+    printf '\ttls %s/cert.pem %s/key.pem\n' "$tls_dir" "$tls_dir"
+  fi
+  cat <<'CADDY'
+	# Bots' screens (docs/computer.md): /screen/<port>/ is that screen's voxl viewer on loopback,
+	# guarded by its own token. They have this origin, never the app's: a port a Bot's account
+	# listens on serves what it likes, and here that can't run as the app or with its session
+	# (docs/adr/0351-screens-on-their-own-origin.md). Cookies are neither passed on nor set.
+	@screen path_regexp screen ^/screen/(69[0-9][0-9])/
+	handle @screen {
+		uri strip_prefix /screen/{re.screen.1}
+		reverse_proxy 127.0.0.1:{re.screen.1} {
+			header_up -Cookie
+			header_down -Set-Cookie
+			header_down -Clear-Site-Data
+			header_down Referrer-Policy no-referrer
+			header_down Cross-Origin-Opener-Policy same-origin
+			header_down X-Content-Type-Options nosniff
+		}
+	}
+	handle {
+		respond 404
+	}
+}
+CADDY
+}
+
+# The screens' Caddy site: SITE's host name (none for a bare ":port") on SCREEN_PORT.
+screen_site() {
+  local site=$1 port=$2
+  printf '%s:%s\n' "${site%:*}" "$port"
 }
 
 client_installed() {
@@ -1616,7 +1727,7 @@ install_caddy() {
   fi
   log "Installing Caddy"
   if [[ "$DRY_RUN" == true ]]; then
-    log "[dry-run] would write /etc/caddy/Caddyfile for $DOMAIN: ${site_root:+landing page at / from $site_root, }${client_root:+web client at /app/ from $client_root, }everything else to botd on 127.0.0.1:3000"
+    log "[dry-run] would write /etc/caddy/Caddyfile for $DOMAIN: ${site_root:+landing page at / from $site_root, }${client_root:+web client at /app/ from $client_root, }everything else to botd on 127.0.0.1:3000, and Bots' screens on port $SCREEN_PORT"
     [[ -z "$TLS_CERT" ]] || log "[dry-run] would serve $DOMAIN with the certificate in $TLS_CERT (copied to $TLS_DIR), never asking a CA"
     return
   fi
@@ -1635,6 +1746,7 @@ install_caddy() {
   render_caddyfile "$DOMAIN" 127.0.0.1:3000 "$client_root" "$site_root" "$tls_dir" >/etc/caddy/Caddyfile
   systemctl enable caddy
   systemctl reload caddy || systemctl restart caddy
+  log "Bots' screens are served at https://$DOMAIN:$SCREEN_PORT/screen/: open TCP port $SCREEN_PORT in your firewall, as for 443"
 }
 
 configure_ufw() {
@@ -1649,6 +1761,7 @@ configure_ufw() {
   ufw allow 22/tcp
   ufw allow 80/tcp
   ufw allow 443/tcp
+  ufw allow "$SCREEN_PORT/tcp"
   ufw --force enable
 }
 
@@ -1790,7 +1903,7 @@ next_env_settings() {
   local env_file=$1 home=$2 key policy
   NEXT_ENV_SETTINGS=(--set HOST=127.0.0.1 --set PORT=3000 --set "DATA_DIR=$home/superbot/data" --set "WORKSPACE_DIR=$home/superbot/workspace")
   [[ "$TESTING_MODE_ON" != true ]] || NEXT_ENV_SETTINGS+=(--set TESTING_MODE=on)
-  [[ -z "$DOMAIN" ]] || NEXT_ENV_SETTINGS+=(--set "ALLOWED_HOSTS=$DOMAIN" --set "CORS_ORIGINS=https://${DOMAIN}")
+  [[ -z "$DOMAIN" ]] || NEXT_ENV_SETTINGS+=(--set "ALLOWED_HOSTS=$DOMAIN" --set "CORS_ORIGINS=https://${DOMAIN}" --set "SCREEN_PUBLIC_PORT=$SCREEN_PORT")
   if ! grep -q '^AUTH_PASSWORD=.' "$env_file" && ! grep -q '^AUTH_PASSWORD_FILE=.' "$env_file"; then
     NEXT_ENV_SETTINGS+=(--set AUTH_PASSWORD=made-by-the-installer)
   fi
@@ -3057,6 +3170,7 @@ main() {
   build_client
   install_site
   configure_env
+  install_computer
   ensure_master_key
   install_license
   install_hermes
