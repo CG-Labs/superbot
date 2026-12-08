@@ -141,20 +141,31 @@ impl Retention {
     }
 }
 
+/// An X25519 age recipient (`age1...`). age 0.13 deprecates these for post-quantum ones, but
+/// the keys operators already hold are X25519 (ADR 0352).
+#[allow(deprecated)]
+pub type Recipient = age::x25519::Recipient;
+
+#[cfg(test)]
+#[allow(deprecated)]
+pub(crate) fn new_identity() -> age::x25519::Identity {
+    age::x25519::Identity::generate()
+}
+
 /// age recipients, one per line or comma: `age1...`. Comments start with `#`. Errors
 /// name the setting `var`.
-pub fn recipients_named(var: &str, raw: &str) -> Result<Vec<age::x25519::Recipient>, String> {
+pub fn recipients_named(var: &str, raw: &str) -> Result<Vec<Recipient>, String> {
     raw.lines()
         .map(str::trim)
         .filter(|l| !l.starts_with('#'))
         .flat_map(|l| l.split(',').map(str::trim))
         .filter(|r| !r.is_empty())
-        .map(|r| age::x25519::Recipient::from_str(r).map_err(|_| format!("{var}: \"{}\" isn't an age public key (age1...)", crate::audit::clip(r, 24))))
+        .map(|r| Recipient::from_str(r).map_err(|_| format!("{var}: \"{}\" isn't an age public key (age1...)", crate::audit::clip(r, 24))))
         .collect()
 }
 
 /// `{var}` or `{var}_FILE` (not both): the recipients they hold, or none.
-pub fn recipients_from_env(var: &str, get: &dyn Fn(&str) -> String) -> Result<Vec<age::x25519::Recipient>, String> {
+pub fn recipients_from_env(var: &str, get: &dyn Fn(&str) -> String) -> Result<Vec<Recipient>, String> {
     let mut raw = get(var);
     let file = get(&format!("{var}_FILE"));
     if !file.trim().is_empty() {
@@ -224,7 +235,7 @@ pub struct Settings {
     pub regions: Vec<String>,
     /// Starts every key, ending in `/` unless empty.
     pub prefix: String,
-    pub recipients: Vec<age::x25519::Recipient>,
+    pub recipients: Vec<Recipient>,
     /// Hours between a machine's backups (ADR 0074).
     pub interval: PerTier,
     /// Hours a machine may go without a newer backup before it breaches its RPO. Tiers
@@ -238,7 +249,7 @@ pub struct Settings {
 impl Settings {
     /// For tests: the default schedule, targets and retention.
     #[cfg(test)]
-    pub fn with(s3: s3::Settings, prefix: &str, recipients: Vec<age::x25519::Recipient>) -> Settings {
+    pub fn with(s3: s3::Settings, prefix: &str, recipients: Vec<Recipient>) -> Settings {
         Settings {
             s3,
             default_region: None,
@@ -621,7 +632,7 @@ async fn upload(off: &Offsite, s3: &S3, data: ByteStream, key: &str) -> Result<(
 
 /// Streams `data`, read from `from`, to `key` in the store, age-encrypted to `recipients`
 /// if any: its size and SHA-256 as stored. A failed upload leaves no parts behind.
-pub(crate) async fn send(s3: &S3, recipients: &[age::x25519::Recipient], mut data: ByteStream, key: &str, from: &str) -> Result<(u64, String), String> {
+pub(crate) async fn send(s3: &S3, recipients: &[Recipient], mut data: ByteStream, key: &str, from: &str) -> Result<(u64, String), String> {
     let mut up = s3.upload(key).await?;
     let sink = Sink::default();
     let mut enc = if recipients.is_empty() {
@@ -1597,7 +1608,7 @@ mod tests {
         let base = [("MACHINE_BACKUP_S3_BUCKET", "backups"), ("MACHINE_BACKUP_S3_ENDPOINT", "https://s3.example.com")];
         let s = with(&base).unwrap().unwrap();
         assert_eq!((s.prefix.as_str(), s.interval_ms("starter"), s.recipients.len()), ("superbot/", 24 * HOUR_MS, 0));
-        let id = age::x25519::Identity::generate();
+        let id = new_identity();
         let public = id.to_public().to_string();
         let s = with(&[base[0], base[1], ("MACHINE_BACKUP_S3_PREFIX", "/acme/m"), ("MACHINE_BACKUP_AGE_RECIPIENTS", &format!("# ops\n{public}")), ("MACHINE_BACKUP_INTERVAL_HOURS", "6")])
             .unwrap()
@@ -1729,7 +1740,7 @@ mod tests {
 
     #[test]
     fn identities_never_echo_the_key() {
-        let id = age::x25519::Identity::generate();
+        let id = new_identity();
         use age::secrecy::ExposeSecret;
         let secret = id.to_string().expose_secret().to_string();
         assert_eq!(identities(&format!("# created: now\n{secret}\n")).unwrap().len(), 1);
@@ -1740,7 +1751,7 @@ mod tests {
 
     #[tokio::test]
     async fn encrypts_and_decrypts_as_a_stream() {
-        let id = age::x25519::Identity::generate();
+        let id = new_identity();
         let data: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
         let sink = Sink::default();
         let mut w = age::Encryptor::with_recipients(std::iter::once(&id.to_public() as &dyn age::Recipient)).unwrap().wrap_output(sink.clone()).unwrap();
@@ -1758,7 +1769,7 @@ mod tests {
         }
         assert_eq!(out, data);
 
-        let other = age::x25519::Identity::generate();
+        let other = new_identity();
         let input: ByteStream = Box::pin(futures_util::stream::iter(vec![Ok(Bytes::from(sealed))]));
         let mut s = decrypt(input, vec![other]);
         let e = s.next().await.unwrap().err().unwrap();

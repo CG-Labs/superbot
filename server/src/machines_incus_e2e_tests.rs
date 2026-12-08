@@ -165,7 +165,7 @@ async fn serve_with(extra: Vec<(&'static str, String)>) -> Env {
     let mut fixed = fixed;
     fixed.extend(extra);
     let s3 = std::env::var("SUPERBOT_INCUS_E2E_S3_ENDPOINT").unwrap_or_default();
-    let backup_identity = (!s3.is_empty()).then(age::x25519::Identity::generate);
+    let backup_identity = (!s3.is_empty()).then(crate::machines::backup::new_identity);
     if let Some(id) = &backup_identity {
         fixed.insert("MACHINE_BACKUP_S3_ENDPOINT", s3);
         fixed.insert("MACHINE_BACKUP_S3_BUCKET", std::env::var("SUPERBOT_INCUS_E2E_S3_BUCKET").unwrap_or("superbot-e2e".into()));

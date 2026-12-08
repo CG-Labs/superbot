@@ -60,7 +60,7 @@ pub struct Settings {
     pub stores: Vec<(String, s3::Settings)>,
     /// Starts every key, ending in `/` unless empty.
     pub prefix: String,
-    pub recipients: Vec<age::x25519::Recipient>,
+    pub recipients: Vec<crate::machines::backup::Recipient>,
 }
 
 impl Settings {
@@ -382,7 +382,7 @@ impl Copies {
 }
 
 /// The first 16 hex digits of the SHA-256 of the sorted recipients. None: no recipients.
-fn recipients_id(recipients: &[age::x25519::Recipient]) -> Option<String> {
+fn recipients_id(recipients: &[crate::machines::backup::Recipient]) -> Option<String> {
     if recipients.is_empty() {
         return None;
     }
@@ -512,7 +512,7 @@ mod tests {
         let c = Copies::new(s).unwrap();
         assert!(c.describe().starts_with("gb-lon to https://gb-lon-1.linodeobjects.com/lon-chats; not age-encrypted"), "{}", c.describe());
         assert!(!c.describe().contains("s3cret"));
-        let id = age::x25519::Identity::generate();
+        let id = crate::machines::backup::new_identity();
         let public = id.to_public().to_string();
         let s = with(&[lon[0], lon[1], ("REGION_DATA_S3_PREFIX", "acme/eu"), (RECIPIENTS, public.as_str())]).unwrap().unwrap();
         assert_eq!((s.prefix.as_str(), s.recipients.len()), ("acme/eu/", 1));
@@ -545,7 +545,7 @@ mod tests {
         World { _t: t, db, lon, s3: StandIn::start().await }
     }
 
-    fn copies(s3: &StandIn, recipients: Vec<age::x25519::Recipient>) -> Copies {
+    fn copies(s3: &StandIn, recipients: Vec<crate::machines::backup::Recipient>) -> Copies {
         Copies::new(Settings { stores: vec![("gb-lon".into(), s3.settings())], prefix: "t/".into(), recipients }).unwrap()
     }
 
@@ -614,7 +614,7 @@ mod tests {
     #[tokio::test]
     async fn copies_are_age_encrypted_to_the_recipients_when_set() {
         let w = world().await;
-        let id = age::x25519::Identity::generate();
+        let id = crate::machines::backup::new_identity();
         let c = copies(&w.s3, vec![id.to_public()]);
         let (_, bot) = pinned_bot(&w.db, "ada", "gb-lon");
         let word = "chat-4e0a-sealed-for-ops";
@@ -632,7 +632,7 @@ mod tests {
         assert!(key.contains(&s3::sha256_hex(&local)), "named by the plain file's SHA-256");
 
         // New recipients: every copy is replaced by one they can read.
-        let next = age::x25519::Identity::generate();
+        let next = crate::machines::backup::new_identity();
         let c = copies(&w.s3, vec![next.to_public()]);
         assert_eq!(c.pass(&w.db, now()).await["gb-lon"], Ok(Copied { uploaded: 1, deleted: 1, copies: 1 }));
         let (again, body) = w.s3.w().objects.iter().next().map(|(k, v)| (k.clone(), v.clone())).unwrap();
