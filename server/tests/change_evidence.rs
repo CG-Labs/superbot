@@ -151,7 +151,7 @@ async fn github(State(m): State<Arc<Mock>>, uri: Uri, headers: HeaderMap) -> Res
             assert_eq!(q["ref"].as_str(), "refs/heads/main", "the default branch's analysis");
             ok("code-scanning-alerts.json")
         }
-        "/contents/.cargo/audit.toml" | "/contents/.grype.yaml" => {
+        "/contents/.cargo/audit.toml" | "/contents/.grype.yaml" | "/contents/apps/client/npm-audit-allow.json" => {
             assert_eq!(q["ref"].as_str(), "main");
             use base64::Engine;
             let text = fs::read(repo().join(rest.trim_start_matches("/contents/"))).unwrap();
@@ -380,7 +380,8 @@ fn exports_vulnerability_alerts_judged_against_their_windows_as_a_checkable_bund
     assert!(out.contains("Closed after their due date: dependabot#2"), "{out}");
     assert!(out.contains("Open past their due date at the period's end: dependabot#5"), "{out}");
     assert!(out.contains("Dismissed without a reason: code-scanning#12"), "{out}");
-    assert!(out.contains(".cargo/audit.toml: 1 accepted findings, 0 without a reason."), "{out}");
+    assert!(out.contains(".cargo/audit.toml: 0 accepted findings, 0 without a reason."), "{out}");
+    assert!(out.lines().any(|l| l.trim_start().starts_with("apps/client/npm-audit-allow.json: ") && l.ends_with(" accepted findings, 0 without a reason.")), "{out}");
     let requests = m.requests.lock().unwrap().clone();
     assert!(requests.iter().all(|(_, auth)| auth.as_deref() == Some(&format!("Bearer {TOKEN}"))));
     assert!(requests.iter().any(|(u, _)| u.contains("after=k1")), "the second page of Dependabot alerts is read");
@@ -422,9 +423,12 @@ fn exports_vulnerability_alerts_judged_against_their_windows_as_a_checkable_bund
     let acc = json(&folder, "accepted-findings.json");
     let cargo = &acc["files"][0];
     assert_eq!((cargo["tool"].as_str(), cargo["blobSha"].as_str(), cargo["withoutReason"].as_u64()), (Some("cargo-audit"), Some("0123abcd"), Some(0)));
-    assert!(cargo["findings"][0]["id"].as_str().unwrap().starts_with("RUSTSEC-"));
+    assert!(cargo["findings"].as_array().unwrap().iter().all(|f| f["id"].as_str().unwrap().starts_with("RUSTSEC-")));
     let grype = &acc["files"][1];
     assert!(grype["total"].as_u64().unwrap() >= 1 && grype["withoutReason"] == 0, "{grype}");
+    let npm = &acc["files"][2];
+    assert_eq!(npm["tool"], "npm-audit");
+    assert!(npm["total"].as_u64().unwrap() >= 1 && npm["withoutReason"] == 0 && npm["findings"][0]["id"].as_str().unwrap().starts_with("GHSA-"), "{npm}");
 
     let o = export_vulns(&dir, &api, NO_DEPENDABOT, &["-o", "limited.tar", "--windows", "high=60"]);
     let (out, err) = text(&o);
