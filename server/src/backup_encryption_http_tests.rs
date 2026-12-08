@@ -50,7 +50,7 @@ fn store(recipients: &str) -> Target {
 }
 
 fn public() -> (age::x25519::Identity, String) {
-    let id = age::x25519::Identity::generate();
+    let id = crate::machines::backup::new_identity();
     let r = id.to_public().to_string();
     (id, r)
 }
@@ -148,7 +148,7 @@ fn required_refuses_to_start_with_any_target_set_to_be_plain() {
     assert!(e.contains("server archives") && !e.contains("off this host"), "{e}");
 }
 
-fn regional(recipients: Vec<age::x25519::Recipient>) -> machines::chat_store_copies::Settings {
+fn regional(recipients: Vec<crate::machines::backup::Recipient>) -> machines::chat_store_copies::Settings {
     let bucket = machines::s3::Settings::new("https://s3.example.com", "lon-chats", "us-east-1", "AKIDEXAMPLE", "example-secret-0123456789").unwrap();
     machines::chat_store_copies::Settings { stores: vec![("gb-lon".into(), bucket)], prefix: "superbot/".into(), recipients }
 }
@@ -293,7 +293,7 @@ async fn required_never_copies_a_plain_archive_off_the_host() {
 
     // The next archive superbot-backup writes is encrypted, and is copied as it is.
     let (id, r) = public();
-    let to: age::x25519::Recipient = r.parse().unwrap();
+    let to: crate::machines::backup::Recipient = r.parse().unwrap();
     let mut enc = age::Encryptor::with_recipients(std::iter::once(&to as &dyn age::Recipient)).unwrap().wrap_output(Vec::new()).unwrap();
     std::io::Write::write_all(&mut enc, b"the database").unwrap();
     let sealed = enc.finish().unwrap();

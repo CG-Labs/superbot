@@ -69,7 +69,7 @@ fn with_nothing_set_backups_stay_on_the_host_and_say_so() {
 
 #[test]
 fn a_store_of_its_own_or_the_machine_backups_store() {
-    let id = age::x25519::Identity::generate();
+    let id = crate::machines::backup::new_identity();
     let r = id.to_public().to_string();
     let r: &'static str = Box::leak(r.into_boxed_str());
     let sb = settings(&with_store(&[("SERVER_BACKUP_AGE_RECIPIENTS", r), ("SERVER_BACKUP_RPO_HOURS", "8"), ("SERVER_BACKUP_RETENTION_DAYS", "off")])).unwrap();
@@ -85,7 +85,7 @@ fn a_store_of_its_own_or_the_machine_backups_store() {
     let sb = settings(&machine_store(&[("MACHINE_BACKUP_S3_PREFIX", "fleet"), ("MACHINE_BACKUP_AGE_RECIPIENTS", r)])).unwrap();
     let t = sb.target.unwrap();
     assert_eq!((t.source, t.store.bucket.as_str(), t.prefix.as_str(), t.recipients.len()), (Source::Machines, "machine-backups", "fleet/", 1));
-    let other = age::x25519::Identity::generate().to_public().to_string();
+    let other = crate::machines::backup::new_identity().to_public().to_string();
     let other: &'static str = Box::leak(other.into_boxed_str());
     let both = machine_store(&[("MACHINE_BACKUP_AGE_RECIPIENTS", r), ("SERVER_BACKUP_AGE_RECIPIENTS", other)]);
     assert_eq!(settings(&both).unwrap().target.unwrap().recipients[0].to_string(), other);
@@ -154,7 +154,7 @@ struct Setup {
     dir: PathBuf,
 }
 
-async fn setup(recipients: Vec<age::x25519::Recipient>, retention_days: Option<i64>) -> Setup {
+async fn setup(recipients: Vec<crate::machines::backup::Recipient>, retention_days: Option<i64>) -> Setup {
     let (port, app, admin, _) = serve_app().await;
     let s3 = StandIn::start().await;
     let dir = db::temp_path("sb-dir");
@@ -179,7 +179,7 @@ fn decrypt(data: &[u8], id: &age::x25519::Identity) -> Vec<u8> {
 
 #[tokio::test]
 async fn the_newest_archive_is_encrypted_and_copied_with_a_manifest() {
-    let id = age::x25519::Identity::generate();
+    let id = crate::machines::backup::new_identity();
     let s = setup(vec![id.to_public()], Some(30)).await;
     archive(&s.dir, 2 * DAY, false, b"older archive");
     let name = archive(&s.dir, HOUR, false, b"the newest archive");

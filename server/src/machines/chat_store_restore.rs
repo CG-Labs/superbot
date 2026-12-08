@@ -1482,7 +1482,7 @@ mod tests {
         let sealed = crate::secrets::sealed::SealedStore::new(crate::secrets::sealed::connect(&w.app).unwrap(), std::sync::Arc::new(crate::secrets::sealed::Cipher::new(&master)));
         sealed.put("REGION_DATA_S3_GB_LON_SECRET_ACCESS_KEY", s3_standin::SECRET).unwrap();
         drop(sealed);
-        let id = age::x25519::Identity::generate();
+        let id = crate::machines::backup::new_identity();
         let (public, key) = (id.to_public().to_string(), master.base64());
         let s = w.settings(&[
             ("SUPERBOT_MASTER_KEY", key.as_str()),
@@ -1521,7 +1521,7 @@ mod tests {
 
         let e = restore(&place, &opts("newest", true), now()).await.unwrap_err();
         assert!(e.contains("--identity"), "{e}");
-        let wrong = Options { identities: vec![age::x25519::Identity::generate()], ..opts("newest", true) };
+        let wrong = Options { identities: vec![crate::machines::backup::new_identity()], ..opts("newest", true) };
         let e = restore(&place, &wrong, now()).await.unwrap_err();
         assert!(e.contains("doesn't open this copy"), "{e}");
         assert!(!w.store().exists() && work_files(&w.lon).is_empty(), "nothing changed, nothing left");

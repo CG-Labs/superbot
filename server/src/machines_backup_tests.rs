@@ -32,7 +32,7 @@ const DAY_MS: i64 = 86_400_000;
 
 /// botd making containers on the stand-in, with enrollment, the firewall, and
 /// backups to the S3 stand-in on, encrypted to `recipients`.
-async fn serve(recipients: Vec<age::x25519::Recipient>) -> Env {
+async fn serve(recipients: Vec<crate::machines::backup::Recipient>) -> Env {
     let machine_listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let agent_listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let (mport, aport) = (machine_listener.local_addr().unwrap().port(), agent_listener.local_addr().unwrap().port());
@@ -253,7 +253,7 @@ async fn a_machine_is_backed_up_off_host_and_restored_to_enroll_anew() {
 
 #[tokio::test]
 async fn encrypted_backups_need_the_identity_and_a_failed_restore_leaves_the_machine() {
-    let id = age::x25519::Identity::generate();
+    let id = crate::machines::backup::new_identity();
     let mut env = serve(vec![id.to_public()]).await;
     let (uid, m) = enrolled(&mut env, "ada@example.com").await;
     let b = back_up(&env, &uid).await;
@@ -275,7 +275,7 @@ async fn encrypted_backups_need_the_identity_and_a_failed_restore_leaves_the_mac
 
     // The wrong key: the restore fails, the copy goes, and the machine is untouched.
     use age::secrecy::ExposeSecret;
-    let wrong = age::x25519::Identity::generate().to_string().expose_secret().to_string();
+    let wrong = crate::machines::backup::new_identity().to_string().expose_secret().to_string();
     let r = restore_until(&env, &uid, json!({ "backupId": b.id, "identity": wrong }), "failed").await;
     assert!(r.error.as_deref().is_some_and(|e| e.contains("decrypting")), "{:?}", r.error);
     assert!(env.incus.instance(&format!("{}-restore", m.label)).is_none());

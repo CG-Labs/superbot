@@ -132,6 +132,11 @@ COPY --from=voxl /out/bin/ /usr/local/bin/
 COPY --chmod=0755 deploy/docker/chromium.sh /usr/local/bin/chromium
 RUN if [ "$COMPUTER" = off ]; then rm /usr/local/bin/chromium; fi
 
+# The Node image's npm 10 bundles cross-spawn 7.0.6 (GHSA-ghv9-86vm-4v8m, Critical); npm 11 has no
+# cross-spawn. botd installs harness CLIs at runtime with this npm (ADR 0352).
+ARG NPM_VERSION=11.21.3
+RUN npm install -g --no-fund --no-audit "npm@${NPM_VERSION}" && npm cache clean --force
+
 RUN set -eu; pkgs=""; \
     for h in $HARNESSES; do \
         case "$h" in \

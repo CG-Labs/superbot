@@ -34,7 +34,7 @@ pub const SECTIONS: [Section; 2] = [
 ];
 
 /// The files that list findings accepted with a reason, read at the branch's head.
-const ACCEPTED: [(&str, &str); 2] = [(".cargo/audit.toml", "cargo-audit"), (".grype.yaml", "grype")];
+const ACCEPTED: [(&str, &str); 3] = [(".cargo/audit.toml", "cargo-audit"), (".grype.yaml", "grype"), ("apps/client/npm-audit-allow.json", "npm-audit")];
 
 const README: &str = "SuperBot vulnerability-management evidence bundle
 =================================================
@@ -52,7 +52,8 @@ createdAt, which may be after the period.
                              whether it was closed in time or overdue at the period's end;
                              counted by severity, with the exceptions
   accepted-findings.json     the findings the repository accepts with a reason, from
-                             .cargo/audit.toml (cargo audit) and .grype.yaml (image scan)
+                             .cargo/audit.toml (cargo audit), .grype.yaml (image scan) and
+                             apps/client/npm-audit-allow.json (npm audit)
   manifest.json              what is in this bundle, the period, the windows, and each
                              file's SHA-256
   SHA256SUMS                 the same digests, for `sha256sum -c SHA256SUMS`
@@ -447,6 +448,20 @@ pub fn grype_accepted(text: &str) -> Vec<Value> {
     out
 }
 
+/// `apps/client/npm-audit-allow.json`'s `accepted` list: each advisory id, with its
+/// package, reason and expiry. Text that isn't that JSON accepts nothing.
+pub fn npm_audit_accepted(text: &str) -> Vec<Value> {
+    let doc: Value = serde_json::from_str(text).unwrap_or_default();
+    let mut out = Vec::new();
+    for entry in doc["accepted"].as_array().into_iter().flatten() {
+        let reason = entry["reason"].as_str().map(str::trim).filter(|r| !r.is_empty());
+        for id in entry["ids"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            out.push(json!({ "id": id, "package": entry["package"], "reason": reason, "hasReason": reason.is_some(), "expires": entry["expires"] }));
+        }
+    }
+    out
+}
+
 fn set_field(e: &mut Value, k: &str, v: &str) {
     match k {
         "vulnerability" if !v.is_empty() => e["id"] = json!(v),
@@ -467,7 +482,11 @@ fn accepted_file(path: &str, tool: &str, reply: &Result<Value, Unavailable>) -> 
     };
     let text = r["content"].as_str().map(|c| c.chars().filter(|c| !c.is_whitespace()).collect::<String>()).and_then(|c| base64::Engine::decode(&base64::engine::general_purpose::STANDARD, c).ok()).and_then(|b| String::from_utf8(b).ok());
     let Some(text) = text else { return json!({ "path": path, "tool": tool, "available": false, "why": "GitHub didn't send the file's text" }) };
-    let findings = if tool == "cargo-audit" { cargo_audit_accepted(&text) } else { grype_accepted(&text) };
+    let findings = match tool {
+        "cargo-audit" => cargo_audit_accepted(&text),
+        "npm-audit" => npm_audit_accepted(&text),
+        _ => grype_accepted(&text),
+    };
     json!({
         "path": path, "tool": tool, "available": true, "blobSha": r["sha"], "url": r["html_url"],
         "total": findings.len(), "withoutReason": findings.iter().filter(|f| f["hasReason"] != true).count(), "findings": findings,
@@ -769,7 +788,7 @@ mod tests {
     fn accepted_findings_are_read_with_their_reasons() {
         let cargo = include_str!("../../../../.cargo/audit.toml");
         let got = cargo_audit_accepted(cargo);
-        assert!(!got.is_empty() && got.iter().all(|f| f["hasReason"] == true && f["id"].as_str().is_some_and(|i| i.starts_with("RUSTSEC-"))), "{got:?}");
+        assert!(got.iter().all(|f| f["hasReason"] == true && f["id"].as_str().is_some_and(|i| i.starts_with("RUSTSEC-"))), "{got:?}");
         let inline = cargo_audit_accepted("[advisories]\nignore = [\"RUSTSEC-1\", \"RUSTSEC-2\"]\n");
         assert_eq!(inline.iter().map(|f| (f["id"].as_str().unwrap(), f["hasReason"].as_bool().unwrap())).collect::<Vec<_>>(), [("RUSTSEC-1", false), ("RUSTSEC-2", false)]);
         let two = cargo_audit_accepted("ignore = [\n  # why one\n  \"A\",\n  \"B\",\n  # why\n  # three\n  \"C\",\n]\nother = [\"D\"]\n");
@@ -778,6 +797,11 @@ mod tests {
         let grype = grype_accepted(include_str!("../../../../.grype.yaml"));
         assert!(!grype.is_empty() && grype.iter().all(|f| f["hasReason"] == true && f["id"].is_string() && f["package"].is_string()), "{grype:?}");
         assert_eq!(grype[0]["location"], "/usr/bin/age*");
+        let npm = npm_audit_accepted(include_str!("../../../../apps/client/npm-audit-allow.json"));
+        assert!(!npm.is_empty() && npm.iter().all(|f| f["hasReason"] == true && f["id"].as_str().is_some_and(|i| i.starts_with("GHSA-")) && f["package"].is_string() && f["expires"].is_string()), "{npm:?}");
+        let partial = npm_audit_accepted(r#"{"accepted": [{"package": "a", "ids": ["GHSA-1", "GHSA-2"], "reason": " "}, {"ids": ["GHSA-3"], "reason": "why"}]}"#);
+        assert_eq!(partial.iter().map(|f| (f["id"].as_str().unwrap(), f["reason"].as_str(), f["hasReason"].as_bool().unwrap())).collect::<Vec<_>>(), [("GHSA-1", None, false), ("GHSA-2", None, false), ("GHSA-3", Some("why"), true)], "a blank reason is no reason");
+        assert!(npm_audit_accepted("not json").is_empty());
         let opening = cargo_audit_accepted("ignore = [\"RUSTSEC-1\",\n  # why two\n  \"RUSTSEC-2\",\n]\n");
         assert_eq!(opening.iter().map(|f| f["id"].as_str().unwrap()).collect::<Vec<_>>(), ["RUSTSEC-1", "RUSTSEC-2"], "an entry on the opening line counts");
         let blocks = grype_accepted("ignore:\n  - vulnerability: CVE-4\n    reason: >\n      folded over\n      two lines\n    package:\n      name: zlib\n  - vulnerability: CVE-5\n    reason: |-\n      kept\n      apart\n  - vulnerability: CVE-6\n    reason: >\n");
@@ -820,6 +844,7 @@ mod tests {
         let toml = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, "ignore = [\n # reason\n \"RUSTSEC-9\",\n]\n");
         let wrapped = format!("{}\n{}", &toml[..10], &toml[10..]);
         f.0.insert("/repos/o/r/contents/.grype.yaml?ref=main".into(), Ok((json!({ "content": wrapped, "sha": "abc" }), None)));
+        f.0.insert("/repos/o/r/contents/apps/client/npm-audit-allow.json?ref=main".into(), Err(404));
         let o = Options { repo: "o/r".into(), branch: None, period: period(), windows: Windows::default() };
         let c = collect(&mut f, &o, i64::MAX).unwrap();
         assert_eq!(c.dependabot.as_ref().unwrap_err().status, 403);

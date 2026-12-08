@@ -95,11 +95,11 @@ pub struct Target {
     pub prefix: String,
     pub source: Source,
     /// Who plain archives are encrypted to on the way. Empty: they're copied as they are.
-    pub recipients: Vec<age::x25519::Recipient>,
+    pub recipients: Vec<crate::machines::backup::Recipient>,
 }
 
 impl Target {
-    pub fn new(store: s3::Settings, prefix: &str, source: Source, recipients: Vec<age::x25519::Recipient>) -> Result<Target, String> {
+    pub fn new(store: s3::Settings, prefix: &str, source: Source, recipients: Vec<crate::machines::backup::Recipient>) -> Result<Target, String> {
         Ok(Target { s3: S3::new(store.clone())?, store, prefix: prefix.into(), source, recipients })
     }
 

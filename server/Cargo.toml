@@ -37,7 +37,7 @@ name = "superbot-evidence"
 path = "src/bin/superbot-evidence/main.rs"
 
 [dependencies]
-age = { version = "0.12", default-features = false }
+age = { version = "0.13", default-features = false, features = ["legacy"] }
 aws-lc-rs = "1"
 axum = "0.8.9"
 base64 = "0.22.1"

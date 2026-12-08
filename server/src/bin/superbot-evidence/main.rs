@@ -89,8 +89,8 @@ vulnerabilities writes one bundle for the period of every Dependabot and code sc
 alert open at any time in it, each with the date it was due (opened plus its severity's
 window: by default the information security policy's 30 days for Critical and High and 90
 for Medium and Low) and whether it was fixed or dismissed in time or overdue at the
-period's end; and the findings .cargo/audit.toml and .grype.yaml accept, with their
-reasons. Needs read access to Metadata, Contents, Dependabot alerts and Code scanning
+period's end; and the findings .cargo/audit.toml, .grype.yaml and
+apps/client/npm-audit-allow.json accept, with their reasons. Needs read access to Metadata, Contents, Dependabot alerts and Code scanning
 alerts (in a workflow: contents, security-events and vulnerability-alerts read). What the
 token can't read is recorded in the bundle, not skipped silently.
 

@@ -1,0 +1,19 @@
+{
+  "about": "High and Critical npm advisories the dependency-audit gate accepts (ADR 0352). Each entry has a reason, an owner and an expiry; after the expiry the gate fails again. Listed in the SOC 2 readiness checklist, CC7.1-2.",
+  "accepted": [
+    {
+      "package": "tar",
+      "ids": [
+        "GHSA-25mm-r35j-6hgm", "GHSA-343g-5v7x-x325", "GHSA-3wwj-8j6r-q339", "GHSA-4pf9-5fpx-xmr6",
+        "GHSA-5qxq-cgm8-6j7r", "GHSA-6wwr-g865-f46r", "GHSA-72fp-85cc-g945", "GHSA-7c32-79xj-j3jp",
+        "GHSA-9239-v992-p74f", "GHSA-98v3-7xjr-fg83", "GHSA-9hmx-4f52-v64x", "GHSA-ffhw-4r4q-5cwv",
+        "GHSA-gvrf-jx37-rjv5", "GHSA-hqgx-p3r3-2cfg", "GHSA-jmj2-9c5q-vw73", "GHSA-mhqm-9wj8-w7r4",
+        "GHSA-mpg7-vg3p-wc3m", "GHSA-ph3c-p786-j4rp", "GHSA-qv2w-fc3h-pm27", "GHSA-rgjp-p5j7-w36x",
+        "GHSA-wpwg-r92p-fjjh", "GHSA-xm6h-2993-3ch9"
+      ],
+      "reason": "Fixed only in tar 8, a new API without Node streams. No stable electron-builder (app-builder-lib) or node-gyp release accepts it (both need ^7.5.7), and node-gyp pipes tar.extract() as a stream, so an override would break native rebuilds. tar is a dev dependency of the desktop build only: it unpacks Electron, build tools and Node headers that those tools download over HTTPS, never user-supplied archives, and it isn't in the app. Lift when electron-builder 27 and a node-gyp on tar 8 are released.",
+      "owner": "Engineering lead",
+      "expires": "2027-03-08"
+    }
+  ]
+}
