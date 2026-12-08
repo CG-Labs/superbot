@@ -10,6 +10,7 @@ on:
       - '.cargo/audit.toml'
       - 'apps/client/package.json'
       - 'apps/client/package-lock.json'
+      - 'apps/client/npm-audit-allow.json'
       - '.github/workflows/dependency-audit.yml'
   pull_request:
     paths:
@@ -18,6 +19,7 @@ on:
       - '.cargo/audit.toml'
       - 'apps/client/package.json'
       - 'apps/client/package-lock.json'
+      - 'apps/client/npm-audit-allow.json'
       - '.github/workflows/dependency-audit.yml'
   schedule:
     - cron: '41 5 * * 1'
@@ -53,8 +55,24 @@ jobs:
       # Dev dependencies too: Electron is one, and the desktop app ships inside it.
       - name: Report every advisory
         run: npm audit --package-lock-only || true
-      # High and above fail (ADR 0092, ADR 0115). npm has no per-advisory ignore list, so a High
-      # with no fix is replaced or overridden; an accepted one is listed, with its reason, in the
-      # SOC 2 readiness checklist (CC7.1-2).
+      # High and above fail (ADR 0092, ADR 0115). A High with no fix is replaced or overridden; one
+      # that can't be is accepted in npm-audit-allow.json with a reason and an expiry (ADR 0352), and
+      # listed in the SOC 2 readiness checklist (CC7.1-2).
       - name: Fail on high and critical advisories
-        run: npm audit --package-lock-only --audit-level=high
+        run: |
+          npm audit --package-lock-only --json >"$RUNNER_TEMP/audit.json" || true
+          jq -e '.vulnerabilities' "$RUNNER_TEMP/audit.json" >/dev/null || { cat "$RUNNER_TEMP/audit.json"; exit 1; }
+          today=$(date -u +%F)
+          jq -r --arg today "$today" '.accepted[] | select(.expires < $today) | "::warning::Acceptance of \(.package) expired on \(.expires): \(.ids | join(" "))"' npm-audit-allow.json
+          blocking=$(jq -r --slurpfile allow npm-audit-allow.json --arg today "$today" '
+            ([$allow[0].accepted[] | select(.expires >= $today) | .package as $p | .ids[] | "\($p) \(.)"]) as $ok
+            | .vulnerabilities[].via[] | objects
+            | select(.severity == "high" or .severity == "critical")
+            | "\(.name) \(.url | split("/") | last)" as $key
+            | select($ok | index($key) | not)
+            | "\($key) (\(.severity)): \(.title)"' "$RUNNER_TEMP/audit.json" | sort -u)
+          if [[ -n $blocking ]]; then
+            echo "::error::High or Critical npm advisories. Fix them, or accept each in apps/client/npm-audit-allow.json with a reason (ADR 0352):"
+            echo "$blocking"
+            exit 1
+          fi
