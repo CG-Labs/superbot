@@ -124,13 +124,18 @@ fn audited(b: &Botd, action: &str) -> Vec<Value> {
     admin(b, "GET", &format!("/api/audit?action={action}&limit=50"), Value::Null)["events"].as_array().cloned().unwrap_or_default()
 }
 
+/// A passphrase made at run time, so none sits in the source.
+fn random_phrase() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let part = || std::collections::hash_map::RandomState::new().build_hasher().finish();
+    format!("{:016x}{:016x}", part(), part())
+}
+
 #[test]
 fn botctl_user_password_sets_your_own_and_links_anyone_elses() {
     let b = start();
     let owner = As::Owner;
-    // Made at run time, so no test passphrase sits in the source.
-    let phrase = |who: &str, n: u32| format!("{who} pass phrase {n}-{}", b.port);
-    let (o1, o2, ignored, a1) = (phrase("owner", 1), phrase("owner", 2), phrase("ignored", 0), phrase("ada", 1));
+    let (o1, o2, ignored, a1, wrong) = (random_phrase(), random_phrase(), random_phrase(), random_phrase(), random_phrase());
 
     // The owner has no email yet, so the first password needs one.
     assert!(refused(&b, &owner, &["user", "password", "operator"], &format!("{o1}\n")).contains("--email"));
@@ -142,7 +147,7 @@ fn botctl_user_password_sets_your_own_and_links_anyone_elses() {
 
     // Changing it takes the current one first, on its own line.
     assert!(refused(&b, &owner, &["user", "password", "owner@example.com"], &format!("{o2}\n")).contains("two lines"));
-    assert!(refused(&b, &owner, &["user", "password", "operator"], &format!("not it {}\n{o2}\n", b.port)).contains("current password is wrong"));
+    assert!(refused(&b, &owner, &["user", "password", "operator"], &format!("{wrong}\n{o2}\n")).contains("current password is wrong"));
     ok(&b, &owner, &["user", "password", "OWNER@example.com"], &format!("{o1}\n{o2}\n"));
     assert!(signs_in(&b, "owner@example.com", &o2) && !signs_in(&b, "owner@example.com", &o1));
     assert_eq!(audited(&b, "user.password_changed").len(), 1);
