@@ -7,6 +7,7 @@
 
 use crate::audit::Source;
 use crate::db::{ApiKey, NewApiKey, User};
+use crate::rbac::{self, Role};
 use crate::users::{self, Caller};
 use crate::{bad, not_found, ApiError, AppState, Auth, Res};
 use axum::extract::{Extension, Path, State};
@@ -58,6 +59,15 @@ impl Settings {
         Ok(Settings { max_days })
     }
 
+    /// The lifetimes, in days, a key may be made with.
+    pub fn choices(&self) -> Vec<i64> {
+        DAYS.into_iter().filter(|d| self.max_days.is_none_or(|m| *d <= m)).collect()
+    }
+
+    pub fn default_days(&self) -> i64 {
+        self.choices().into_iter().filter(|d| *d <= DEFAULT_DAYS).max().unwrap_or(DAYS[0])
+    }
+
     pub fn describe(&self) -> String {
         match self.max_days {
             Some(d) => format!("API keys last up to {d} days"),
@@ -93,22 +103,34 @@ fn caller(app: &crate::App, k: ApiKey, at: i64) -> Result<Caller, &'static str> 
     if k.ends_at.is_some_and(|e| e <= at) {
         return Err("rotated");
     }
-    let u = app.db.user(&k.user_id).filter(|u| u.active() && !u.service && u.erased_at.is_none()).ok_or("owner_inactive")?;
+    let mut u = app.db.user(&k.user_id).filter(|u| u.active() && !u.service && u.erased_at.is_none()).ok_or("owner_inactive")?;
+    if k.read_only {
+        // The role, not just the permissions: Bot visibility and the event stream read it.
+        u.role = Role::Readonly;
+        u.role_id = None;
+    }
     let mut c = Caller::person(&app.db, u, None, METHOD);
+    if k.read_only {
+        c.grants = rbac::Perms::NONE;
+    }
     c.api_key = Some(KeyCaller { id: k.id, read_only: k.read_only });
     Ok(c)
 }
 
-/// What a key may not do whatever its owner may: anything about keys, the password,
-/// sign-in methods or sign-in, which need a session; and, for a read-only key, anything but reading.
+/// Path segments that name a credential or a way to sign in, wherever they appear: a key
+/// never reaches a route with one, so new routes about them are refused too.
+const SIGN_IN_SEGMENTS: [&str; 12] = ["auth", "password", "password-reset", "identities", "login-codes", "mfa", "sessions", "tokens", "api-keys", "enrollment", "certificates", "recovery-codes"];
+
+/// What a key may not do whatever its owner may: anything about keys, passwords, sign-in
+/// methods, sessions or tokens, anyone's, which need a session; and, for a read-only key,
+/// anything but reading.
 pub fn refused(c: &Caller, method: &Method, path: &str) -> Option<&'static str> {
     let k = c.api_key.as_ref()?;
     let m = if method == Method::HEAD { "GET" } else { method.as_str() };
     let s: Vec<&str> = path.strip_prefix("/api/").unwrap_or("").split('/').collect();
-    match (m, s.as_slice()) {
-        ("GET", ["auth", "me"]) => {}
-        (_, ["auth", ..] | ["me", "password" | "identities"] | ["me", "api-keys" | "identities", ..]) => return Some("An API key can't do this: sign in to the app for it."),
-        _ => {}
+    let who_am_i = m == "GET" && s == ["auth", "me"];
+    if !who_am_i && s.iter().any(|seg| SIGN_IN_SEGMENTS.iter().any(|n| seg.eq_ignore_ascii_case(n))) {
+        return Some("An API key can't do this: sign in to the app for it.");
     }
     (k.read_only && !matches!(m, "GET" | "OPTIONS")).then_some("This API key is read-only.")
 }
@@ -151,11 +173,26 @@ fn own(app: &AppState, u: &User, id: &str) -> Res<ApiKey> {
     app.db.api_key(id).filter(|k| k.user_id == u.id && k.live(crate::db::now())).ok_or_else(|| not_found("API key"))
 }
 
-/// `GET /api/me/api-keys`: the keys that still work, newest first. Never the keys themselves.
-pub async fn list(State(app): State<AppState>, Extension(c): Extension<Caller>) -> Res<Json<Value>> {
+/// `GET /api/me/api-keys`: the keys that still work, newest first, and the expiry choices
+/// this server allows you. Never the keys themselves.
+pub async fn list(State(app): State<AppState>, Extension(a): Extension<Arc<Auth>>, Extension(c): Extension<Caller>) -> Res<Json<Value>> {
     let u = person(&c)?;
     let keys: Vec<Value> = app.db.live_api_keys(&u.id, crate::db::now()).iter().map(view).collect();
-    Ok(Json(json!({ "keys": keys, "max": MAX_KEYS })))
+    let s = a.api_keys;
+    Ok(Json(json!({
+        "keys": keys,
+        "max": MAX_KEYS,
+        "expiryChoices": s.choices(),
+        "neverExpires": s.max_days.is_none() && c.admin(),
+        "defaultExpiryDays": s.default_days(),
+    })))
+}
+
+fn too_many(app: &AppState, u: &User, at: i64) -> Res<()> {
+    if app.db.live_api_keys(&u.id, at).len() >= MAX_KEYS {
+        return Err(ApiError(StatusCode::CONFLICT, format!("You have {MAX_KEYS} API keys, the most an account may, counting rotated ones still in their grace period. Revoke one first.")));
+    }
+    Ok(())
 }
 
 /// `POST /api/me/api-keys {label, expiresInDays: 30 | 90 | 365 | null, readOnly?}`: 201 with
@@ -170,7 +207,7 @@ pub async fn create(State(app): State<AppState>, Extension(a): Extension<Arc<Aut
     let max = a.api_keys.max_days;
     let too_long = |m: i64| bad(format!("Keys on this server expire within {m} days."));
     let expires_at = match v.get("expiresInDays") {
-        None => Some(at + DEFAULT_DAYS.min(max.unwrap_or(DEFAULT_DAYS)) * DAY),
+        None => Some(at + a.api_keys.default_days() * DAY),
         Some(Value::Null) => {
             if let Some(m) = max {
                 return Err(too_long(m));
@@ -189,9 +226,7 @@ pub async fn create(State(app): State<AppState>, Extension(a): Extension<Arc<Aut
         }
     };
     let read_only = v["readOnly"].as_bool().unwrap_or(false);
-    if app.db.live_api_keys(&u.id, at).iter().filter(|k| k.ends_at.is_none()).count() >= MAX_KEYS {
-        return Err(ApiError(StatusCode::CONFLICT, format!("You have {MAX_KEYS} API keys, the most an account may. Revoke one first.")));
-    }
+    too_many(&app, &u, at)?;
     let key = users::new_secret(PREFIX);
     let hash = users::hash(&key);
     let tail = last4(&key);
@@ -215,6 +250,10 @@ pub async fn rotate(State(app): State<AppState>, Extension(a): Extension<Arc<Aut
         Some(g) => g.as_i64().filter(|g| GRACE_MINUTES.contains(g)).ok_or_else(|| bad("graceMinutes must be 0, 60 or 1440."))?,
     };
     let at = crate::db::now();
+    // Without a grace period the old key ends as the new one starts.
+    if grace > 0 {
+        too_many(&app, &u, at)?;
+    }
     let cap = a.api_keys.max_days.map(|m| at + m * DAY);
     let expires_at = match (old.expires_at.map(|e| at + (e - old.created_at)), cap) {
         (Some(e), Some(cap)) => Some(e.min(cap)),

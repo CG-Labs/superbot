@@ -190,3 +190,107 @@ async fn erasure_deletes_the_keys() {
     assert!(app.db.api_key(&id).is_none());
     assert_eq!(me(port, &key).await, 401);
 }
+
+#[tokio::test]
+async fn a_key_cant_mint_credentials_or_change_anyones_sign_in() {
+    let (port, _, admin, _) = serve_app_with(|_| {}).await;
+    let (uid, _) = user_with(port, &admin, "ada@example.com", "member").await;
+    let (_, key) = key_for(port, &admin, json!({ "label": "Ops" })).await;
+    let routes = [
+        ("POST", format!("/api/users/{uid}/login-codes"), "{}"),
+        ("POST", format!("/api/users/{uid}/password-reset"), "{}"),
+        ("GET", format!("/api/users/{uid}/identities"), ""),
+        ("POST", format!("/api/users/{uid}/identities"), r#"{"provider":"x","subject":"y"}"#),
+        ("DELETE", format!("/api/users/{uid}/identities/i1"), ""),
+        ("DELETE", format!("/api/users/{uid}/sessions"), ""),
+        ("DELETE", format!("/api/users/{uid}/mfa"), ""),
+        ("POST", format!("/api/users/{uid}/machine/enrollment"), "{}"),
+        ("DELETE", format!("/api/users/{uid}/machine/certificates"), ""),
+        ("GET", "/api/sessions".into(), ""),
+        ("DELETE", "/api/sessions/s1".into(), ""),
+        ("POST", "/api/service-accounts/sa1/tokens".into(), "{}"),
+        ("POST", "/api/service-accounts/sa1/tokens/t1/rotate".into(), "{}"),
+        ("POST", "/api/scim/tokens".into(), "{}"),
+        ("POST", "/api/scim/tokens/t1/rotate".into(), "{}"),
+        ("PUT", "/api/auth/mfa/policy".into(), "{}"),
+        ("POST", "/api/auth/logout".into(), ""),
+        ("POST", "/api/USERS/x/Login-Codes".into(), "{}"),
+    ];
+    for (m, path, body) in routes {
+        let (code, res) = call(port, m, &path, &key, body).await;
+        assert_eq!(code, 403, "{m} {path}: {res}");
+        assert!(res.contains("sign in to the app"), "{m} {path}: {res}");
+    }
+    assert_eq!(call(port, "GET", &format!("/api/users/{uid}"), &key, "").await.0, 200, "the rest of what its owner may do");
+}
+
+#[tokio::test]
+async fn an_admins_read_only_key_sees_only_what_the_readonly_role_does() {
+    let (port, _, admin, _) = serve_app_with(|_| {}).await;
+    let (_, ada) = user_with(port, &admin, "ada@example.com", "member").await;
+    let (code, made) = call(port, "POST", "/api/bots", &ada, r#"{"name":"Diary","visibility":"private"}"#).await;
+    assert_eq!(code, 201, "{made}");
+    let id = parse(&made)["id"].as_str().unwrap().to_string();
+    let (_, ro) = key_for(port, &admin, json!({ "label": "Dashboards", "readOnly": true })).await;
+    let (_, full) = key_for(port, &admin, json!({ "label": "Ops" })).await;
+    for path in ["/api/state", "/api/bots"] {
+        let (code, body) = call(port, "GET", path, &full, "").await;
+        assert!(code == 200 && body.contains(&id), "{path}: {body}");
+        let (code, body) = call(port, "GET", path, &ro, "").await;
+        assert_eq!(code, 200, "{path}: {body}");
+        assert!(!body.contains(&id), "{path} shows another's private Bot to a read-only key: {body}");
+    }
+    assert!(matches!(call(port, "GET", &format!("/api/bots/{id}"), &ro, "").await.0, 403 | 404));
+    let (_, body) = call(port, "GET", "/api/auth/me", &ro, "").await;
+    assert_eq!(parse(&body)["user"]["role"], "readonly", "{body}");
+}
+
+#[tokio::test]
+async fn keys_in_their_grace_period_count_toward_the_limit() {
+    let (port, _, admin, _) = serve_app_with(|_| {}).await;
+    let (_, member) = user_with(port, &admin, "ada@example.com", "member").await;
+    let (first, _) = key_for(port, &member, json!({ "label": "key 0" })).await;
+    for i in 1..20 {
+        key_for(port, &member, json!({ "label": format!("key {i}") })).await;
+    }
+    let (code, res) = post(port, &format!("/api/me/api-keys/{first}/rotate"), &member, json!({ "graceMinutes": 60 })).await;
+    assert_eq!(code, 409, "a grace period would make 21: {res}");
+    let (code, res) = post(port, &format!("/api/me/api-keys/{first}/rotate"), &member, json!({ "graceMinutes": 0 })).await;
+    assert_eq!(code, 201, "{res}");
+    let (_, body) = call(port, "GET", "/api/me/api-keys", &member, "").await;
+    let keys = parse(&body)["keys"].as_array().cloned().unwrap();
+    let (code, res) = post(port, &format!("/api/me/api-keys/{}/rotate", keys[1]["id"].as_str().unwrap()), &member, json!({ "graceMinutes": 1440 })).await;
+    assert_eq!(code, 409, "{res}");
+
+    let (_, other) = user_with(port, &admin, "bo@example.com", "member").await;
+    let (k, _) = key_for(port, &other, json!({ "label": "key 0" })).await;
+    for i in 1..19 {
+        key_for(port, &other, json!({ "label": format!("key {i}") })).await;
+    }
+    assert_eq!(post(port, &format!("/api/me/api-keys/{k}/rotate"), &other, json!({ "graceMinutes": 60 })).await.0, 201);
+    let (code, res) = post(port, "/api/me/api-keys", &other, json!({ "label": "one too many" })).await;
+    assert_eq!(code, 409, "the rotated key still counts: {res}");
+}
+
+#[tokio::test]
+async fn the_list_offers_the_expiry_choices_the_server_allows() {
+    let choices = |v: &Value| (v["expiryChoices"].clone(), v["neverExpires"].clone(), v["defaultExpiryDays"].clone());
+    let (port, _, admin, _) = serve_app_with(|_| {}).await;
+    let (_, member) = user_with(port, &admin, "ada@example.com", "member").await;
+    let (_, body) = call(port, "GET", "/api/me/api-keys", &member, "").await;
+    assert_eq!(choices(&parse(&body)), (json!([30, 90, 365]), json!(false), json!(90)), "{body}");
+
+    let (port, _, admin, _) = serve_app_with(|a| a.api_keys = api_keys::Settings { max_days: Some(60) }).await;
+    let (_, body) = call(port, "GET", "/api/me/api-keys", &admin, "").await;
+    assert_eq!(choices(&parse(&body)), (json!([30]), json!(false), json!(30)), "{body}");
+    let (code, res) = post(port, "/api/me/api-keys", &admin, json!({ "label": "x" })).await;
+    assert_eq!(code, 201, "the default is one of the choices: {res}");
+    assert!(res["expiresAt"].as_i64().unwrap() - res["createdAt"].as_i64().unwrap() == 30 * 86_400_000, "{res}");
+
+    let (port, _, admin, _) = serve_app_with(|a| a.api_keys = api_keys::Settings { max_days: None }).await;
+    let (_, member) = user_with(port, &admin, "ada@example.com", "member").await;
+    let (_, body) = call(port, "GET", "/api/me/api-keys", &admin, "").await;
+    assert_eq!(choices(&parse(&body)), (json!([30, 90, 365]), json!(true), json!(90)), "{body}");
+    let (_, body) = call(port, "GET", "/api/me/api-keys", &member, "").await;
+    assert_eq!(parse(&body)["neverExpires"], json!(false), "{body}");
+}

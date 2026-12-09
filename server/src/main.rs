@@ -1868,7 +1868,7 @@ async fn auth(State(a): State<Arc<Auth>>, req: Request, next: Next) -> Response 
             _ if caller.service.is_some() && rbac::permits(caller.principal, caller.grants, need) => {
                 return denied("token_scope", format!("This token can't do this: it needs {}, which its scopes or its owner's permissions leave out.", need.as_str()));
             }
-            _ if caller.api_key.as_ref().is_some_and(|k| k.read_only) && rbac::permits(caller.principal, caller.grants, need) => {
+            _ if caller.api_key.as_ref().is_some_and(|k| k.read_only) => {
                 return denied("api_key", "This API key is read-only.".into());
             }
             (_, Some(r)) => format!("Your role ({}) can't do this.", r.name),
