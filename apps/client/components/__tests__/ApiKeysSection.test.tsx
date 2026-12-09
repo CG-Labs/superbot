@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, userEvent, waitFor } from "@testing-lib
 import { ApiKeysSection } from "../ApiKeysSection";
 import { ApiError } from "../../src/api";
 import { confirmAsync } from "../../src/dialogs";
-import type { ApiKey, NewApiKey } from "../../src/types";
+import type { ApiKey, ApiKeyList, NewApiKey } from "../../src/types";
 
 jest.mock("../../src/dialogs", () => ({ confirmAsync: jest.fn(async () => true) }));
 jest.mock("../../src/clipboard", () => ({ COPY_LABEL: "Copy", copyText: jest.fn(async () => true) }));
@@ -25,9 +25,9 @@ const LAPTOP: ApiKey = {
 
 const KEY = `sbk_${"ab".repeat(32)}`;
 
-function fakeApi(keys: ApiKey[] = []) {
+function fakeApi(keys: ApiKey[] = [], limits: Partial<ApiKeyList> = {}) {
   return {
-    apiKeys: jest.fn(async () => ({ keys, max: 20 })),
+    apiKeys: jest.fn(async (): Promise<ApiKeyList> => ({ keys, max: 20, expiryChoices: [30, 90, 365], neverExpires: false, defaultExpiryDays: 90, ...limits })),
     createApiKey: jest.fn(async (b: { label: string; readOnly: boolean }): Promise<NewApiKey> => ({ ...LAPTOP, id: "ak2", label: b.label, readOnly: b.readOnly, last4: "abab", key: KEY })),
     rotateApiKey: jest.fn(async (): Promise<NewApiKey> => ({ ...LAPTOP, id: "ak3", last4: "abab", key: KEY, replaced: { id: "ak1", endsAt: NOW + 3_600_000 } })),
     revokeApiKey: jest.fn(async () => {}),
@@ -120,5 +120,30 @@ describe("ApiKeysSection (ADR 0353)", () => {
     await u.type(screen.getByLabelText("Label"), "One more");
     await u.press(screen.getByRole("button", { name: "Create key" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("You have 20 API keys, the most an account may. Revoke one first.");
+  });
+
+  it("offers only the expiry choices the server allows, picking its default", async () => {
+    const api = fakeApi([], { expiryChoices: [30], defaultExpiryDays: 30 });
+    const u = userEvent.setup();
+    await render(<ApiKeysSection api={api} />);
+    await u.press(await screen.findByRole("button", { name: "Create an API key" }));
+    expect(screen.getByRole("radio", { name: "30 days" })).toBeChecked();
+    expect(screen.queryByRole("radio", { name: "90 days" })).toBeNull();
+    expect(screen.queryByRole("radio", { name: "Never" })).toBeNull();
+    await u.type(screen.getByLabelText("Label"), "CI");
+    await u.press(screen.getByRole("button", { name: "Create key" }));
+    await waitFor(() => expect(api.createApiKey).toHaveBeenCalledWith({ label: "CI", expiresInDays: 30, readOnly: false }));
+  });
+
+  it("offers never when the server lets you, and sends it as null", async () => {
+    const api = fakeApi([], { neverExpires: true });
+    const u = userEvent.setup();
+    await render(<ApiKeysSection api={api} />);
+    await u.press(await screen.findByRole("button", { name: "Create an API key" }));
+    expect(screen.getByRole("radio", { name: "90 days" })).toBeChecked();
+    await u.press(screen.getByRole("radio", { name: "Never" }));
+    await u.type(screen.getByLabelText("Label"), "Ops");
+    await u.press(screen.getByRole("button", { name: "Create key" }));
+    await waitFor(() => expect(api.createApiKey).toHaveBeenCalledWith({ label: "Ops", expiresInDays: null, readOnly: false }));
   });
 });

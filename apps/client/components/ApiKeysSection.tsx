@@ -6,7 +6,7 @@ import { confirmAsync } from "../src/dialogs";
 import { errorText, friendlyError } from "../src/errors";
 import { formatExpiry, relativeTime } from "../src/invite";
 import { themedStyles, type, useTheme } from "../src/theme";
-import type { ApiKey, NewApiKey } from "../src/types";
+import type { ApiKey, ApiKeyList, NewApiKey } from "../src/types";
 import { Chips } from "./Chips";
 import { EmptyState } from "./EmptyState";
 import { InlineError } from "./ErrorState";
@@ -15,14 +15,25 @@ import { kit, PillButton, usePlaceholder } from "./ui";
 
 export type ApiKeysApi = Pick<SuperBotApi, "apiKeys" | "createApiKey" | "rotateApiKey" | "revokeApiKey">;
 
-type Days = 30 | 90 | 365;
 type Grace = 0 | 60 | 1440;
 
-const EXPIRY: readonly { value: Days; label: string }[] = [
-  { value: 30, label: "30 days" },
-  { value: 90, label: "90 days" },
-  { value: 365, label: "1 year" },
-];
+/** The picker's value for a key that never expires. */
+const NEVER = 0;
+const DEFAULT_CHOICES = [30, 90, 365];
+const DEFAULT_DAYS = 90;
+
+function daysLabel(d: number): string {
+  if (d === NEVER) return "Never";
+  return d === 365 ? "1 year" : `${d} days`;
+}
+
+/** The lifetimes the server allows, its default first picked. */
+function expiryOptions(list: ApiKeyList): { options: { value: number; label: string }[]; initial: number } {
+  const days = list.expiryChoices ?? DEFAULT_CHOICES;
+  const values = list.neverExpires ? [...days, NEVER] : days;
+  const fallback = list.defaultExpiryDays ?? DEFAULT_DAYS;
+  return { options: values.map((value) => ({ value, label: daysLabel(value) })), initial: values.includes(fallback) ? fallback : values[0] };
+}
 
 const GRACE: readonly { value: Grace; label: string }[] = [
   { value: 0, label: "Now" },
@@ -50,7 +61,8 @@ export function ApiKeysSection({ api }: { api: ApiKeysApi }) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [label, setLabel] = useState("");
-  const [days, setDays] = useState<Days>(90);
+  const [expiry, setExpiry] = useState<ReturnType<typeof expiryOptions>>(() => expiryOptions({ keys: [], max: 0 }));
+  const [days, setDays] = useState(DEFAULT_DAYS);
   const [readOnly, setReadOnly] = useState(false);
   const [rotating, setRotating] = useState<string | null>(null);
   const [grace, setGrace] = useState<Grace>(60);
@@ -62,7 +74,9 @@ export function ApiKeysSection({ api }: { api: ApiKeysApi }) {
   const load = useCallback(async () => {
     setLoadError(null);
     try {
-      setKeys((await api.apiKeys()).keys);
+      const list = await api.apiKeys();
+      setKeys(list.keys);
+      setExpiry(expiryOptions(list));
     } catch (e) {
       if (e instanceof ApiError && e.status === 404) setKeys(null);
       else setLoadError(errorText(e, "Couldn't load your API keys"));
@@ -91,9 +105,14 @@ export function ApiKeysSection({ api }: { api: ApiKeysApi }) {
     setCopied(null);
   };
 
+  const startCreating = () => {
+    setDays(expiry.initial);
+    setCreating(true);
+  };
+
   const create = () =>
     void run(async () => {
-      reveal(await api.createApiKey({ label: label.trim(), expiresInDays: days, readOnly }));
+      reveal(await api.createApiKey({ label: label.trim(), expiresInDays: days === NEVER ? null : days, readOnly }));
       setCreating(false);
       setLabel("");
       setReadOnly(false);
@@ -165,7 +184,7 @@ export function ApiKeysSection({ api }: { api: ApiKeysApi }) {
         editable={!busy}
       />
       <Text style={styles.label}>Expires after</Text>
-      <Chips options={EXPIRY} value={days} onChange={setDays} disabled={busy} />
+      <Chips options={expiry.options} value={days} onChange={setDays} disabled={busy} />
       <View style={styles.switchRow}>
         <Switch value={readOnly} onValueChange={setReadOnly} disabled={busy} trackColor={{ false: t.c.borderStrong, true: t.c.accent }} accessibilityLabel="Read-only" />
         <Text style={styles.text}>Read-only: it can look, but not change anything</Text>
@@ -182,7 +201,7 @@ export function ApiKeysSection({ api }: { api: ApiKeysApi }) {
       {title}
       {error ? <InlineError message={error} /> : null}
       {!keys.length && !creating ? (
-        <EmptyState compact title="No API keys" message="Use an API key to sign in botctl or a script without a code." action={{ label: "Create an API key", onPress: () => setCreating(true) }} />
+        <EmptyState compact title="No API keys" message="Use an API key to sign in botctl or a script without a code." action={{ label: "Create an API key", onPress: startCreating }} />
       ) : (
         <>
           <Text style={styles.dim}>Keys sign in botctl and scripts as you, with your permissions. Keep them like passwords.</Text>
@@ -223,7 +242,7 @@ export function ApiKeysSection({ api }: { api: ApiKeysApi }) {
           ))}
           {form ?? (
             <View style={styles.actions}>
-              <PillButton small label="Create an API key" onPress={() => setCreating(true)} disabled={busy} />
+              <PillButton small label="Create an API key" onPress={startCreating} disabled={busy} />
             </View>
           )}
         </>

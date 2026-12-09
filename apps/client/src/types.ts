@@ -1562,6 +1562,17 @@ export interface ApiKey {
   endsAt: number | null;
 }
 
+/** Your live keys, and the lifetimes this server lets you give a new one. */
+export interface ApiKeyList {
+  keys: ApiKey[];
+  max: number;
+  /** Days, within API_KEY_MAX_DAYS. */
+  expiryChoices?: number[];
+  /** Whether you may make a key that never expires. */
+  neverExpires?: boolean;
+  defaultExpiryDays?: number;
+}
+
 /** A key just made or rotated, with the key itself, shown once. */
 export interface NewApiKey extends ApiKey {
   key: string;

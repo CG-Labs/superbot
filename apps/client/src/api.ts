@@ -74,7 +74,7 @@ import type {
   Visibility,
 } from "./types";
 import type { LoginEvent } from "./types";
-import type { ApiKey, NewApiKey } from "./types";
+import type { ApiKeyList, NewApiKey } from "./types";
 import { streamLogin, teammateLoginPath, type LoginStream, type StreamXhr } from "./teammateLogins";
 
 export class ApiError extends Error {
@@ -526,12 +526,12 @@ export class SuperBotApi {
 
   // Your API keys (ADR 0353), for botctl and scripts. Only a session manages them.
 
-  async apiKeys(): Promise<{ keys: ApiKey[]; max: number }> {
-    return this.request<{ keys: ApiKey[]; max: number }>("GET", "/api/me/api-keys");
+  async apiKeys(): Promise<ApiKeyList> {
+    return this.request<ApiKeyList>("GET", "/api/me/api-keys");
   }
 
-  /** The key comes back this once. */
-  async createApiKey(body: { label: string; expiresInDays: 30 | 90 | 365 | null; readOnly: boolean }): Promise<NewApiKey> {
+  /** The key comes back this once. `expiresInDays` is one of the list's choices, or null for never. */
+  async createApiKey(body: { label: string; expiresInDays: number | null; readOnly: boolean }): Promise<NewApiKey> {
     return this.request<NewApiKey>("POST", "/api/me/api-keys", body);
   }
 
