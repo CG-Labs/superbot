@@ -274,7 +274,7 @@ pub fn classify(method: &Method, path: &str) -> Perm {
         // else under `users` or `sessions` stays Admin just below. Handlers add what a
         // delegate may not do on these (`users::Delegate`).
         ("GET" | "POST", ["users"]) | ("GET" | "PATCH", ["users", _]) => ManageUsers,
-        ("POST", ["users", _, "login-codes"]) | ("DELETE", ["users", _, "sessions"]) => ManageUsers,
+        ("POST", ["users", _, "login-codes" | "password-reset"]) | ("DELETE", ["users", _, "sessions"]) => ManageUsers,
         ("GET", ["sessions"]) | ("DELETE", ["sessions", _]) => ManageUsers,
         // Service accounts (ADR 0143). Handlers keep a delegate to the ones they own, and
         // to no more than they hold themselves. Anyone may see the ones they own, revoke
@@ -310,7 +310,7 @@ pub fn classify(method: &Method, path: &str) -> Perm {
         // user's Bot access. Before every broader arm, so none added below can open them.
         (_, ["users", ..] | ["sessions", ..]) => Admin,
 
-        ("GET", ["auth", "me"]) | ("POST", ["auth", "logout"]) => Account,
+        ("GET", ["auth", "me"]) | ("POST", ["auth", "logout"]) | ("PUT", ["me", "password"]) => Account,
         // Your own second factor (ADR 0094). Handlers refuse Bots. The policy is for admins.
         ("GET", ["auth", "mfa"]) => Account,
         ("POST", ["auth", "mfa", "enroll" | "confirm" | "recovery-codes" | "disable"]) => Account,

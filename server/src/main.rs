@@ -168,6 +168,9 @@ mod residency_report_http_tests;
 #[cfg(test)]
 mod residency_me_http_tests;
 mod passwd;
+mod passwords;
+#[cfg(test)]
+mod passwords_http_tests;
 mod plans;
 #[cfg(test)]
 mod plans_http_tests;
@@ -516,6 +519,10 @@ async fn main() {
     let (payments, ignored_stripe) =
         billing::Billing::configured(&startup_store, &|k| env(k, ""), testing).unwrap_or_else(|e| exit(format!("Billing: {e}")));
     let notifier = notify::Notifier::from_env(&|k| env(k, ""), sessions).unwrap_or_else(|e| exit(format!("Notifications: {e}")));
+    let mut accounts = passwords::Accounts::from_env(&|k| env(k, "")).unwrap_or_else(|e| exit(format!("Accounts: {e}")));
+    accounts.mailer = notifier.smtp.clone().map(|s| Arc::new(s) as Arc<dyn billing_mail::Mailer>);
+    accounts.base = notifier.links.base.clone();
+    log_info!("Accounts: {}.", accounts.describe());
     let (billing_mail, plan_mail_said) = billing_mail::configured(&|k| env(k, ""), payments.enabled(), notifier.smtp.as_ref(), notifier.links.base.as_deref())
         .unwrap_or_else(|e| exit(format!("Billing emails: {e}")));
     let plans = plans::Settings::from_env(&|k| env(k, ""), payments.enabled(), payments.checkout_enabled(), signups.enabled)
@@ -848,6 +855,7 @@ async fn main() {
         payments,
         mfa: mfa::Mfa::with_policy(mfa_pinned),
         watch: signin_watch::Watch::new(signin_alerts),
+        accounts,
         ..Auth::new(Some(app.clone()))
     });
     log_info!("Control plane: {}.", auth_state.machines.describe());
@@ -1214,6 +1222,13 @@ fn router(app: AppState, auth_state: Arc<Auth>) -> Router {
         .route("/handoff", post(handoff))
         .route("/auth/login", post(users::login))
         .route("/auth/logout", post(users::logout))
+        .route("/auth/options", get(passwords::options))
+        .route("/auth/signup", post(passwords::signup))
+        .route("/auth/verify", post(passwords::verify))
+        .route("/auth/verify/resend", post(passwords::resend))
+        .route("/auth/password/forgot", post(passwords::forgot))
+        .route("/auth/password/reset", post(passwords::reset))
+        .route("/me/password", put(passwords::put_mine))
         .route("/auth/me", get(users::me))
         .route("/auth/mfa", get(mfa::status))
         .route("/auth/mfa/enroll", post(mfa::enroll))
@@ -1240,6 +1255,7 @@ fn router(app: AppState, auth_state: Arc<Auth>) -> Router {
         .route("/users", get(users::list_users).post(users::create_user))
         .route("/users/{key}", get(users::get_user).patch(users::update_user))
         .route("/users/{key}/login-codes", post(users::create_login_code))
+        .route("/users/{key}/password-reset", post(passwords::admin_reset_link))
         .route("/users/{key}/sessions", delete(users::revoke_user_sessions))
         .route("/users/{key}/mfa", delete(mfa::reset))
         .route("/users/{key}/erase", post(erasure::erase))
@@ -1533,6 +1549,8 @@ struct Auth {
     mfa: mfa::Mfa,
     /// Suspicious sign-in patterns (ADR 0104).
     watch: signin_watch::Watch,
+    /// People's own email and password sign-in, and who may sign up (ADR 0353).
+    accounts: passwords::Accounts,
     /// The database: sessions and audit events. None in tests of auth alone.
     app: Option<AppState>,
 }
@@ -1555,6 +1573,7 @@ impl Auth {
             payments: billing::Billing::default(),
             mfa: mfa::Mfa::default(),
             watch: signin_watch::Watch::default(),
+            accounts: passwords::Accounts::default(),
             app,
         }
     }
@@ -1767,10 +1786,10 @@ async fn auth(State(a): State<Arc<Auth>>, req: Request, next: Next) -> Response 
     req.extensions_mut().insert(source.clone());
     // Signing in, the page to do it on, the public site, and asking for access need no credentials.
     let open = match method {
-        Method::GET | Method::HEAD => path == "/login" || sso_path(&path).is_some() || site_file(&path).is_some() || path == "/api/signups/config" || path == plans::JSON_PATH,
+        Method::GET | Method::HEAD => path == "/login" || sso_path(&path).is_some() || site_file(&path).is_some() || path == "/api/signups/config" || path == plans::JSON_PATH || path == "/api/auth/options",
         // Apple posts its answer to the callback (response_mode=form_post), SAML IdPs theirs to
         // the ACS and their logout messages to the SLO URL, or its SOAP one (ADR 0208).
-        Method::POST => path == "/api/auth/login" || matches!(sso_path(&path), Some("callback" | "acs" | "slo" | "slo/soap")) || path == "/api/signups",
+        Method::POST => path == "/api/auth/login" || ACCOUNT_PATHS.contains(&path.as_str()) || matches!(sso_path(&path), Some("callback" | "acs" | "slo" | "slo/soap")) || path == "/api/signups",
         _ => false,
     };
     if open {
@@ -1859,6 +1878,9 @@ async fn auth(State(a): State<Arc<Auth>>, req: Request, next: Next) -> Response 
     }
     res
 }
+
+/// Making an account and getting back into one: no credentials, by definition (ADR 0353).
+const ACCOUNT_PATHS: [&str; 5] = ["/api/auth/signup", "/api/auth/verify", "/api/auth/verify/resend", "/api/auth/password/forgot", "/api/auth/password/reset"];
 
 /// `/api/auth/sso` (the list), `/api/auth/sso/{id}/start`, `/api/auth/sso/{id}/callback`, and native
 /// SAML's `/api/auth/sso/{id}/acs`, `/metadata`, `/slo`, `/slo/soap`, `/logout` and `/discovery`: which one.

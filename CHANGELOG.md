@@ -10,6 +10,7 @@ The first release: everything merged to `main` up to the M4 public-launch work (
 
 ### Added
 
+- Email and password accounts: people sign in with their own email and an Argon2id-hashed password, make an account under `ACCOUNT_SIGNUP` (off, approval, domains or open), verify their email and reset a forgotten password by emailed link, or get a reset link from an admin when there's no SMTP. The owner adds an email and password while signed in with `AUTH_PASSWORD`. `GET /api/auth/options` tells the sign-in screen what's on ([ADR 0353](docs/adr/0353-account-first-sign-in-and-several-servers.md)).
 - `botd`, a harness-agnostic Bot server in Rust, with adapters for Claude Code, Codex, Pi and Hermes Agent ([ADR 0011](docs/adr/0011-hermes-agent-backend.md)); Hermes Agent is the default harness on managed tiers ([ADR 0079](docs/adr/0079-hermes-default-for-managed-tiers.md)).
 - A computer per Bot: a screen with a browser and desktop apps, shown live ([ADR 0003](docs/adr/0003-computer.md)).
 - Bot-to-Bot messaging (`botctl ask`), routines, per-Bot model and reasoning effort, and suggested prompts.

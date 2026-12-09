@@ -358,6 +358,10 @@ fn admin_view(a: &Auth, u: &User, identities: &[db::Identity], pending: Option<&
     if let Some(app) = &a.app {
         v["customRole"] = crate::roles::held(app, u.role_id.as_deref(), u.role_expires_at);
         v["permissions"] = json!(rbac::granted(Principal::User(u.role), app.db.user_perms(u)));
+        let p = crate::passwords::summary(app, &u.id);
+        v["password"] = json!({ "set": p["set"], "setAt": p["setAt"] });
+        v["emailVerified"] = p["emailVerified"].clone();
+        v["pendingApproval"] = p["pendingApproval"].clone();
         v["plan"] = crate::tier_usage(app, &u.id);
         if a.machines.enabled() {
             v["dataRegion"] = json!(crate::machines::region::effective(app, &a.machines, u));
@@ -448,9 +452,10 @@ pub fn too_many(retry: i64) -> Response {
     r
 }
 
-/// `POST /api/auth/login` `{password | code, totp? | recoveryCode?, session?: "cookie" | "token", label?}`.
-/// No credentials needed (the middleware only checks Host). A password is the
-/// break-glass login for the owner; a code is a one-time code an admin made.
+/// `POST /api/auth/login` `{password | code | email+password, totp? | recoveryCode?, session?: "cookie" | "token", label?}`.
+/// No credentials needed (the middleware only checks Host). A password alone is the
+/// break-glass login for the owner; a code is a one-time code an admin made; an email
+/// and password is a person's own account (ADR 0353, `passwords::login`).
 /// "cookie" sets an HttpOnly cookie for the web app; "token" (default) returns a
 /// bearer token for the client and botctl. When the person needs a second factor
 /// (ADR 0094) and didn't send a good one, the reply is a 401 with `mfa` and a
@@ -478,6 +483,9 @@ pub async fn login(Extension(a): Extension<Arc<Auth>>, Extension(source): Extens
     }
     if let Some(challenge) = v["challenge"].as_str() {
         return crate::mfa::finish(&a, source, challenge, &v, cookie, label.as_deref());
+    }
+    if v["email"].is_string() {
+        return crate::passwords::login(&a, source, &v, cookie, label.as_deref()).await;
     }
     let code = v["code"].as_str().map(str::trim).filter(|c| !c.is_empty());
     let password = v["password"].as_str().filter(|p| !p.is_empty());
@@ -557,6 +565,11 @@ pub async fn me(Extension(a): Extension<Arc<Auth>>, Extension(c): Extension<Call
         "landing": crate::landing(c.principal),
         "mfa": c.user.as_ref().map_or(Value::Null, |u| crate::mfa::summary(&a, u)),
     });
+    if let (Some(u), Some(app)) = (c.user.as_ref().filter(|u| !u.service), &a.app) {
+        let p = crate::passwords::summary(app, &u.id);
+        v["emailVerified"] = p["emailVerified"].clone();
+        v["password"] = json!({ "set": p["set"], "setAt": p["setAt"] });
+    }
     if let (Some(s), Some(app)) = (&c.service, &a.app) {
         v["serviceAccount"] = crate::service_accounts::whoami(app, &c, s);
     }
@@ -764,6 +777,10 @@ pub async fn update_user(State(app): State<AppState>, Extension(a): Extension<Ar
     }
     if before.status != after.status {
         if after.active() {
+            if app.db.password_account(&after.id).pending {
+                app.db.clear_pending(&after.id);
+                crate::passwords::approved(&a, &after);
+            }
             let resumed = crate::handover::user_enabled(&app, &by, &after.id);
             app.db.record(&ev("user.enabled").details(json!({ "routinesResumed": resumed })));
             crate::teams::user_enabled(&app, &by, &after.id).await;

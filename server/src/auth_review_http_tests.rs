@@ -39,6 +39,13 @@ const PUBLIC: &[(&str, &str)] = &[
     ("GET", "/api/auth/sso/{id}/logout"),
     ("POST", "/api/signups"),
     ("GET", "/api/signups/config"),
+    // Making an account and getting back into one; answers never say whether an email has an account (ADR 0353).
+    ("GET", "/api/auth/options"),
+    ("POST", "/api/auth/signup"),
+    ("POST", "/api/auth/verify"),
+    ("POST", "/api/auth/verify/resend"),
+    ("POST", "/api/auth/password/forgot"),
+    ("POST", "/api/auth/password/reset"),
     // Stripe signs it; checked in `billing` (ADR 0040).
     ("POST", "/billing/stripe/webhook"),
 ];
@@ -170,10 +177,10 @@ async fn every_route_but_the_public_ones_needs_credentials_and_the_right_role() 
             assert_eq!(call(port, &m, &path, &delegate, "{}").await.0, 403, "delegate: {m} {path}");
         }
         // Read-only people change nothing (signing out, removing this session's phone, and
-        // their own second factor are their own account). Asking for a role changes nothing
+        // their own second factor and password are their own account). Asking for a role changes nothing
         // until an admin approves it (ADR 0209). The service accounts they own they may only
         // stop: disable them and revoke their tokens; handlers refuse the rest (ADR 0239).
-        let own_mfa = p.starts_with("/api/auth/mfa/") && p != "/api/auth/mfa/policy";
+        let own_mfa = (p.starts_with("/api/auth/mfa/") && p != "/api/auth/mfa/policy") || (m == "PUT" && p == "/api/me/password");
         let asking = p.starts_with("/api/me/role-requests");
         let stopping = matches!((m.as_str(), p.as_str()), ("PATCH", "/api/service-accounts/{id}") | ("DELETE", "/api/service-accounts/{id}/tokens/{token}" | "/api/bots/{id}/keeper"));
         if m != "GET" && p != "/api/auth/logout" && !(m == "DELETE" && p == "/api/me/push") && !own_mfa && !asking && !stopping {

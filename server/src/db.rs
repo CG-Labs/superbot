@@ -14,6 +14,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 
 mod chats;
+mod passwords;
+pub use passwords::TokenPurpose;
 pub use chats::{
     ChatMove, ChatStore, Doc, Held, MovesOut, SECOND_FACTOR, SECRETS, Whose, attach_to, compare_copy, drop_from_copy, held_apart_from, held_in_copy, keep_only_in_copy,
     kept_in_region, places, sign_ins_from, upgrade_copy, user_place,
@@ -2507,7 +2509,7 @@ fn audit_row(r: &Row) -> rusqlite::Result<AuditEvent> {
 
 /// Schema changes after the first release, in order. `PRAGMA user_version` is how many ran.
 /// Each gets `fresh`: true when this database was just created.
-const MIGRATIONS: [fn(&Connection, bool) -> rusqlite::Result<()>; 76] = [
+const MIGRATIONS: [fn(&Connection, bool) -> rusqlite::Result<()>; 77] = [
     migrate_approvals,
     migrate_audit_events,
     migrate_users,
@@ -2584,7 +2586,13 @@ const MIGRATIONS: [fn(&Connection, bool) -> rusqlite::Result<()>; 76] = [
     migrate_two_approvers,
     migrate_audit_export_held,
     migrate_team_plans,
+    migrate_password_accounts,
 ];
+
+/// People's own passwords, and the verify and reset links sent for them (ADR 0353).
+fn migrate_password_accounts(c: &Connection, _fresh: bool) -> rusqlite::Result<()> {
+    passwords::migrate(c)
+}
 
 /// The plan a server admin gives a team (ADR 0347), under any its own subscription pays for.
 fn migrate_team_plans(c: &Connection, _fresh: bool) -> rusqlite::Result<()> {
