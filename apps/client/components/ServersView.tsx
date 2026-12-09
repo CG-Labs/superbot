@@ -16,8 +16,6 @@ function stateLine(s: SavedServer, h: ServerHealth | undefined): string | null {
   switch (h) {
     case "unreachable":
       return `Can't reach ${hostOf(s.url)}. Check your connection, or that the server is running.`;
-    case "update_needed":
-      return "This server is older than the app. Ask its admin to update SuperBot.";
     case "pending":
       return "An admin will review your account.";
     default:

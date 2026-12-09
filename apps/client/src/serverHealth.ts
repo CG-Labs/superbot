@@ -4,9 +4,10 @@ import type { ServerConfig } from "./types";
 
 /**
  * How a saved server is doing (ADR 0353): `pending` is an account waiting for an admin's
- * approval; `update_needed` a server older than this app (no `/api/auth/options`).
+ * approval. A server from before ADR 0353 (no `/api/auth/options`) that answers is OK:
+ * its sign-in screen just offers the code sign-in.
  */
-export type ServerHealth = "ok" | "signed_out" | "unreachable" | "update_needed" | "pending";
+export type ServerHealth = "ok" | "signed_out" | "unreachable" | "pending";
 
 /** How often servers other than the one on screen are checked. */
 export const HEALTH_POLL_MS = 5 * 60_000;
@@ -20,8 +21,6 @@ export function healthLabel(h: ServerHealth | undefined): string {
       return "Signed out";
     case "unreachable":
       return "Can't reach";
-    case "update_needed":
-      return "Update needed";
     case "pending":
       return "Waiting for approval";
     default:
@@ -32,7 +31,6 @@ export function healthLabel(h: ServerHealth | undefined): string {
 /** What each request came back with: an HTTP status, or null when it never got an answer. */
 export interface HealthProbe {
   healthz: number | null;
-  options: number | null;
   /** Null as well when there was no session to check. */
   me: number | null;
   meBody?: unknown;
@@ -44,19 +42,18 @@ function isPending(body: unknown): boolean {
   return !!b && (b.pending === true || b.code === "account_pending" || b.status === "pending");
 }
 
-/** Worst first: can't reach, then signed out or waiting, then too old, else OK. */
+/** Worst first: can't reach, then signed out or waiting, else OK. */
 export function classifyHealth(p: HealthProbe): ServerHealth {
   if (p.healthz == null || p.healthz >= 500) return "unreachable";
   if (!p.signedIn || p.me === 401) return "signed_out";
   if (p.me === 403 && isPending(p.meBody)) return "pending";
   if (p.me == null) return "unreachable";
-  if (p.options === 404) return "update_needed";
   return "ok";
 }
 
 type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 
-/** Checks one server: `GET /healthz` (no auth), its sign-in options, and the session's `GET /api/auth/me`. */
+/** Checks one server: `GET /healthz` (no auth), then the session's `GET /api/auth/me`. */
 export async function checkServerHealth(
   baseUrl: string,
   cfg: ServerConfig | null,
@@ -80,9 +77,6 @@ export async function checkServerHealth(
   if (!healthz) return "unreachable";
   const signedIn = !!(cfg && (cfg.token || cfg.cookie || cfg.password != null));
   const auth = cfg ? authHeader(cfg) : null;
-  const [options, me] = await Promise.all([
-    get("/api/auth/options"),
-    signedIn ? get("/api/auth/me", auth ? { Authorization: auth } : undefined, !!cfg?.cookie) : Promise.resolve(null),
-  ]);
-  return classifyHealth({ healthz: healthz.status, options: options?.status ?? null, me: me?.status ?? null, meBody: me?.body, signedIn });
+  const me = signedIn ? await get("/api/auth/me", auth ? { Authorization: auth } : undefined, !!cfg?.cookie) : null;
+  return classifyHealth({ healthz: healthz.status, me: me?.status ?? null, meBody: me?.body, signedIn });
 }

@@ -18,7 +18,7 @@ function fakeFetch(routes: Routes) {
 
 describe("server health", () => {
   it("is OK when the server answers and the session is good", async () => {
-    const { fn, calls } = fakeFetch({ "/healthz": 200, "/api/auth/options": 200, "/api/auth/me": 200 });
+    const { fn, calls } = fakeFetch({ "/healthz": 200, "/api/auth/me": 200 });
     expect(await checkServerHealth(BASE, { baseUrl: BASE, token: "sbs_t" }, fn)).toBe("ok");
     expect(calls[0].init?.headers).toBeUndefined();
     const me = calls.find((c) => c.url.endsWith("/api/auth/me"));
@@ -31,40 +31,40 @@ describe("server health", () => {
   });
 
   it("is signed out on a 401, or with no session saved", async () => {
-    expect(await checkServerHealth(BASE, { baseUrl: BASE, token: "sbs_t" }, fakeFetch({ "/healthz": 200, "/api/auth/options": 200, "/api/auth/me": 401 }).fn)).toBe("signed_out");
-    const { fn, calls } = fakeFetch({ "/healthz": 200, "/api/auth/options": 200 });
+    expect(await checkServerHealth(BASE, { baseUrl: BASE, token: "sbs_t" }, fakeFetch({ "/healthz": 200, "/api/auth/me": 401 }).fn)).toBe("signed_out");
+    const { fn, calls } = fakeFetch({ "/healthz": 200 });
     expect(await checkServerHealth(BASE, null, fn)).toBe("signed_out");
     expect(calls.some((c) => c.url.endsWith("/api/auth/me"))).toBe(false);
   });
 
-  it("needs an update when the server has no sign-in options", async () => {
-    const { fn } = fakeFetch({ "/healthz": 200, "/api/auth/options": 404, "/api/auth/me": 200 });
-    expect(await checkServerHealth(BASE, { baseUrl: BASE, token: "sbs_t" }, fn)).toBe("update_needed");
+  it("calls a server from before account sign-in OK, without asking for its sign-in options", async () => {
+    const { fn, calls } = fakeFetch({ "/healthz": 200, "/api/auth/options": 404, "/api/auth/me": 200 });
+    expect(await checkServerHealth(BASE, { baseUrl: BASE, token: "sbs_t" }, fn)).toBe("ok");
+    expect(calls.some((c) => c.url.endsWith("/api/auth/options"))).toBe(false);
   });
 
   it("waits for approval on a pending account", async () => {
-    const { fn } = fakeFetch({ "/healthz": 200, "/api/auth/options": 200, "/api/auth/me": { status: 403, body: { code: "account_pending" } } });
+    const { fn } = fakeFetch({ "/healthz": 200, "/api/auth/me": { status: 403, body: { code: "account_pending" } } });
     expect(await checkServerHealth(BASE, { baseUrl: BASE, token: "sbs_t" }, fn)).toBe("pending");
   });
 
   it("checks this page's own server with the browser's cookie", async () => {
-    const { fn, calls } = fakeFetch({ "/healthz": 200, "/api/auth/options": 200, "/api/auth/me": 200 });
+    const { fn, calls } = fakeFetch({ "/healthz": 200, "/api/auth/me": 200 });
     expect(await checkServerHealth(BASE, { baseUrl: BASE, cookie: true }, fn)).toBe("ok");
     expect(calls.find((c) => c.url.endsWith("/api/auth/me"))?.init?.credentials).toBe("same-origin");
   });
 
   it("puts the worst state first", () => {
-    expect(classifyHealth({ healthz: 503, options: 404, me: 401, signedIn: true })).toBe("unreachable");
-    expect(classifyHealth({ healthz: 200, options: 404, me: 401, signedIn: true })).toBe("signed_out");
-    expect(classifyHealth({ healthz: 200, options: null, me: 200, signedIn: true })).toBe("ok");
+    expect(classifyHealth({ healthz: 503, me: 401, signedIn: true })).toBe("unreachable");
+    expect(classifyHealth({ healthz: 200, me: 401, signedIn: true })).toBe("signed_out");
+    expect(classifyHealth({ healthz: 200, me: 200, signedIn: true })).toBe("ok");
   });
 
   it("names every state in words", () => {
-    expect(["ok", "signed_out", "unreachable", "update_needed", "pending", undefined].map((h) => healthLabel(h as never))).toEqual([
+    expect(["ok", "signed_out", "unreachable", "pending", undefined].map((h) => healthLabel(h as never))).toEqual([
       "OK",
       "Signed out",
       "Can't reach",
-      "Update needed",
       "Waiting for approval",
       "Checking",
     ]);

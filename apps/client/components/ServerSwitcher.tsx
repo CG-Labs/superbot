@@ -15,7 +15,6 @@ function dotColor(t: Theme, h: ServerHealth | undefined): string | null {
       return t.c.success;
     case "unreachable":
       return t.c.danger;
-    case "update_needed":
     case "pending":
       return t.c.warning;
     default:
