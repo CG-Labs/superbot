@@ -229,6 +229,10 @@ A cross-cutting workstream beside the milestones, asked for by the owner on 26 N
 | **Empty, loading and error states** | Friendly empty states, skeletons instead of bare spinners, and error messages with a next step, across every screen | **Done**: the chat screen, the shell and their lists ([ADR 0339](adr/0339-empty-loading-and-error-states.md)), then every other screen of the app ([ADR 0345](adr/0345-states-and-accessibility-on-every-screen.md)): settings, plan, secrets, team, policy, the admin screens, Bot settings, the new-Bot and approvals sheets, the screen viewer and sign-in load with skeletons, say what failed in plain words with "Try again", and say what to do next when a list is empty |
 | **Accessibility and dark-mode polish** | Every screen in both schemes (ending the dark-only colours), screen-reader labels and focus order, dynamic type, reduced motion, contrast checked on every screen | **Done**: the chat screen and the shell ([ADR 0339](adr/0339-empty-loading-and-error-states.md)), then every other screen ([ADR 0345](adr/0345-states-and-accessibility-on-every-screen.md)): Bot settings, the new-Bot and approvals sheets and the screen viewer follow light and dark, so no screen is dark-only; buttons, switches and fields have names, card titles are headings, glyph buttons keep their size at large text, skeletons hold still under reduced motion, and a test checks every screen's token pairs for contrast in both schemes |
 
+## Accounts, servers and keys
+
+Asked for by the owner on 9 Dec 2026: an account-first sign-in instead of the device code, SSO with Microsoft, Google, Apple and GitHub that newcomers can actually use, several servers in one app, and a clear home for the many keys each server needs. Design: [Account sign-in, servers and keys](design/account-sign-in-and-servers.md) ([ADR 0353](adr/0353-account-first-sign-in-and-several-servers.md)). The slices are listed at the end of the design, each one pull request.
+
 ---
 
 ## Deployment & hosting
