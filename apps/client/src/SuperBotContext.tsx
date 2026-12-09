@@ -253,6 +253,12 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
   const [signingIn, setSigningIn] = useState<{ url: string; email?: string } | null>(null);
   const sseRef = useRef<ReturnType<typeof connectSse> | null>(null);
   const clientRef = useRef<SuperBotApi | null>(null);
+  /** Whether `client` is still the server in use: a late answer from one switched away from is dropped. */
+  const isLive = (client: SuperBotApi) => clientRef.current === client;
+  /** Bumped by each switch and sign-out, so a switch still checking its session gives way to a later one. */
+  const openSeqRef = useRef(0);
+  /** Servers signed out of while the app runs (normalised URLs): never reopened from a session left behind. */
+  const signedOutRef = useRef(new Set<string>());
   const openedRef = useRef(false);
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
@@ -272,8 +278,9 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
 
   const handleSse = useCallback(
     async (evt: SseEvent) => {
+      const client = clientRef.current;
       if (evt.type === "resync") {
-        if (api) void refreshInternal(api, true);
+        if (client) void refreshInternal(client, true);
         return;
       }
       if (evt.type === "message") {
@@ -293,7 +300,7 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
           });
         }
         if (evt.bot) setBots((bs) => upsertBot(bs, evt.bot as BotView));
-        if (evt.message.botId === activeId && api) markRead(api, evt.message.botId);
+        if (evt.message.botId === activeId && client) markRead(client, evt.message.botId);
       } else if (evt.type === "bot") {
         setBots((bs) => upsertBot(bs, evt.bot));
       } else if (evt.type === "botDeleted") {
@@ -325,7 +332,7 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
         }
       }
     },
-    [activeId, api, bots],
+    [activeId, bots],
   );
   const handleSseRef = useRef(handleSse);
   handleSseRef.current = handleSse;
@@ -346,7 +353,7 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
     await Promise.all(
       ids.map(async (id) => {
         const history = await fetchHistory(client, id).catch(() => null);
-        if (!history) return;
+        if (!history || !isLive(client)) return;
         setMessages((prev) => (prev[id] ? prev : { ...prev, [id]: history }));
         setHandoffs((h) => applyHandoffHistory(h, id, history));
       }),
@@ -355,6 +362,7 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
 
   const refreshInternal = async (client: SuperBotApi, reloadMessages?: boolean) => {
     const state = await client.verify();
+    if (!isLive(client)) return;
     applyState(state);
     // Drop what's cached for Bots this person can no longer see (access was revoked).
     const visible = new Set(state.bots.map((b) => b.id));
@@ -371,6 +379,7 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
         if (!visible.has(id)) continue;
         // One chat failing to load mustn't stop the rest from catching up.
         const list = await fetchHistory(client, id).catch(() => null);
+        if (!isLive(client)) return;
         if (!list) continue;
         setMessages((prev) => ({ ...prev, [id]: list }));
         setHandoffs((h) => applyHandoffHistory(h, id, list));
@@ -385,17 +394,23 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
       sseRef.current = connectSse(
         client.eventsUrl(),
         client.authHeaders(),
-        (ev) => void handleSseRef.current(ev),
+        (ev) => {
+          if (clientRef.current === client) void handleSseRef.current(ev);
+        },
         () => {
+          if (clientRef.current !== client) return;
           if (openedRef.current) void refreshInternal(client, true);
           openedRef.current = true;
         },
         () => {
+          if (clientRef.current !== client) return;
           setConnected(false);
           // A revoked session closes the stream; a quick request tells that apart from a network drop.
           if (client.hasSession) void client.verify().catch(() => {});
         },
-        () => setConnected(true),
+        () => {
+          if (clientRef.current === client) setConnected(true);
+        },
       );
       setConnected(true);
     },
@@ -403,6 +418,7 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
   );
 
   const reset = () => {
+    openSeqRef.current++;
     sseRef.current?.close();
     endUnsent(clientRef.current);
     clientRef.current = null;
@@ -437,10 +453,20 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  /** Shows the change at once and saves it; a save that fails puts the list back and throws. */
   const writeServers = async (list: ServerList) => {
+    const before = serverListRef.current;
     serverListRef.current = list;
     setServerList(list);
-    await storeServers(list).catch(() => {});
+    try {
+      await storeServers(list);
+    } catch {
+      if (serverListRef.current === list) {
+        serverListRef.current = before;
+        setServerList(before);
+      }
+      throw new Error("Couldn't save your servers on this device. Try again.");
+    }
   };
 
   /** Notes who is signed in to the server at `url`, adding it to the list when this browser's cookie session is new to it. */
@@ -467,7 +493,7 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
       client.onSessionEnded = () => {
         if (clientRef.current !== client) return;
         resetRef.current();
-        void clearCredentials();
+        void clearCredentials(client.baseUrl);
         markHealth(client.baseUrl, "signed_out");
         setError("Your session ended. Sign in again.");
       };
@@ -489,7 +515,10 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
    * failure leaves the server in use as it was; then the old event stream closes.
    */
   const openServer = async (client: SuperBotApi) => {
+    const seq = ++openSeqRef.current;
     const state = await client.verify();
+    // A later switch or a sign-out came first: this one gives way.
+    if (seq !== openSeqRef.current) return null;
     if (clientRef.current) reset();
     return bootstrap(client, state);
   };
@@ -520,7 +549,7 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
           void noteServer(saved.baseUrl, state.me, true).catch(() => {});
         } catch (err) {
           if (err instanceof ApiError && err.status === 401 && (saved.token || saved.cookie)) {
-            await clearCredentials();
+            await clearCredentials(saved.baseUrl);
             markHealth(saved.baseUrl, "signed_out");
             setError("Your session ended. Sign in again.");
           } else {
@@ -542,6 +571,8 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
 
   const startSession = async (cfg: ServerConfig) => {
     const state = await openServer(new SuperBotApi(cfg));
+    if (!state) return;
+    signedOutRef.current.delete(normalizeServerUrl(cfg.baseUrl));
     await saveCredentials(cfg);
     await setCookieSignedOut(false);
     setSigningIn(null);
@@ -581,7 +612,8 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
     const client = api;
     reset();
     setSigningIn(null);
-    await clearCredentials();
+    if (client) signedOutRef.current.add(normalizeServerUrl(client.baseUrl));
+    await clearCredentials(client?.baseUrl);
     if (client) markHealth(client.baseUrl, "signed_out");
     if (client?.config.cookie) {
       await setCookieSignedOut(true);
@@ -598,6 +630,7 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
 
   /** A server's saved session; this web page's own server uses the browser's cookie. `probe` skips asking the server for the cookie. */
   const credentialsFor = async (s: SavedServer, probe = false): Promise<ServerConfig | null> => {
+    if (signedOutRef.current.has(normalizeServerUrl(s.url))) return null;
     const saved = await loadServerCredentials(serverStores(), s).catch(() => null);
     if (saved || !isPageServer(s.url) || (await cookieSignedOut())) return saved;
     return probe ? { baseUrl: s.url, cookie: true } : cookieSession(s.url);
@@ -618,6 +651,7 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
     }
     try {
       const state = await openServer(new SuperBotApi(cfg));
+      if (!state) return;
       setSigningIn(null);
       await noteServer(target.url, state.me, true).catch(() => {});
     } catch (err) {
@@ -662,9 +696,15 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
 
   /** Ends a server's session on this device first, then on the server, which may not answer. */
   const endServerSession = async (s: SavedServer) => {
+    signedOutRef.current.add(normalizeServerUrl(s.url));
     const cfg = await loadServerCredentials(serverStores(), s).catch(() => null);
     await clearServerCredentials(serverStores(), s).catch(() => {});
     if (cfg?.token) void new SuperBotApi(cfg).logout().catch(() => {});
+    // This page's own server signs in with the browser's cookie: end that too.
+    if (isPageServer(s.url)) {
+      await setCookieSignedOut(true);
+      void endCookieSession(new SuperBotApi({ baseUrl: s.url, cookie: true }));
+    }
   };
 
   const isCurrent = (s: SavedServer) => !!api && sameServer(api.baseUrl, s.url);
@@ -732,7 +772,9 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
   const loadMessages = async (botId: string) => {
     if (!api) return;
     if (!messagesRef.current[botId]) {
-      const list = await fetchHistory(api, botId);
+      const client = api;
+      const list = await fetchHistory(client, botId);
+      if (!isLive(client)) return;
       setMessages((m) => ({ ...m, [botId]: list }));
       setHandoffs((h) => applyHandoffHistory(h, botId, list));
       markRead(api, botId);
@@ -760,6 +802,7 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
     try {
       await api.sendMessage(message.botId, q.options[option], { messageId: message.id, option });
     } catch (err) {
+      if (!isLive(api)) throw err;
       setPicked(null);
       if (isHandoff(message)) setHandoffs((h) => (h[message.botId] ? h : { ...h, [message.botId]: message }));
       throw err;
@@ -768,21 +811,24 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
 
   const createBot = async (body: { name: string; color: string; shape: string; harness?: string }) => {
     if (!api) throw new Error("Not connected");
-    const b = await api.createBot(body);
-    setBots((bs) => upsertBot(bs, b));
+    const client = api;
+    const b = await client.createBot(body);
+    if (isLive(client)) setBots((bs) => upsertBot(bs, b));
     return b;
   };
 
   const patchBot = async (id: string, body: Record<string, unknown>) => {
     if (!api) return;
-    const b = await api.patchBot(id, body);
-    setBots((bs) => upsertBot(bs, b));
+    const client = api;
+    const b = await client.patchBot(id, body);
+    if (isLive(client)) setBots((bs) => upsertBot(bs, b));
   };
 
   const setBotVisibility = async (id: string, visibility: Visibility) => {
     if (!api) return;
-    const res = await api.patchBotAccess(id, { visibility });
-    setBots((bs) => bs.map((b) => (b.id === id ? { ...b, visibility: res.visibility, access: res.access } : b)));
+    const client = api;
+    const res = await client.patchBotAccess(id, { visibility });
+    if (isLive(client)) setBots((bs) => bs.map((b) => (b.id === id ? { ...b, visibility: res.visibility, access: res.access } : b)));
   };
 
   const deleteBot = async (id: string) => {
@@ -799,8 +845,9 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
     const key = tier ? `${harness}?tier=${tier}` : harness;
     if (modelCache[key]) return modelCache[key];
     if (!api) return [];
-    const list = await api.models(harness, tier);
-    setModelCache((c) => ({ ...c, [key]: list }));
+    const client = api;
+    const list = await client.models(harness, tier);
+    if (isLive(client)) setModelCache((c) => ({ ...c, [key]: list }));
     return list;
   };
 
@@ -839,13 +886,16 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
 
   const decideApproval = async (id: string, approve: boolean, remember: boolean, scope?: ApprovalScope) => {
     if (!api) return;
-    const a = await api.decideApproval(id, approve, remember, scope);
-    setApprovals((list) => upsertApproval(list, a));
+    const client = api;
+    const a = await client.decideApproval(id, approve, remember, scope);
+    if (isLive(client)) setApprovals((list) => upsertApproval(list, a));
   };
 
   const setGlobalPolicy = async (mode: PolicyMode) => {
     if (!api) return;
-    setPolicy(await api.setGlobalPolicy(mode));
+    const client = api;
+    const next = await client.setGlobalPolicy(mode);
+    if (isLive(client)) setPolicy(next);
   };
 
   const setBotPolicy = async (botId: string, mode: PolicyMode | null) => {

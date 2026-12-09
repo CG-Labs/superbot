@@ -3,6 +3,7 @@ import * as SecureStore from "expo-secure-store";
 import { Platform } from "react-native";
 import {
   clearServerCredentials,
+  findByUrl,
   loadServerCredentials,
   loadServerList,
   migrateLegacy,
@@ -73,6 +74,7 @@ export function serverStores(): ServerStores {
   return {
     list: deviceStore,
     tokenFor: (url) => (tokenBackend(url, Platform.OS, origin) === "session" ? sessionStore : deviceStore),
+    everyTokenStore: Platform.OS === "web" ? [deviceStore, sessionStore] : [deviceStore],
     keepsPasswords: Platform.OS !== "web",
   };
 }
@@ -149,9 +151,10 @@ export async function cookieSignedOut(): Promise<boolean> {
   return (await storeGet(SIGNED_OUT_KEY)) === "1";
 }
 
-/** Signs this device out of the current server; it stays in the list. */
-export async function clearCredentials(): Promise<void> {
+/** Signs this device out of the server at `baseUrl` (else the current one); it stays in the list. */
+export async function clearCredentials(baseUrl?: string): Promise<void> {
   const stores = serverStores();
-  const current = pickCurrent(await loadServerList(stores.list));
-  if (current) await clearServerCredentials(stores, current);
+  const list = await loadServerList(stores.list);
+  const server = baseUrl ? findByUrl(list, baseUrl) : pickCurrent(list);
+  if (server) await clearServerCredentials(stores, server);
 }

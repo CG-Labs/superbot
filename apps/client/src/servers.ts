@@ -170,6 +170,8 @@ export interface ServerStores {
   list: KeyValueStore;
   /** Where a server's session token lives. */
   tokenFor(url: string): KeyValueStore;
+  /** Every place a token may have been kept, all cleared on sign-out. */
+  everyTokenStore?: KeyValueStore[];
   /** False on web: passwords are never written to browser storage. */
   keepsPasswords: boolean;
 }
@@ -256,8 +258,9 @@ export async function saveServerCredentials(stores: ServerStores, cfg: ServerCon
   return { list, server };
 }
 
-/** Signs this device out of one server, keeping it in the list. */
+/** Signs this device out of one server, keeping it in the list. Its token goes from every store it might be in. */
 export async function clearServerCredentials(stores: ServerStores, server: SavedServer): Promise<void> {
-  await stores.tokenFor(server.url).delete(tokenKey(server.id));
+  const all = new Set([stores.tokenFor(server.url), ...(stores.everyTokenStore ?? [])]);
+  for (const store of all) await store.delete(tokenKey(server.id));
   await stores.list.delete(passwordKey(server.id));
 }
