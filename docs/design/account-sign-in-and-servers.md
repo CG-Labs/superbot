@@ -237,11 +237,11 @@ The sidebar's top shows the current server's name and a health dot. Tapping it o
 └─────────────────────────────────────┘
 ```
 
-Switching closes the event stream of the old server and opens the new one's. Unread counts and approvals for other servers are fetched in the background every few minutes and shown as a dot by the server's name. Push notifications carry the server's URL, so tapping one opens the right server.
+Switching closes the event stream of the old server and opens the new one's. In the native and desktop apps, unread counts and approvals for other servers are fetched in the background every few minutes and shown as a dot by the server's name. The web page can't sign requests to other servers (it holds no token for them, and their cookies are `SameSite=Strict`), so on web other servers show only whether they answer `/healthz`; their status and counts show once you switch to them. Push notifications carry the server's URL, so tapping one opens the right server.
 
 ### Health
 
-Each server's status is `GET /healthz` (no auth) plus the session's `GET /api/me`: **OK**, **Signed out** (401), **Can't reach** (network), **Update needed** (the server is older than the app needs: no `/api/auth/options`), **Waiting for approval** (pending account). Shown as a dot with words for screen readers, never colour alone.
+Each server's status is `GET /healthz` (no auth) plus the session's `GET /api/me` (native and desktop; on web only for the page's own server): **OK**, **Signed out** (401), **Can't reach** (network), **Update needed** (the server is older than the app needs: no `/api/auth/options`), **Waiting for approval** (pending account). Shown as a dot with words for screen readers, never colour alone.
 
 ### Manage servers (Settings → Servers & keys)
 
@@ -341,7 +341,7 @@ Opens the app: the default server's session is still good, so it goes straight t
 
 ## Owner setup: credentials to create
 
-Nothing here has been created; these are the steps for whoever owns each account. Replace nothing in the redirect URIs below for the dogfood server; for another server use its own `SSO_PUBLIC_URL`. Put values in the server's `.env`, and secrets with `botctl secret set NAME < file` (never in Git).
+Nothing here has been created; these are the steps for whoever owns each account. `bot.example.com` below is a placeholder: replace it with your server's own host in every redirect URI you register with a provider and in `SSO_PUBLIC_URL`. Put values in the server's `.env`, and secrets with `botctl secret set NAME < file` (never in Git).
 
 ### Microsoft (Entra ID app registration)
 
