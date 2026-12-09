@@ -3,6 +3,7 @@ import { ScrollView, StyleSheet, Text, View } from "react-native";
 import { availabilityProblem, LOCK_AFTER_OPTIONS, lockAfterLabel } from "../src/appLock";
 import { friendlyError } from "../src/errors";
 import { themedStyles } from "../src/theme";
+import { ApiKeysSection, type ApiKeysApi } from "./ApiKeysSection";
 import { useAppLock } from "./AppLock";
 import { Chips } from "./Chips";
 import { InlineError } from "./ErrorState";
@@ -15,8 +16,8 @@ import { kit, PageHeader, PillButton } from "./ui";
 
 interface Props {
   onBack: () => void;
-  /** The signed-in server, for this phone's push notifications (ADR 0080), your second factor (ADR 0094), your data's residency pin (ADR 0168) and requests for roles (ADR 0209). */
-  api?: PushApi & MfaApi & ResidencyApi & RoleRequestsApi;
+  /** The signed-in server, for this phone's push notifications (ADR 0080), your second factor (ADR 0094), your data's residency pin (ADR 0168), requests for roles (ADR 0209) and your API keys (ADR 0353). */
+  api?: PushApi & MfaApi & ResidencyApi & RoleRequestsApi & ApiKeysApi;
   /** Admins also set who must use two-factor authentication. */
   admin?: boolean;
   /** Servers & keys (ADR 0353): the servers this device remembers, and the current one's provider keys. */
@@ -42,6 +43,7 @@ export function SettingsView({ onBack, api, admin = false, onOpenServers }: Prop
             </Text>
             <TwoFactorCard api={api} admin={admin} />
             <ResidencyCard api={api} />
+            <ApiKeysSection api={api} />
             {!admin ? <RoleRequestsCard api={api} /> : null}
           </>
         ) : null}

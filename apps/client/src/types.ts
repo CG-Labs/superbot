@@ -1546,3 +1546,24 @@ export interface MyResidency {
   /** The pins whose residency report you can get. */
   reports: ("user" | "team")[];
 }
+
+/** One of your API keys (ADR 0353), as listed: never the key itself. */
+export interface ApiKey {
+  id: string;
+  label: string;
+  last4: string;
+  readOnly: boolean;
+  createdAt: number;
+  /** Null: never expires. */
+  expiresAt: number | null;
+  lastUsedAt: number | null;
+  lastUsedIp: string | null;
+  /** Set once rotated: it keeps working until then. */
+  endsAt: number | null;
+}
+
+/** A key just made or rotated, with the key itself, shown once. */
+export interface NewApiKey extends ApiKey {
+  key: string;
+  replaced?: { id: string; endsAt: number };
+}

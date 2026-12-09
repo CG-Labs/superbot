@@ -74,6 +74,7 @@ import type {
   Visibility,
 } from "./types";
 import type { LoginEvent } from "./types";
+import type { ApiKey, NewApiKey } from "./types";
 import { streamLogin, teammateLoginPath, type LoginStream, type StreamXhr } from "./teammateLogins";
 
 export class ApiError extends Error {
@@ -521,6 +522,26 @@ export class SuperBotApi {
   /** Who must have a second factor (admin). */
   async setMfaPolicy(require: MfaPolicy): Promise<MfaStatus> {
     return this.request<MfaStatus>("PUT", "/api/auth/mfa/policy", { require });
+  }
+
+  // Your API keys (ADR 0353), for botctl and scripts. Only a session manages them.
+
+  async apiKeys(): Promise<{ keys: ApiKey[]; max: number }> {
+    return this.request<{ keys: ApiKey[]; max: number }>("GET", "/api/me/api-keys");
+  }
+
+  /** The key comes back this once. */
+  async createApiKey(body: { label: string; expiresInDays: 30 | 90 | 365 | null; readOnly: boolean }): Promise<NewApiKey> {
+    return this.request<NewApiKey>("POST", "/api/me/api-keys", body);
+  }
+
+  /** A new key with the same label and scope, shown once; the old one ends after `graceMinutes`. */
+  async rotateApiKey(id: string, graceMinutes: 0 | 60 | 1440): Promise<NewApiKey> {
+    return this.request<NewApiKey>("POST", `/api/me/api-keys/${encodeURIComponent(id)}/rotate`, { graceMinutes });
+  }
+
+  async revokeApiKey(id: string): Promise<void> {
+    await this.request("DELETE", `/api/me/api-keys/${encodeURIComponent(id)}`);
   }
 
   async linkIdentity(id: string, body: { provider: string; subject: string; tenant?: string }): Promise<UserIdentity> {
