@@ -84,6 +84,21 @@ async fn a_hidden_provider_is_off_for_new_sign_ins_and_links() {
     }
 }
 
+#[tokio::test]
+async fn a_sign_in_started_before_hiding_is_refused_on_its_way_back() {
+    let idp = mock_idp().await;
+    let (port, _, admin, id) = serve_with(&idp, &[], |_| {}).await;
+    let (_, head, _) = call_with(port, "GET", &format!("/api/auth/sso/{id}/start"), "", "", "").await;
+    let to = url::Url::parse(&header(&head, "location").unwrap()).unwrap();
+    let state = to.query_pairs().find(|(k, _)| k == "state").unwrap().1.into_owned();
+    assert_eq!(call(port, "PUT", &format!("/api/admin/sign-in/providers/{id}"), &admin, r#"{"hidden":true}"#).await.0, 200);
+
+    let (code, head, _) = call_with(port, "GET", &format!("/api/auth/sso/{id}/callback?code=c&state={state}"), "", "", "").await;
+    assert_eq!((code, header(&head, "location").as_deref()), (303, Some("/login?error=sso_unavailable")), "{head}");
+    let audit = audit_list(&call(port, "GET", "/api/audit?action=auth.login_failed", &admin, "").await.1);
+    assert!(audit.iter().any(|e| e["details"]["reason"] == "provider_hidden"), "{audit:?}");
+}
+
 async fn pending(port: u16, admin: &str) -> Option<u64> {
     parse(&call(port, "GET", "/api/admin/sign-in", admin, "").await.1)["pending"].as_u64()
 }

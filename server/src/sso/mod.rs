@@ -1665,6 +1665,10 @@ async fn finish(a: &Auth, source: &Source, headers: &HeaderMap, id: &str, q: &Ha
         failed(a, source, id, "wrong_provider", None, json!({}));
         return ret.fail("sso_failed");
     }
+    if crate::signin_admin::hidden(a, id) {
+        failed(a, source, id, "provider_hidden", None, json!({}));
+        return ret.fail("sso_unavailable");
+    }
     if let Return::Cookie { binder } = ret
         && !read_cookie(headers, BINDER).is_some_and(|c| crate::same(hash(c).as_bytes(), binder.as_bytes()))
     {
@@ -1902,9 +1906,17 @@ async fn finish_saml(a: &Auth, source: &Source, headers: &HeaderMap, id: &str, f
     };
     // Only answers to a sign-in this server started; anything else is IdP-initiated or stale.
     let Some(pending) = f.get("RelayState").and_then(|s| sso.take(s, at)) else {
+        if crate::signin_admin::hidden(a, id) {
+            failed(a, source, id, "provider_hidden", None, json!({}));
+            return see("/login?error=sso_unavailable");
+        }
         return unsolicited(a, app, source, headers, id, f, at).await;
     };
     let ret = &pending.ret;
+    if crate::signin_admin::hidden(a, id) {
+        failed(a, source, id, "provider_hidden", None, json!({}));
+        return ret.fail("sso_unavailable");
+    }
     let Some(p) = sso.provider(id).filter(|p| p.saml_sp() && pending.provider == id) else {
         a.limiter.fail(&ip, at);
         failed(a, source, id, "wrong_provider", None, json!({}));
