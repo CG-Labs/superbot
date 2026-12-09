@@ -15,7 +15,7 @@ use std::sync::Mutex;
 
 mod chats;
 mod passwords;
-pub use passwords::TokenPurpose;
+pub use passwords::{Confirmed, TokenPurpose};
 pub use chats::{
     ChatMove, ChatStore, Doc, Held, MovesOut, SECOND_FACTOR, SECRETS, Whose, attach_to, compare_copy, drop_from_copy, held_apart_from, held_in_copy, keep_only_in_copy,
     kept_in_region, places, sign_ins_from, upgrade_copy, user_place,
@@ -7756,6 +7756,9 @@ impl Db {
         }
         out.login_codes = run("DELETE FROM login_codes WHERE user_id = ?", &[&user_id])?;
         out.identities = run("DELETE FROM user_identities WHERE user_id = ?", &[&user_id])?;
+        // Again here: a reset that was hashing when erasure began may have written one since.
+        run("DELETE FROM account_tokens WHERE user_id = ?", &[&user_id])?;
+        run("DELETE FROM user_passwords WHERE user_id = ?", &[&user_id])?;
         let [codes, factor] = ERASE_SECOND_FACTOR;
         out.recovery_codes = self.on_places(&tx, codes.1, &[&user_id]).map_err(db_err)?;
         out.mfa = self.on_places(&tx, factor.1, &[&user_id]).map_err(db_err)? > 0;

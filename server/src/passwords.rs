@@ -191,18 +191,53 @@ fn dummy_hash() -> &'static str {
     H.get_or_init(|| hash_password(&crate::random_hex(16)))
 }
 
-async fn verify_blocking(password: String, phc: Option<String>) -> (bool, bool) {
-    tokio::task::spawn_blocking(move || {
+/// Each hash takes 64 MiB, so only a few run at once, whoever asks; the rest wait their turn.
+const HASHING_AT_ONCE: usize = 4;
+const HASH_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+async fn hash_slot() -> Res<tokio::sync::SemaphorePermit<'static>> {
+    static SLOTS: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
+    let slots = SLOTS.get_or_init(|| tokio::sync::Semaphore::new(HASHING_AT_ONCE));
+    match tokio::time::timeout(HASH_WAIT, slots.acquire()).await {
+        Ok(Ok(permit)) => Ok(permit),
+        _ => Err(ApiError(StatusCode::SERVICE_UNAVAILABLE, "The server is busy. Try again in a moment.".into())),
+    }
+}
+
+async fn verify_blocking(password: String, phc: Option<String>) -> Res<(bool, bool)> {
+    let _slot = hash_slot().await?;
+    Ok(tokio::task::spawn_blocking(move || {
         let real = phc.is_some();
         let (ok, stale) = verify_password(&password, phc.as_deref().unwrap_or_else(|| dummy_hash()));
         (ok && real, stale && real)
     })
     .await
-    .unwrap_or((false, false))
+    .unwrap_or((false, false)))
 }
 
 async fn hash_blocking(password: String) -> Res<String> {
+    let _slot = hash_slot().await?;
     tokio::task::spawn_blocking(move || hash_password(&password)).await.map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+}
+
+/// Common passwords long enough to pass the length rule, lowercased.
+const COMMON: &[&str] = &[
+    "password1234", "password12345", "password123456", "password1234567", "password12345678", "passwordpassword",
+    "123456789012", "1234567890123", "12345678901234", "123456789abc", "1q2w3e4r5t6y", "1qaz2wsx3edc", "1qaz2wsx3edc4rfv",
+    "qwertyuiop12", "qwertyuiop123", "qwerty123456", "qwertyuiopasdf", "qwertyuiopasdfgh", "asdfghjkl123", "zxcvbnm12345",
+    "iloveyou1234", "letmein12345", "welcome12345", "welcome123456", "administrator", "administrator1", "changeme1234",
+    "superbot1234", "superbot12345", "correcthorsebatterystaple", "correct horse battery staple", "trustno1trustno1",
+    "abcdefghijkl", "abcdefghijklm", "abc123abc123", "football1234", "baseball1234", "princess1234", "sunshine1234",
+    "monkey123456", "dragon123456", "master123456", "computer1234", "internet1234", "michael12345", "starwars1234",
+];
+
+/// Whether `p` is a run of one character or a straight sequence like `abcdefghijkl` or `987654321098`.
+fn trivial(p: &str) -> bool {
+    let c: Vec<u32> = p.chars().map(|c| c as u32).collect();
+    let same = c.windows(2).all(|w| w[0] == w[1]);
+    let up = c.windows(2).all(|w| w[1] == w[0] + 1 || (w[0] == '9' as u32 && w[1] == '0' as u32));
+    let down = c.windows(2).all(|w| w[0] == w[1] + 1 || (w[0] == '0' as u32 && w[1] == '9' as u32));
+    same || up || down
 }
 
 /// 12 to 256 characters, not only spaces.
@@ -216,6 +251,10 @@ pub fn check_password(p: &str) -> Result<(), String> {
     }
     if p.trim().is_empty() {
         return Err("A password can't be only spaces.".into());
+    }
+    let low = p.to_lowercase();
+    if COMMON.contains(&low.as_str()) || trivial(&low) {
+        return Err("That password is too common. Try a few words that don't go together.".into());
     }
     Ok(())
 }
@@ -298,7 +337,12 @@ pub async fn login(a: &Arc<Auth>, source: Source, v: &Value, cookie: bool, label
     }
     let user = app.db.find_user(&email);
     let phc = user.as_ref().and_then(|u| app.db.password_account(&u.id).hash);
-    let (ok, stale) = verify_blocking(password.clone(), phc).await;
+    let (ok, stale) = match verify_blocking(password.clone(), phc.clone()).await {
+        Ok(r) => r,
+        Err(e) => return e.into_response(),
+    };
+    // A reset or change while this was checked: the old password no longer counts.
+    let ok = ok && user.as_ref().is_some_and(|u| app.db.password_account(&u.id).hash == phc);
     let Some(user) = user.filter(|_| ok) else {
         a.limiter.fail(&ip, at);
         a.accounts.per_account.fail(&email, at);
@@ -316,8 +360,11 @@ pub async fn login(a: &Arc<Auth>, source: Source, v: &Value, cookie: bool, label
         a.login_failed(&source, "email", Some("disabled"));
         return ApiError(StatusCode::UNAUTHORIZED, WRONG.into()).into_response();
     }
-    if stale && let Ok(h) = hash_blocking(password).await {
-        app.db.set_password(&user.id, &h);
+    if stale && let (Ok(h), Some(old)) = (hash_blocking(password).await, phc.as_deref())
+        && !app.db.replace_password(&user.id, old, &h)
+    {
+        a.login_failed(&source, "email", Some("password_changed"));
+        return ApiError(StatusCode::UNAUTHORIZED, WRONG.into()).into_response();
     }
     match crate::mfa::gate(a, &user, "email", v, &source) {
         Ok(Some(kind)) => return crate::mfa::signed_in(a, &user, "email", kind, cookie, label, source, None),
@@ -426,9 +473,9 @@ pub async fn verify(Extension(a): Extension<Arc<Auth>>, Extension(source): Exten
     if email.is_some() && email != user.email {
         return Err(bad(BAD_LINK));
     }
-    app.db.mark_email_verified(&user.id);
-    app.db.record(&who_for(&a, &user, source).event("user.email_verified").target("user", &user.id).details(json!({ "email": user.email })));
-    Ok(Json(json!({ "ok": true })).into_response())
+    let waiting = confirmed(&a, &user);
+    app.db.record(&who_for(&a, &user, source).event("user.email_verified").target("user", &user.id).details(json!({ "email": user.email, "pending": waiting })));
+    Ok(Json(json!({ "ok": true, "pending": waiting })).into_response())
 }
 
 /// `POST /api/auth/verify/resend {email}`: 202 whether or not the email has an account.
@@ -442,6 +489,17 @@ pub async fn resend(Extension(a): Extension<Arc<Auth>>, Extension(source): Exten
         send_verify(&a, &u);
     }
     Ok(accepted(json!({ "emailed": a.accounts.mailer.is_some() })))
+}
+
+/// The email is proven: an unverified account takes its seat and turns on, or, with none
+/// free, waits for an admin. True if it waits.
+fn confirmed(a: &Auth, u: &User) -> bool {
+    let Some(app) = &a.app else { return false };
+    let waiting = app.db.confirm_email(&u.id) == crate::db::Confirmed::Waiting;
+    if waiting {
+        tell_admins(a, u);
+    }
+    waiting
 }
 
 // Resets.
@@ -502,8 +560,10 @@ pub async fn reset(Extension(a): Extension<Arc<Auth>>, Extension(source): Extens
     app.db.forget_account_tokens(&user.id);
     // Opening the mailed link proves the email, too.
     if email.is_some() {
-        app.db.mark_email_verified(&user.id);
+        confirmed(&a, &user);
     }
+    // Second-factor sign-ins begun with the old password end with it.
+    a.mfa.forget_user(&user.id);
     let ended = app.db.revoke_user_sessions(&user.id, &user.id, "password reset");
     a.sso.forget_user(&user.id);
     app.db.record(&who_for(&a, &user, source).event("user.password_reset").target("user", &user.id).details(json!({ "sessionsRevoked": ended.len() })));
@@ -543,7 +603,7 @@ pub async fn put_mine(State(app): State<AppState>, Extension(a): Extension<Arc<A
                 return Ok(users::too_many(retry));
             }
             let current = v["current"].as_str().map(str::to_owned).unwrap_or_default();
-            let (ok, _) = verify_blocking(current, Some(phc.clone())).await;
+            let (ok, _) = verify_blocking(current, Some(phc.clone())).await?;
             if !ok {
                 a.accounts.per_account.fail(&user.id, at);
                 return Ok(coded(StatusCode::FORBIDDEN, "Your current password is wrong.", "wrong_password"));
@@ -568,6 +628,8 @@ pub async fn put_mine(State(app): State<AppState>, Extension(a): Extension<Arc<A
     }
     let h = hash_blocking(password).await?;
     app.db.set_password(&user.id, &h);
+    app.db.forget_account_tokens_for(&user.id, TokenPurpose::Reset);
+    a.mfa.forget_user(&user.id);
     let mut ended = 0;
     for s in app.db.user_live_sessions(&user.id, at, a.sessions.idle_ms, a.sessions.max_ms) {
         if c.session.as_ref().is_none_or(|mine| mine.id != s.id) && app.db.revoke_session(&s.id, &user.id, "password changed") {
@@ -622,7 +684,10 @@ mod tests {
         assert!(check_password(&" ".repeat(20)).is_err());
         assert!(check_password(&"a".repeat(257)).is_err());
         assert!(check_password("twelve chars").is_ok());
-        assert!(check_password(&"é".repeat(12)).is_ok());
+        assert!(check_password(&"éà".repeat(6)).is_ok(), "counts characters, not bytes");
+        for common in ["Password123456", "qwertyuiop123", "aaaaaaaaaaaa", "abcdefghijklmn", "123456789012", "9876543210987", "ZYXWVUTSRQPO"] {
+            assert!(check_password(common).is_err(), "{common}");
+        }
     }
 
     #[test]

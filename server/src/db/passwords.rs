@@ -19,6 +19,15 @@ pub struct PasswordAccount {
     pub pending: bool,
 }
 
+/// What confirming an email did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Confirmed {
+    /// Nothing left to do: the account is on, or an admin decides as before.
+    Done,
+    /// No seat was free: it waits for an admin.
+    Waiting,
+}
+
 /// What a verify or reset token is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TokenPurpose {
@@ -75,18 +84,25 @@ impl Db {
         let at = now();
         self.c()
             .execute(
-                "INSERT INTO user_passwords (user_id, hash, set_at) VALUES (?1, ?2, ?3)
+                "INSERT INTO user_passwords (user_id, hash, set_at)
+                 SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM users WHERE id = ?1 AND erased_at IS NULL)
                  ON CONFLICT(user_id) DO UPDATE SET hash = ?2, set_at = ?3",
                 params![user_id, hash, at],
             )
             .is_ok()
     }
 
-    /// A self-made account: the user row (active unless `pending`, which needs no seat
-    /// until an admin turns it on), its password and what it still has to do, in one go.
+    /// Replaces the hash only if it is still `old`: false if the password changed meanwhile.
+    pub fn replace_password(&self, user_id: &str, old: &str, hash: &str) -> bool {
+        self.c().execute("UPDATE user_passwords SET hash = ?3, set_at = ?4 WHERE user_id = ?1 AND hash = ?2", params![user_id, old, hash, now()]).is_ok_and(|n| n == 1)
+    }
+
+    /// A self-made account: the user row, its password and what it still has to do, in one
+    /// go. A `pending` or `unverified` one is off and takes no seat until an admin turns it
+    /// on or its email is confirmed, so addresses nobody owns can't fill the seats.
     pub fn create_signup(&self, email: &str, name: &str, role: Role, hash: Option<&str>, unverified: bool, pending: bool) -> Result<User, UserError> {
         let id = format!("u{}", crate::short_id());
-        let cap = if pending { None } else { self.seat_cap() };
+        let cap = if pending || unverified { None } else { self.seat_cap() };
         let c = self.c();
         let tx = c.unchecked_transaction().map_err(|e| UserError::Db(e.to_string()))?;
         if !Self::seat_free(&tx, cap) {
@@ -95,7 +111,7 @@ impl Db {
         Self::insert_user(&tx, &id, Some(email), name, role).map_err(|e| if super::constraint(&e) { UserError::EmailTaken } else { UserError::Db(e.to_string()) })?;
         let at = now();
         let res = (|| {
-            if pending {
+            if pending || unverified {
                 tx.execute("UPDATE users SET status = 'disabled' WHERE id = ?", [&id])?;
             }
             tx.execute(
@@ -109,8 +125,28 @@ impl Db {
         self.user(&id).ok_or_else(|| UserError::Db("user not saved".into()))
     }
 
-    pub fn mark_email_verified(&self, user_id: &str) -> bool {
-        self.c().execute("UPDATE user_passwords SET unverified = 0, verified_at = ? WHERE user_id = ?", params![now(), user_id]).is_ok_and(|n| n > 0)
+    /// The account's email is proven. One still unverified turns on if a seat is free, else
+    /// waits for an admin.
+    pub fn confirm_email(&self, user_id: &str) -> Confirmed {
+        let cap = self.seat_cap();
+        let c = self.c();
+        let Ok(tx) = c.unchecked_transaction() else { return Confirmed::Done };
+        let waits: bool = tx.query_row("SELECT unverified = 1 AND pending = 0 FROM user_passwords WHERE user_id = ?", [user_id], |r| r.get(0)).unwrap_or(false);
+        let at = now();
+        let _ = tx.execute("UPDATE user_passwords SET unverified = 0, verified_at = ? WHERE user_id = ?", params![at, user_id]);
+        let out = if !waits {
+            Confirmed::Done
+        } else if Self::seat_free(&tx, cap) {
+            let _ = tx.execute("UPDATE users SET status = 'active', updated_at = ? WHERE id = ? AND status = 'disabled' AND erased_at IS NULL", params![at, user_id]);
+            Confirmed::Done
+        } else {
+            let _ = tx.execute("UPDATE user_passwords SET pending = 1 WHERE user_id = ?", [user_id]);
+            Confirmed::Waiting
+        };
+        if tx.commit().is_err() {
+            return Confirmed::Done;
+        }
+        out
     }
 
     /// An admin turned the account on: it no longer waits.
@@ -150,6 +186,10 @@ impl Db {
     }
 
     /// Drops every token of the account: on erasure, and once a reset is used.
+    pub fn forget_account_tokens_for(&self, user_id: &str, purpose: TokenPurpose) {
+        let _ = self.c().execute("DELETE FROM account_tokens WHERE user_id = ? AND purpose = ?", params![user_id, purpose.as_str()]);
+    }
+
     pub fn forget_account_tokens(&self, user_id: &str) {
         let _ = self.c().execute("DELETE FROM account_tokens WHERE user_id = ?", [user_id]);
     }

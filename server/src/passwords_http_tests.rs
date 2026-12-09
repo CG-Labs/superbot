@@ -127,8 +127,10 @@ async fn approval_signups_wait_for_an_admin_then_sign_in_with_their_password() {
 async fn open_signups_verify_their_email_first() {
     let outbox = Arc::new(Outbox::default());
     let (port, app, basic) = serve(Signup::Open, Some(outbox.clone())).await;
+    let seats = app.db.active_seats();
     let (code, res) = post(port, "/api/auth/signup", "", json!({ "name": "Ada", "email": "ada@example.com", "password": pw(0) })).await;
     assert_eq!((code, res["status"].as_str()), (202, Some("verify")), "{res}");
+    assert_eq!(app.db.active_seats(), seats, "an unverified address takes no seat");
     let mail = outbox.nth(0).await;
     assert_eq!(mail.to, "ada@example.com");
     assert!(mail.body.contains("https://bot.example.com/app/verify#token=sbv_"), "{}", mail.body);
@@ -137,7 +139,8 @@ async fn open_signups_verify_their_email_first() {
     let (code, res) = sign_in(port, "ada@example.com", &pw(0)).await;
     assert_eq!((code, res["code"].as_str()), (403, Some("email_unverified")), "{res}");
     let (code, res) = post(port, "/api/auth/verify", "", json!({ "token": token })).await;
-    assert_eq!(code, 200, "{res}");
+    assert_eq!((code, res["pending"].as_bool()), (200, Some(false)), "{res}");
+    assert_eq!(app.db.active_seats(), seats + 1, "confirmed, it takes one");
     let (code, _) = post(port, "/api/auth/verify", "", json!({ "token": token })).await;
     assert_eq!(code, 400, "a link works once");
     assert_eq!(sign_in(port, "ada@example.com", &pw(0)).await.0, 200);
@@ -203,6 +206,15 @@ async fn forgotten_passwords_reset_by_email_and_end_every_session() {
     assert_eq!(sign_in(port, "ada@example.com", &pw(0)).await.0, 401);
     assert_eq!(sign_in(port, "ada@example.com", &pw(3)).await.0, 200);
     assert_eq!(post(port, "/api/auth/password/reset", "", json!({ "token": token, "password": pw(4) })).await.0, 400);
+
+    // Changing the password ends reset links mailed before.
+    post(port, "/api/auth/password/forgot", "", json!({ "email": "ada@example.com" })).await;
+    let old = token_in(&outbox.nth(1).await.body, "sbr_");
+    let (_, signed) = sign_in(port, "ada@example.com", &pw(3)).await;
+    let (code, res) = call(port, "PUT", "/api/me/password", &bearer(&signed), &json!({ "password": pw(5), "current": pw(3) }).to_string()).await;
+    assert_eq!(code, 200, "{res}");
+    assert_eq!(post(port, "/api/auth/password/reset", "", json!({ "token": old, "password": pw(4) })).await.0, 400);
+    assert_eq!(sign_in(port, "ada@example.com", &pw(5)).await.0, 200);
 }
 
 #[tokio::test]
