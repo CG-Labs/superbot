@@ -386,6 +386,19 @@ describe("SuperBotProvider", () => {
     expect(hook.result.current.api).not.toBeNull();
   });
 
+  it("signs in to an account with email and password (ADR 0353)", async () => {
+    loginToken = TOKEN;
+    (loadSavedCredentials as jest.Mock).mockImplementation(async () => null);
+    const hook = await renderHook(() => useSuperBot(), { wrapper: SuperBotProvider });
+    await waitFor(() => expect(hook.result.current.ready).toBe(true));
+    await expect(hook.result.current.loginWithPassword(BASE, " ", "x")).rejects.toThrow("Enter your email and password.");
+    await act(() => hook.result.current.loginWithPassword(BASE, " ada@example.com ", "hunter2"));
+    const login = calls.filter((c) => c.url.endsWith("/api/auth/login")).pop();
+    expect(login?.body).toEqual({ email: "ada@example.com", password: "hunter2", session: "token", label: "SuperBot app" });
+    expect(saveCredentials).toHaveBeenCalledWith({ baseUrl: BASE, token: TOKEN });
+    expect(hook.result.current.api).not.toBeNull();
+  });
+
   it("keeps using the password on servers from before sign-in", async () => {
     const { result } = await connected();
     expect(saveCredentials).not.toHaveBeenCalled();

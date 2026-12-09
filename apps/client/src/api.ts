@@ -77,9 +77,11 @@ import type { LoginEvent } from "./types";
 import { streamLogin, teammateLoginPath, type LoginStream, type StreamXhr } from "./teammateLogins";
 
 export class ApiError extends Error {
+  /** `code` is the server's machine-readable reason, such as "account_pending". */
   constructor(
     message: string,
     readonly status: number,
+    readonly code?: string,
   ) {
     super(message);
     this.name = "ApiError";
@@ -147,6 +149,28 @@ export async function signIn(baseUrl: string, secret: string, label = "SuperBot 
     throw new ApiError(isCode ? "This server doesn't support sign-in codes. Use the password." : "Wrong password.", 401);
   }
   throw new ApiError(data?.error ?? `HTTP ${res.status}`, res.status);
+}
+
+/**
+ * Signs in to an account with its email and password (ADR 0353). Throws `MfaRequired` for
+ * the second step, and an `ApiError` with the server's `code` for a pending or unverified account.
+ */
+export async function signInWithPassword(baseUrl: string, email: string, password: string, label = "SuperBot app"): Promise<ServerConfig> {
+  const res = await fetch(`${normalizeBaseUrl(baseUrl)}/api/auth/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, password, session: "token", label }),
+  });
+  const data = (await res.json().catch(() => null)) as (LoginReply & { code?: string }) | null;
+  if (res.ok && data?.token) return { baseUrl, token: data.token };
+  const second = res.status === 401 ? mfaRequired(data) : null;
+  if (second) throw second;
+  if (res.status === 401) throw new ApiError(data?.error ?? "Wrong email or password.", 401);
+  if (res.status === 429) throw new ApiError(data?.error ?? "Too many sign-ins. Try again later.", 429);
+  if (res.status === 404 || res.status === 405) {
+    throw new ApiError("This server doesn't support email sign-in yet. Use Link a device with a code.", res.status);
+  }
+  throw new ApiError(data?.error ?? `HTTP ${res.status}`, res.status, data?.code);
 }
 
 /**

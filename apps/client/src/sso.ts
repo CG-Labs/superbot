@@ -29,6 +29,10 @@ export const SSO_ERRORS: Record<string, string> = {
   sso_too_many: "Too many failed sign-ins. Try again later.",
   sso_unavailable: "That sign-in option isn't available.",
   sso_failed: "Single sign-on failed. Try again, or ask an admin to check the audit log.",
+  sso_signup_pending: "Your account is made and waiting for an admin to approve it. Sign in again once they have.",
+  sso_signup_closed: "Your account isn't set up on this server yet. Ask an admin to invite you.",
+  sso_email_in_use:
+    "There's already an account with that email. Sign in with your password or the method you used before, then link this one in Settings → Sign-in methods.",
 };
 
 /**
@@ -63,7 +67,17 @@ export function ssoProviderList(raw: unknown): SsoProvider[] {
  * label doesn't change it; the others use the label the server sends.
  */
 export function ssoButtonText(p: SsoProvider): string {
-  return p.type === "apple" ? "Sign in with Apple" : `Sign in with ${p.label}`;
+  return p.type === "apple" ? "Sign in with Apple" : `Continue with ${p.label}`;
+}
+
+const RANK: Record<string, number> = { entra: 0, google: 1, github: 2, apple: 3 };
+
+/** The sign-in screen's fixed order: Microsoft, Google, GitHub, Apple, then the rest as sent. */
+export function ssoSorted(list: SsoProvider[]): SsoProvider[] {
+  return list
+    .map((p, i) => ({ p, i }))
+    .sort((a, b) => (RANK[a.p.type] ?? 4) - (RANK[b.p.type] ?? 4) || a.i - b.i)
+    .map(({ p }) => p);
 }
 
 /** Apple's button is white on a dark screen (its guidelines); the rest share one style. */
