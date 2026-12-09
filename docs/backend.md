@@ -281,6 +281,24 @@ People sign in with their own email and password, as well as SSO and codes. Desi
 - **Options**: `GET /api/auth/options` (no auth) tells the sign-in screen what's on: `{password, signup, signupDomains?, email, breakGlass, passwordMinLength, providers}`.
 - **Audit**: `user.signed_up` (`method: "sso"` for SSO sign-up), `user.email_verified`, `user.password_set`, `user.password_changed`, `user.password_reset_requested`, `user.password_reset`, and `auth.login` / `auth.login_failed` with `method: "email"`.
 
+### API keys
+
+People make their own long-lived keys for `botctl` and scripts, so nobody needs a code for them. Design: [ADR 0353](adr/0353-account-first-sign-in-and-several-servers.md). In the app: **Settings → API keys**.
+
+- **The key**: `sbk_` and 256 random bits, sent as `Authorization: Bearer sbk_…`. Shown once; botd keeps only its SHA-256 and last four characters, and `secrets::redact` and the audit log hide anything shaped like one.
+- **Acts as its owner**, with the owner's permissions now: a disabled, erased or demoted owner's keys follow at once. A read-only key gets no more than the `readonly` role, and only reads (GET), whoever owns it. Sessions say `method: "api_key"`; audit events name the key's id as `sessionId`, never the key.
+- **Your keys** (a session, break-glass, never a key or a service account): `GET /api/me/api-keys` (live ones: `id, label, last4, readOnly, createdAt, expiresAt, lastUsedAt, lastUsedIp, endsAt`), `POST /api/me/api-keys {label, expiresInDays: 30|90|365|null, readOnly?}` (201 with `key`, once; 90 days by default), `POST /api/me/api-keys/{id}/rotate {graceMinutes: 0|60|1440}` (a new key with the same label and scope, once; the old one ends after the grace period), `DELETE /api/me/api-keys/{id}` (ends it now). At most 20 live keys per account (409).
+- **Expiry**: `API_KEY_MAX_DAYS` caps it (default 365, 30 to 3650). `none` lets admins make keys that never expire (`expiresInDays: null`); nobody else can.
+- **What a key can't do**: manage keys, change the password (`PUT /api/me/password`), or anything under `/api/auth/` but `GET /api/auth/me` (second factor, linking sign-in methods). Those need a session (403).
+- **Last used** is noted at most once a minute. Erasing a person deletes their keys.
+- **Audit**: `api_key.created`, `api_key.rotated`, `api_key.revoked` (id, label, last four), and `auth.login` / `auth.login_failed` with `method: "api_key"`.
+
+```bash
+botctl api-keys create "Laptop CLI" --days 90 [--read-only]   # shown once
+botctl login --key sbk_…          # checks it; or set SUPERBOT_API_KEY
+botctl api-keys | botctl api-keys revoke <id>
+```
+
 ### Sign-ups
 
 People ask for access on the get-started page. An admin approves or rejects each request; approving makes the user and a one-time sign-in code (3 days by default), shown once. **No email is sent**: hand the code over yourself. Design: [ADR 0022](adr/0022-landing-and-signups.md). In the app, pending requests are under **Requests** at the top of **Users** ([ADR 0021](adr/0021-admin-portal.md)); from a shell:
