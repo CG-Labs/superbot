@@ -120,14 +120,11 @@ async fn people_link_and_unlink_their_own_sign_in_methods() {
     assert!(app.db.identity(&format!("{}/{T1}/v2.0", idp.authority), OID).is_none());
 }
 
-#[tokio::test]
-async fn a_link_ticket_needs_a_recent_sign_in() {
-    let idp = mock_idp().await;
-    let (port, app, admin, id) = serve_with(&idp, &[], signup(Signup::Off)).await;
-    let (uid, _) = user_with(port, &admin, "grace@corp.example", "member").await;
+/// A bearer session for `uid`, made `ago_ms` ago.
+fn session(app: &AppState, uid: &str, ago_ms: i64) -> String {
     let token = crate::users::new_secret(crate::users::SESSION_PREFIX);
     let s = db::NewSession {
-        user_id: &uid,
+        user_id: uid,
         token_hash: &crate::users::hash(&token),
         kind: "token",
         method: "code",
@@ -139,7 +136,75 @@ async fn a_link_ticket_needs_a_recent_sign_in() {
         expires_at: db::now() + 86_400_000,
         mfa: None,
     };
-    app.db.create_session_at(&s, db::now() - 11 * 60_000);
-    let (code, res) = call(port, "POST", "/api/me/identities/link", &format!("Bearer {token}"), &json!({ "provider": id }).to_string()).await;
+    app.db.create_session_at(&s, db::now() - ago_ms);
+    format!("Bearer {token}")
+}
+
+#[tokio::test]
+async fn a_link_ticket_needs_a_recent_sign_in() {
+    let idp = mock_idp().await;
+    let (port, app, admin, id) = serve_with(&idp, &[], signup(Signup::Off)).await;
+    let (uid, _) = user_with(port, &admin, "grace@corp.example", "member").await;
+    let (code, res) = call(port, "POST", "/api/me/identities/link", &session(&app, &uid, 11 * 60_000), &json!({ "provider": id }).to_string()).await;
     assert_eq!((code, parse(&res)["code"].as_str()), (403, Some("reauth_required")));
+}
+
+#[tokio::test]
+async fn a_link_under_way_ends_with_a_password_change_or_revoked_sessions() {
+    let idp = mock_idp().await;
+    let (port, app, admin, id) = serve_with(&idp, &[], signup(Signup::Off)).await;
+    let (uid, auth) = user_with(port, &admin, "grace@corp.example", "member").await;
+    let start = || async {
+        let (_, t) = call(port, "POST", "/api/me/identities/link", &auth, &json!({ "provider": id }).to_string()).await;
+        to_callback(port, &format!("/api/auth/sso/{id}/start?link={}", parse(&t)["ticket"].as_str().unwrap())).await
+    };
+
+    let (path, binder) = start().await;
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    app.db.set_password(&uid, &crate::passwords::hash_password(&crate::random_hex(8)));
+    let (_, head, _) = call_with(port, "GET", &path, "", &binder, "").await;
+    assert_eq!(location(&head).as_deref(), Some("/login?error=sso_expired"));
+
+    let (path, binder) = start().await;
+    assert_eq!(call(port, "DELETE", &format!("/api/users/{uid}/sessions"), &admin, "").await.0, 200);
+    let (_, head, _) = call_with(port, "GET", &path, "", &binder, "").await;
+    assert_eq!(location(&head).as_deref(), Some("/login?error=sso_expired"));
+    assert!(app.db.identities(&uid).is_empty(), "nothing linked");
+}
+
+#[tokio::test]
+async fn the_last_working_way_in_stays() {
+    let idp = mock_idp().await;
+    let (port, app, admin, id) = serve_with(&idp, &[], signup(Signup::Off)).await;
+    let (uid, auth) = user_with(port, &admin, "grace@corp.example", "member").await;
+    let link = |user: &str, provider: &str, subject: &str| {
+        let new = db::NewIdentity { provider, issuer: "https://login.example/t1/v2.0", subject, tenant: None, email: None, created_by: None };
+        app.db.link_identity(user, &new).unwrap().id
+    };
+    let (here, gone) = (link(&uid, &id, "s1"), link(&uid, "removed", "s2"));
+    let unlink = |auth: String, identity: String| async move { call(port, "DELETE", &format!("/api/me/identities/{identity}"), &auth, "").await.0 };
+    assert_eq!(unlink(auth.clone(), here.clone()).await, 409, "an identity at a provider no longer set up doesn't sign anyone in");
+    assert_eq!(unlink(auth.clone(), gone).await, 200);
+    assert_eq!(unlink(auth.clone(), here.clone()).await, 409);
+
+    // The owner may drop theirs only while break-glass sign-in is on.
+    let mine = link(users::OPERATOR, &id, "s3");
+    let owner = session(&app, users::OPERATOR, 0);
+    let (port2, app2, _, id2) = serve_with(&idp, &[], |a| a.break_glass = false).await;
+    let theirs = app2.db.link_identity(users::OPERATOR, &db::NewIdentity { provider: &id2, issuer: "https://login.example/t1/v2.0", subject: "s4", tenant: None, email: None, created_by: None }).unwrap().id;
+    let (code, _) = call(port2, "DELETE", &format!("/api/me/identities/{theirs}"), &session(&app2, users::OPERATOR, 0), "").await;
+    assert_eq!(code, 409, "break-glass off");
+    assert_eq!(unlink(owner, mine).await, 200, "break-glass on");
+}
+
+#[tokio::test]
+async fn sso_sign_ups_count_toward_the_per_ip_limit() {
+    let idp = mock_idp().await;
+    let (port, app, _, id) = serve_with(&idp, &[], |a| a.accounts = Accounts { signup: Signup::Open, per_ip: crate::users::Limiter::new(1, 3_600_000), ..Accounts::default() }).await;
+    assert_eq!(web_sign_in(port, &id).await.0, 200);
+    *idp.next.lock().unwrap() = (json!({ "oid": "33333333-3333-3333-3333-333333333333", "email": "grace@example.com" }), 0);
+    assert_eq!(location(&web_sign_in(port, &id).await.1).as_deref(), Some("/login?error=sso_too_many"));
+    assert!(app.db.find_user("grace@example.com").is_none());
+    *idp.next.lock().unwrap() = (json!({}), 0);
+    assert_eq!(web_sign_in(port, &id).await.0, 200, "signing in to an account made already isn't a sign-up");
 }
