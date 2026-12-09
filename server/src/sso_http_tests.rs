@@ -22,7 +22,7 @@ pub(super) struct Idp {
     pub(super) authority: String,
     pub(super) secret: String,
     /// Claims to change in the next ID token (and the key to sign it with).
-    next: Mutex<(Value, usize)>,
+    pub(super) next: Mutex<(Value, usize)>,
     /// The next authorize answers with this error instead of a code.
     error: Mutex<Option<String>>,
     /// code -> (PKCE challenge, nonce, redirect_uri)
@@ -156,7 +156,12 @@ pub(super) fn http() -> reqwest::Client {
 /// Starts at botd, signs in at the IdP, and returns the callback path and the binder
 /// cookie botd set (if any), ready to be sent back.
 pub(super) async fn to_callback(port: u16, start: &str) -> (String, String) {
-    let (code, head, body) = call_with(port, "GET", start, "", "", "").await;
+    to_callback_with(port, start, "").await
+}
+
+/// [`to_callback`] from a browser with `cookies` (a `Cookie:` header line, or "").
+pub(super) async fn to_callback_with(port: u16, start: &str, cookies: &str) -> (String, String) {
+    let (code, head, body) = call_with(port, "GET", start, "", cookies, "").await;
     assert_eq!(code, 303, "{head}\n{body}");
     let to_idp = header(&head, "location").unwrap();
     let binder = set_cookies(&head).into_iter().find(|c| c.starts_with("__Host-superbot_sso=")).map(|c| format!("Cookie: {}\r\n", c.split(';').next().unwrap())).unwrap_or_default();

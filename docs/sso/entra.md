@@ -74,7 +74,7 @@ Restart botd. The log says `SSO: entra (Microsoft, entra), ready`. The web sign-
 | `SSO_PUBLIC_URL` | (required) | The https address people open SuperBot at, no path. Loopback may use http. |
 | `SSO_ENTRA_CLIENT_ID` | (required) | Application (client) ID. |
 | `SSO_ENTRA_CLIENT_SECRET` | (required) | As above; env, `_FILE`, or `botctl secret set`. |
-| `SSO_ENTRA_TENANT` | (required) | Directory (tenant) ID, or `organizations` / `common` with `SSO_ENTRA_ALLOWED_TENANTS`. `consumers` (personal accounts) is not supported. |
+| `SSO_ENTRA_TENANT` | `common` without `SSO_ENTRA_JIT_ROLE`, else required | Directory (tenant) ID, or `organizations` / `common` with `SSO_ENTRA_ALLOWED_TENANTS`. Without `SSO_ENTRA_JIT_ROLE`, `common`, `organizations` and `consumers` (personal accounts) need no allow-list: unknown people only get in through `ACCOUNT_SIGNUP` ([backend docs](../backend.md#email-and-password-accounts)). |
 | `SSO_ENTRA_ALLOWED_TENANTS` | | Tenant ids to accept with `organizations` or `common`, comma separated. |
 | `SSO_ENTRA_JIT_ROLE` | `off` | `readonly`, `member`, or `admin`: create a user with this role the first time someone from your tenant signs in. Off: an admin links people first. |
 | `SSO_ENTRA_LABEL` | `Microsoft` | Button text: "Sign in with …". |

@@ -156,12 +156,13 @@ pub fn text(s: &str) -> Cow<'_, str> {
     Cow::Owned(strip_issued(&out))
 }
 
-/// Session tokens, sign-in codes, SSO handoff codes, SCIM tokens, second-factor challenges, and email verify and reset links botd issues. Only their hashes are kept, so they
+/// Session tokens, sign-in codes, SSO handoff codes and link tickets, SCIM tokens, second-factor challenges, and email verify and reset links botd issues. Only their hashes are kept, so they
 /// can't be registered; they're recognized by shape: a prefix and 64 hex digits.
-const ISSUED: [&str; 7] = [
+const ISSUED: [&str; 8] = [
     crate::users::SESSION_PREFIX,
     crate::users::CODE_PREFIX,
     crate::sso::HANDOFF_PREFIX,
+    crate::sso::LINK_PREFIX,
     crate::scim::TOKEN_PREFIX,
     crate::mfa::CHALLENGE_PREFIX,
     crate::passwords::VERIFY_PREFIX,

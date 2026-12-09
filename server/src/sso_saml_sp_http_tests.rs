@@ -1571,6 +1571,18 @@ async fn a_mapped_saml_group_gives_its_role_only_while_sign_ins_list_it() {
     let before = (Role::Member, None);
     assert_eq!(roles(), before, "back to the role they had when it was given");
     assert_eq!(sp.audit("role.unassigned").await[0]["details"]["reason"], "unlinked");
+    let (_, i) = call(port, "POST", &format!("/api/users/{}/identities", u.id), &admin, &json!({ "provider": id, "subject": NAME_ID }).to_string()).await;
+    sign_in(Box::new(in_groups(&["Auditors"]))).await;
+    assert_eq!(roles(), given);
+
+    // So does unlinking it themselves.
+    assert!(sp.app.db.add_first_password(&u.id, &crate::passwords::hash_password(&crate::random_hex(8))));
+    let own = crate::users_http_tests::signed_in(port, &admin, &u.id).await.unwrap();
+    let iid = serde_json::from_str::<Value>(&i).unwrap()["id"].as_str().unwrap().to_string();
+    let (code, e) = call(port, "DELETE", &format!("/api/me/identities/{iid}"), &own, "").await;
+    assert_eq!(code, 200, "{e}");
+    assert_eq!(roles(), before);
+    assert_eq!(sp.audit("role.unassigned").await[0]["details"]["reason"], "unlinked");
     call(port, "POST", &format!("/api/users/{}/identities", u.id), &admin, &json!({ "provider": id, "subject": NAME_ID }).to_string()).await;
     sign_in(Box::new(in_groups(&["Auditors"]))).await;
     assert_eq!(roles(), given);

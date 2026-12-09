@@ -65,6 +65,12 @@ const HANDOFF_TTL_MS: i64 = 2 * 60_000;
 const MAX_PENDING: usize = 10_000;
 const MAX_PENDING_PER_IP: usize = 20;
 pub const HANDOFF_PREFIX: &str = "sbh_";
+/// A one-time ticket to link a sign-in method to the account that asked (ADR 0353).
+pub const LINK_PREFIX: &str = "sbl_";
+/// How long a link ticket lasts, and how recent the sign-in that asks for one must be.
+const LINK_TTL_MS: i64 = 10 * 60_000;
+/// The tenant id Entra gives personal Microsoft accounts.
+pub(crate) const CONSUMERS_TENANT: &str = "9188040d-6c67-4c5b-b112-36a304b66dad";
 /// `__Host-` (so Path=/, no Domain): a sibling subdomain can't plant its own binder.
 const BINDER: &str = "__Host-superbot_sso";
 /// Native SAML's binder. The IdP posts the response cross-site, which carries no `SameSite=Lax`
@@ -115,6 +121,9 @@ struct Pending {
     /// Native SAML: the IdP the AuthnRequest went to, the only one whose response is taken
     /// (ADR 0282). Empty for the others.
     idp: String,
+    /// The account a link ticket asked to add this identity to (ADR 0353), instead of signing
+    /// in, and when the ticket was made.
+    link: Option<(String, i64)>,
 }
 
 struct Handoff {
@@ -127,6 +136,8 @@ struct Handoff {
     challenge: String,
     label: Option<String>,
     expires: i64,
+    /// A link under way (ADR 0353): when it started. It is made at redeem.
+    link: Option<i64>,
 }
 
 /// What a native SAML sign-in says about the session it makes (ADR 0225): when the IdP signed
@@ -181,6 +192,8 @@ pub struct Sso {
     app_redirects: Vec<String>,
     pending: Mutex<HashMap<String, Pending>>,
     handoffs: Mutex<HashMap<String, Handoff>>,
+    /// Link tickets by hash: the account, the provider, when it expires.
+    links: Mutex<HashMap<String, (String, String, i64)>>,
     /// SAML assertions and logout messages already used (hash of issuer and ID), until they expire.
     seen: Mutex<HashMap<String, i64>>,
     /// Native SAML: our LogoutRequests not answered yet, by ID.
@@ -204,6 +217,7 @@ impl Default for Sso {
             app_redirects: Vec::new(),
             pending: Mutex::default(),
             handoffs: Mutex::default(),
+            links: Mutex::default(),
             seen: Mutex::default(),
             logouts: Mutex::default(),
             logout_pages: Mutex::default(),
@@ -215,9 +229,12 @@ impl Default for Sso {
 }
 
 impl Sso {
-    /// Drops `user_id`'s one-time app codes not yet redeemed, when their sessions are revoked.
+    /// Drops `user_id`'s one-time app codes not yet redeemed, and links they started, when
+    /// their sessions are revoked.
     pub fn forget_user(&self, user_id: &str) {
         self.handoffs.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, h| h.user_id != user_id);
+        self.links.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, (u, _, _)| u != user_id);
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, p| p.link.as_ref().is_none_or(|(u, _)| u != user_id));
     }
 }
 
@@ -452,6 +469,24 @@ impl Sso {
     /// Each state works once: a replayed callback finds nothing.
     fn take(&self, state: &str, at: i64) -> Option<Pending> {
         self.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&hash(state)).filter(|p| p.expires > at)
+    }
+
+    /// A new link ticket for `user_id` to add an identity at `provider`, dropping their older ones.
+    fn new_link(&self, user_id: &str, provider: &str, at: i64) -> String {
+        let ticket = users::new_secret(LINK_PREFIX);
+        let mut m = self.links.lock().unwrap_or_else(|e| e.into_inner());
+        m.retain(|_, (u, _, exp)| *exp > at && u != user_id);
+        if m.len() < MAX_PENDING {
+            m.insert(hash(&ticket), (user_id.to_string(), provider.to_string(), at + LINK_TTL_MS));
+        }
+        ticket
+    }
+
+    /// Takes a live ticket for `provider`: the account it links to, and when it was made. Gone
+    /// after this either way.
+    fn take_link(&self, ticket: &str, provider: &str, at: i64) -> Option<(String, i64)> {
+        let (user, p, exp) = self.links.lock().unwrap_or_else(|e| e.into_inner()).remove(&hash(ticket))?;
+        (p == provider && exp > at).then_some((user, exp - LINK_TTL_MS))
     }
 
     /// Keeps a posted name with the sign-in it belongs to, for the callback that follows.
@@ -718,8 +753,14 @@ fn parse_provider(id: &str, public_url: &str, var: &Var, list: &List) -> Result<
             if !secure_url(&authority) {
                 return Err(format!("{} must be an https URL", key("AUTHORITY")));
             }
-            // Always pinned to a tenant id or ALLOWED_TENANTS: that list is what just in time needs here.
-            let tenant = var(&key("TENANT")).ok_or_else(|| format!("{} is required: your directory (tenant) id, or organizations with {}", key("TENANT"), key("ALLOWED_TENANTS")))?;
+            // Just in time needs a tenant id or ALLOWED_TENANTS. Without it, an identity nobody has
+            // only gets in through ACCOUNT_SIGNUP and its own rules (ADR 0353), so any tenant may
+            // sign in, and personal Microsoft accounts too.
+            let tenant = match var(&key("TENANT")) {
+                Some(t) => t,
+                None if jit_role.is_none() => "common".into(),
+                None => return Err(format!("{} is required with {}: your directory (tenant) id, or organizations with {}", key("TENANT"), key("JIT_ROLE"), key("ALLOWED_TENANTS"))),
+            };
             let mut allowed = Vec::new();
             for t in list(&key("ALLOWED_TENANTS")) {
                 allowed.push(guid(&t).ok_or_else(|| format!("{}: {t} is not a tenant id (a GUID)", key("ALLOWED_TENANTS")))?);
@@ -729,11 +770,13 @@ fn parse_provider(id: &str, public_url: &str, var: &Var, list: &List) -> Result<
                     return Err(format!("{} is only for {}=organizations or common", key("ALLOWED_TENANTS"), key("TENANT")));
                 }
                 (Some(t), _) => t,
-                (None, t @ ("organizations" | "common")) if !allowed.is_empty() => t.to_string(),
+                (None, t @ ("organizations" | "common")) if !allowed.is_empty() || jit_role.is_none() => t.to_string(),
                 (None, "organizations" | "common") => {
-                    return Err(format!("{}=organizations or common accepts every Microsoft tenant: list the ones you trust in {}", key("TENANT"), key("ALLOWED_TENANTS")));
+                    return Err(format!("{}=organizations or common with {} accepts every Microsoft tenant: list the ones you trust in {}", key("TENANT"), key("JIT_ROLE"), key("ALLOWED_TENANTS")));
                 }
-                (None, "consumers") => return Err("Personal Microsoft accounts (consumers) are not supported".into()),
+                (None, "consumers") if !allowed.is_empty() => return Err(format!("{} is only for {}=organizations or common", key("ALLOWED_TENANTS"), key("TENANT"))),
+                (None, "consumers") if jit_role.is_none() => "consumers".into(),
+                (None, "consumers") => return Err(format!("{} can't give personal Microsoft accounts (consumers) an account: use ACCOUNT_SIGNUP", key("JIT_ROLE"))),
                 (None, _) => return Err(format!("{} must be a tenant id (a GUID), organizations, or common", key("TENANT"))),
             };
             (Kind::Entra { authority, tenant, allowed }, "Microsoft")
@@ -1314,8 +1357,27 @@ pub async fn start(
         r => r,
     };
     let label = users::clean_label(&json!(q.get("label")));
+    let link = match q.get("link") {
+        None => None,
+        Some(t) => match sso.take_link(t, &id, at) {
+            // In the browser, only the account that asked may finish: its session cookie,
+            // SameSite=Strict, comes only with the app's own navigation, never a link sent
+            // from elsewhere. The app's flow links at redeem, which needs its PKCE verifier.
+            Some(link) if matches!(ret, Return::Cookie { .. }) && !browser_is(&a, &headers, &link.0, at) => {
+                a.limiter.fail(&ip, at);
+                failed(&a, &source, &id, "link_other_browser", None, json!({}));
+                return no_store(ret.fail("sso_expired"));
+            }
+            Some(link) => Some(link),
+            None => {
+                a.limiter.fail(&ip, at);
+                failed(&a, &source, &id, "bad_link_ticket", None, json!({}));
+                return no_store(ret.fail("sso_expired"));
+            }
+        },
+    };
     let forced = matches!(&p.kind, Kind::SamlSp { freshness, .. } if freshness.force_authn);
-    let pending = Pending { provider: id.clone(), nonce: nonce.clone(), verifier: verifier.clone(), ip, label, expires: at + PENDING_TTL_MS, ret: ret.clone(), name: None, requested: at, forced, idp: idp.clone() };
+    let pending = Pending { provider: id.clone(), nonce: nonce.clone(), verifier: verifier.clone(), ip, label, expires: at + PENDING_TTL_MS, ret: ret.clone(), name: None, requested: at, forced, idp: idp.clone(), link };
     if !sso.hold(&state, pending, at) {
         return no_store(ret.fail("sso_too_many"));
     }
@@ -1577,7 +1639,13 @@ async fn complete(a: &Auth, app: &AppState, source: &Source, id: &str, p: &Provi
     if claims.name.is_none() {
         claims.name = pending.name.clone();
     }
-    let user = match resolve(app, p, &claims) {
+    let resolved = match (&pending.link, ret) {
+        // Linked at redeem, by the app holding the verifier, not by whoever followed the link.
+        (Some((user_id, _)), Return::App { .. }) => app.db.user(user_id).filter(|u| u.active() && !u.service).ok_or(("user_disabled", "sso_not_allowed")),
+        (Some((user_id, started)), Return::Cookie { .. }) => link_own(a, app, source, p, user_id, *started, &claims),
+        (None, _) => resolve(a, app, source, p, &claims),
+    };
+    let user = match resolved {
         Ok(u) => u,
         Err((reason, code)) => {
             failed(a, source, id, reason, Some(&claims), json!({}));
@@ -1606,7 +1674,8 @@ async fn complete(a: &Auth, app: &AppState, source: &Source, id: &str, p: &Provi
         }
         Return::App { redirect, challenge, state } => {
             let code = users::new_secret(HANDOFF_PREFIX);
-            let h = Handoff { user_id: user.id, provider: id.into(), claims, saml, lifetime, challenge: challenge.clone(), label: pending.label.clone(), expires: at + HANDOFF_TTL_MS };
+            let link = pending.link.as_ref().map(|(_, started)| *started);
+            let h = Handoff { user_id: user.id, provider: id.into(), claims, saml, lifetime, challenge: challenge.clone(), label: pending.label.clone(), expires: at + HANDOFF_TTL_MS, link };
             let mut m = sso.handoffs.lock().unwrap_or_else(|e| e.into_inner());
             m.retain(|_, h| h.expires > at);
             if m.len() >= MAX_PENDING {
@@ -1937,6 +2006,7 @@ async fn reauthenticate(a: &Auth, p: &Provider, pending: &Pending, at: i64) -> R
         requested: at,
         forced: true,
         idp: pending.idp.clone(),
+        link: pending.link.clone(),
     };
     if !a.sso.hold(&state, again, at) {
         return ret.fail("sso_too_many");
@@ -2808,13 +2878,13 @@ pub async fn saml_key_retire(State(app): State<AppState>, Extension(a): Extensio
     saml_key_change(&app, &a, &by, &id, &u, saml_keys::Change::Retire)
 }
 
-/// The user an identity belongs to: linked by an admin, or made now (just in time).
-/// Err is (audit reason, page error code).
-fn resolve(app: &AppState, p: &Provider, c: &Claims) -> Result<User, (&'static str, &'static str)> {
+/// The user an identity belongs to: linked by an admin or by themselves, made now (just in
+/// time), or signed up under ACCOUNT_SIGNUP (ADR 0353). Err is (audit reason, page error code).
+fn resolve(a: &Auth, app: &AppState, source: &Source, p: &Provider, c: &Claims) -> Result<User, (&'static str, &'static str)> {
     let found = match app.db.identity(&c.issuer, &c.subject) {
         Some(f) => f,
         None => {
-            let Some(role) = p.jit_role else { return Err(("not_linked", "sso_not_linked")) };
+            let Some(role) = p.jit_role else { return sign_up(a, app, source, p, c) };
             let email = c.email.as_deref().map(str::trim).filter(|e| users::valid_email(e));
             let name = c.name.clone().or_else(|| email.map(String::from)).unwrap_or_else(|| format!("{} user", p.label));
             let new = NewIdentity { provider: &p.id, issuer: &c.issuer, subject: &c.subject, tenant: c.tenant.as_deref(), email, created_by: Some("sso") };
@@ -2838,10 +2908,144 @@ fn resolve(app: &AppState, p: &Provider, c: &Claims) -> Result<User, (&'static s
     };
     let (identity, user) = found;
     if !user.active() {
+        if app.db.password_account(&user.id).pending {
+            return Err(("account_pending", "sso_signup_pending"));
+        }
         return Err(("user_disabled", "sso_not_allowed"));
     }
     app.db.touch_identity(&identity.id, c.email.as_deref(), db::now());
     Ok(user)
+}
+
+/// An identity nobody has, at a provider without just-in-time sign-up: a new account when
+/// ACCOUNT_SIGNUP lets one be made (ADR 0353). The provider's email is a verified one or
+/// none (Entra's only with `xms_edov`), and never merges into an account that has it.
+fn sign_up(a: &Auth, app: &AppState, source: &Source, p: &Provider, c: &Claims) -> Result<User, (&'static str, &'static str)> {
+    use crate::passwords::Signup;
+    let acc = &a.accounts;
+    if acc.signup == Signup::Off {
+        return Err(("not_linked", "sso_not_linked"));
+    }
+    let email = c.email.as_deref().map(|e| e.trim().to_ascii_lowercase()).filter(|e| users::valid_email(e));
+    if acc.signup == Signup::Domains {
+        let domain = email.as_deref().and_then(|e| e.rsplit_once('@')).map(|(_, d)| d);
+        // A Hide My Email address is Apple's, not the person's organisation's.
+        if !domain.is_some_and(|d| d != "privaterelay.appleid.com" && acc.domains.iter().any(|x| x == d)) {
+            return Err(("signup_domain", "sso_wrong_account"));
+        }
+    }
+    if email.as_deref().is_some_and(|e| app.db.find_user_any(e).is_some()) {
+        return Err(("email_taken", "sso_email_in_use"));
+    }
+    if acc.per_ip.hit(source.ip.as_deref().unwrap_or(""), db::now()).is_some() {
+        return Err(("signup_rate_limited", "sso_too_many"));
+    }
+    let name = c.name.clone().or_else(|| email.clone()).unwrap_or_else(|| format!("{} user", p.label));
+    let new = NewIdentity { provider: &p.id, issuer: &c.issuer, subject: &c.subject, tenant: c.tenant.as_deref(), email: email.as_deref(), created_by: Some("signup") };
+    let wait = acc.signup == Signup::Approval;
+    let made = match app.db.create_sso_signup(email.as_deref(), &name, acc.role, &new, wait) {
+        // No seat free: an admin decides, as with approval.
+        Err(JitError::NoSeat) => app.db.create_sso_signup(email.as_deref(), &name, acc.role, &new, true),
+        r => r,
+    };
+    let user = match made {
+        Ok(u) => u,
+        Err(JitError::EmailTaken) => return Err(("email_taken", "sso_email_in_use")),
+        Err(JitError::IdentityTaken) => return app.db.identity(&c.issuer, &c.subject).map(|(_, u)| u).filter(User::active).ok_or(("user_disabled", "sso_not_allowed")),
+        Err(_) => return Err(("database", "sso_failed")),
+    };
+    let pending = app.db.password_account(&user.id).pending;
+    let mut d = json!({ "email": user.email, "name": user.name, "role": user.role, "method": "sso", "provider": p.id, "policy": acc.signup.as_str(), "pending": pending });
+    claim_details(&mut d, c);
+    let who = Who { actor: users::actor(a, &user, None, "sso"), source: source.clone() };
+    app.db.record(&who.event("user.signed_up").target("user", &user.id).details(d));
+    if pending {
+        crate::passwords::tell_admins(a, &user);
+        return Err(("signup_pending", "sso_signup_pending"));
+    }
+    Ok(user)
+}
+
+/// Whether this browser's session cookie is a live session of `user_id`.
+fn browser_is(a: &Auth, headers: &HeaderMap, user_id: &str, at: i64) -> bool {
+    let (Some(app), Some(token)) = (a.app.as_ref(), users::cookie_token(headers)) else { return false };
+    app.db.live_session(&users::hash(&token), at, a.sessions.idle_ms, a.sessions.max_ms).is_some_and(|(_, u)| u.id == user_id)
+}
+
+/// A link ticket's sign-in: adds the identity to the account that asked for the ticket, then
+/// signs in as it. Someone else's identity is refused (`sso_identity_taken`), and so is a
+/// ticket made before the account's password last changed.
+fn link_own(a: &Auth, app: &AppState, source: &Source, p: &Provider, user_id: &str, started: i64, c: &Claims) -> Result<User, (&'static str, &'static str)> {
+    let user = app.db.user(user_id).filter(|u| u.active() && !u.service).ok_or(("user_disabled", "sso_not_allowed"))?;
+    if app.db.password_account(&user.id).set_at.is_some_and(|t| t > started) {
+        return Err(("link_stale", "sso_expired"));
+    }
+    match app.db.identity(&c.issuer, &c.subject) {
+        Some((_, owner)) if owner.id == user.id => return Ok(user),
+        Some(_) => return Err(("identity_taken", "sso_identity_taken")),
+        None => {}
+    }
+    let email = c.email.as_deref().map(str::trim).filter(|e| users::valid_email(e));
+    let new = NewIdentity { provider: &p.id, issuer: &c.issuer, subject: &c.subject, tenant: c.tenant.as_deref(), email, created_by: Some(&user.id) };
+    let identity = app.db.link_identity(&user.id, &new).map_err(|_| ("identity_taken", "sso_identity_taken"))?;
+    let mut d = json!({ "provider": p.id, "self": true, "identity": identity.id });
+    claim_details(&mut d, c);
+    let who = Who { actor: users::actor(a, &user, None, "sso"), source: source.clone() };
+    app.db.record(&who.event("user.identity_linked").target("user", &user.id).details(d));
+    if let Some(to) = &user.email {
+        let body = format!("{} was added as a way to sign in to your SuperBot account. If it wasn't you, sign in and remove it in Settings → Sign-in methods, and change your password.\n", p.label);
+        crate::passwords::mail(a, to, "A sign-in method was added to your SuperBot account", body);
+    }
+    Ok(user)
+}
+
+/// `GET /api/me/identities`: your linked sign-in methods, and the providers you could link.
+pub async fn my_identities(State(app): State<AppState>, Extension(a): Extension<Arc<Auth>>, Extension(c): Extension<users::Caller>) -> Res {
+    let u = c.user.as_ref().filter(|u| !u.service).ok_or_else(|| ApiError(StatusCode::FORBIDDEN, "Only people have sign-in methods.".into()))?;
+    let mine: Vec<Value> = app
+        .db
+        .identities(&u.id)
+        .iter()
+        .map(|i| json!({ "id": i.id, "provider": i.provider, "label": a.sso.provider(&i.provider).map(|p| p.label.clone()), "email": i.email, "createdAt": i.created_at, "lastLoginAt": i.last_login_at }))
+        .collect();
+    let linkable: Vec<Value> = a.sso.providers.iter().filter(|p| p.ready() && !p.saml_sp()).map(|p| json!({ "id": p.id, "label": p.label, "type": p.type_name() })).collect();
+    Ok(Json(json!({ "identities": mine, "providers": linkable, "password": crate::passwords::summary(&app, &u.id)["set"] })))
+}
+
+/// `POST /api/me/identities/link {provider}`: a one-time ticket to pass as `link` to
+/// `/api/auth/sso/{provider}/start`. Needs a sign-in from the last 10 minutes, so a stolen
+/// idle session can't add an attacker's identity.
+pub async fn link_ticket(Extension(a): Extension<Arc<Auth>>, Extension(c): Extension<users::Caller>, Extension(by): Extension<Who>, Json(v): Json<Value>) -> Result<Response, ApiError> {
+    let u = c.user.as_ref().filter(|u| !u.service && c.service.is_none()).ok_or_else(|| ApiError(StatusCode::FORBIDDEN, "Only people have sign-in methods.".into()))?;
+    let at = db::now();
+    let fresh = c.method == "password" || c.session.as_ref().is_some_and(|s| at - s.created_at <= LINK_TTL_MS);
+    if !fresh {
+        let body = json!({ "error": "Sign in again, then link it within 10 minutes.", "code": "reauth_required" });
+        return Ok((StatusCode::FORBIDDEN, Json(body)).into_response());
+    }
+    let id = v["provider"].as_str().unwrap_or("");
+    let p = a.sso.provider(id).filter(|p| p.ready() && !p.saml_sp()).ok_or_else(|| not_found("Provider"))?;
+    let ticket = a.sso.new_link(&u.id, &p.id, at);
+    if let Some(app) = &a.app {
+        app.db.record(&by.event("user.identity_link_started").target("user", &u.id).details(json!({ "provider": p.id })));
+    }
+    Ok(Json(json!({ "ticket": ticket, "provider": p.id, "expiresAt": at + LINK_TTL_MS })).into_response())
+}
+
+/// `DELETE /api/me/identities/{id}`: removes one of your sign-in methods, never your last
+/// working way in: a password, or an identity at a provider this server offers now.
+pub async fn unlink_own(State(app): State<AppState>, Extension(a): Extension<Arc<Auth>>, Extension(c): Extension<users::Caller>, Extension(by): Extension<Who>, Path(id): Path<String>) -> Res {
+    let u = c.user.as_ref().filter(|u| !u.service && c.service.is_none()).ok_or_else(|| ApiError(StatusCode::FORBIDDEN, "Only people have sign-in methods.".into()))?;
+    let password = app.db.password_account(&u.id).hash.is_some() && a.accounts.email_signin;
+    let break_glass = u.id == users::OPERATOR && a.break_glass && !a.password.is_empty();
+    let working: Vec<&str> = a.sso.providers.iter().filter(|p| p.ready()).map(|p| p.id.as_str()).collect();
+    let gone = app.db.unlink_identity_if(&u.id, &id, |rest| password || break_glass || rest.iter().any(|i| working.contains(&i.provider.as_str()))).map_err(|e| match e {
+        db::Unlink::NotFound => not_found("Sign-in method"),
+        db::Unlink::Last => ApiError(StatusCode::CONFLICT, "This is your only way to sign in. Add a password or another method first.".into()),
+    })?;
+    app.db.record(&by.event("user.identity_unlinked").target("user", &u.id).details(json!({ "provider": gone.provider, "identity": gone.id, "self": true })));
+    saml_roles::unlinked(&app, &a, &by, &u.id, &gone.provider).await;
+    Ok(Json(json!({ "ok": true })))
 }
 
 /// `POST /api/auth/login {sso, verifier}`: the client app trades its one-time code
@@ -2860,12 +3064,33 @@ pub fn redeem(a: &Auth, source: Source, code: &str, verifier: &str, cookie: bool
     // A code outliving the IdP's session limit (ADR 0225) makes no session.
     let h = h.filter(|h| h.expires > at && h.lifetime.ends.is_none_or(|e| e > at) && crate::same(s256(verifier).as_bytes(), h.challenge.as_bytes()));
     // Looked up again: an admin may have unlinked the identity or disabled the user since.
+    let mut link_refused = None;
     let found = h.and_then(|h| {
+        if let Some(started) = h.link {
+            let p = a.sso.provider(&h.provider)?;
+            return match link_own(a, app, &source, p, &h.user_id, started, &h.claims) {
+                Ok(user) => Some((user, h)),
+                Err((reason, code)) => {
+                    failed(a, &source, &h.provider, reason, Some(&h.claims), json!({}));
+                    link_refused = Some(code);
+                    None
+                }
+            };
+        }
         let (_, user) = app.db.identity(&h.claims.issuer, &h.claims.subject)?;
         (user.id == h.user_id && user.active()).then_some((user, h))
     });
     let Some((user, h)) = found else {
         drop(handoffs);
+        // Trying again can't fix these, so they say what's wrong.
+        let refused = match link_refused {
+            Some(code @ "sso_identity_taken") => Some((StatusCode::CONFLICT, code, "That sign-in already belongs to another SuperBot account. Sign in with it to use that account, or remove it there first.")),
+            Some(code @ "sso_not_allowed") => Some((StatusCode::FORBIDDEN, code, "Your SuperBot account is disabled.")),
+            _ => None,
+        };
+        if let Some((status, code, msg)) = refused {
+            return (status, Json(json!({ "error": msg, "code": code }))).into_response();
+        }
         a.limiter.fail(&ip, at);
         a.login_failed(&source, "sso", Some("bad_handoff"));
         return ApiError(StatusCode::UNAUTHORIZED, "That sign-in expired or was already used. Try again.".into()).into_response();
@@ -2970,14 +3195,45 @@ mod tests {
         assert_eq!(entra(&[("SSO_ENTRA_JIT_ROLE", "member")]).unwrap().providers[0].jit_role, Some(Role::Member));
         let multi = entra(&[("SSO_ENTRA_TENANT", "organizations"), ("SSO_ENTRA_ALLOWED_TENANTS", "22222222-2222-2222-2222-222222222222")]).unwrap();
         assert!(matches!(&multi.providers[0].kind, Kind::Entra { tenant, allowed, .. } if tenant == "organizations" && allowed.len() == 1));
+        // Without just in time, any tenant and personal accounts: ACCOUNT_SIGNUP decides (ADR 0353).
+        for t in ["common", "organizations", "consumers"] {
+            let s = entra(&[("SSO_ENTRA_TENANT", t)]).unwrap();
+            assert!(matches!(&s.providers[0].kind, Kind::Entra { tenant, allowed, .. } if tenant == t && allowed.is_empty()), "{t}");
+        }
+        let v = [("SSO_PROVIDERS", "entra"), ("SSO_PUBLIC_URL", "https://bot.example.com/"), ("SSO_ENTRA_CLIENT_ID", "c1")];
+        assert!(matches!(&parse(&v).unwrap().providers[0].kind, Kind::Entra { tenant, .. } if tenant == "common"));
+        assert!(parse(&[v[0], v[1], v[2], ("SSO_ENTRA_JIT_ROLE", "member")]).is_err(), "just in time still needs a tenant");
+    }
+
+    #[test]
+    fn admins_link_identities_from_the_tenants_sign_in_takes() {
+        const T2: &str = "22222222-2222-2222-2222-222222222222";
+        let issuer = |t: &str| format!("{ENTRA_AUTHORITY}/{t}/v2.0");
+        let p = |vars: &[(&'static str, &'static str)]| entra(vars).unwrap().providers[0].clone();
+        let one = p(&[("SSO_ENTRA_TENANT", T1)]);
+        assert_eq!(one.issuer_for(None).unwrap(), (issuer(T1), Some(T1.into())));
+        assert!(one.issuer_for(Some(T2)).is_err());
+        let any = p(&[("SSO_ENTRA_TENANT", "common")]);
+        assert!(any.issuer_for(None).unwrap_err().contains("--tenant"));
+        assert_eq!(any.issuer_for(Some(T2)).unwrap(), (issuer(T2), Some(T2.into())), "common, no allow-list: any tenant");
+        assert!(any.issuer_for(Some(CONSUMERS_TENANT)).is_ok(), "personal accounts too");
+        let orgs = p(&[("SSO_ENTRA_TENANT", "organizations")]);
+        assert!(orgs.issuer_for(Some(T2)).is_ok());
+        assert!(orgs.issuer_for(Some(CONSUMERS_TENANT)).is_err(), "organizations: not personal accounts");
+        let listed = p(&[("SSO_ENTRA_TENANT", "organizations"), ("SSO_ENTRA_ALLOWED_TENANTS", T2)]);
+        assert!(listed.issuer_for(Some(T2)).is_ok() && listed.issuer_for(Some(T1)).is_err());
+        let personal = p(&[("SSO_ENTRA_TENANT", "consumers")]);
+        assert_eq!(personal.issuer_for(None).unwrap(), (issuer(CONSUMERS_TENANT), Some(CONSUMERS_TENANT.into())));
+        assert!(personal.issuer_for(Some(T2)).is_err());
     }
 
     #[test]
     fn refuses_unsafe_or_unclear_settings() {
         for (vars, why) in [
-            (vec![("SSO_ENTRA_TENANT", "common")], "common without an allow-list"),
-            (vec![("SSO_ENTRA_TENANT", "organizations")], "organizations without an allow-list"),
-            (vec![("SSO_ENTRA_TENANT", "consumers")], "personal accounts"),
+            (vec![("SSO_ENTRA_TENANT", "common"), ("SSO_ENTRA_JIT_ROLE", "member")], "common without an allow-list, just in time"),
+            (vec![("SSO_ENTRA_TENANT", "organizations"), ("SSO_ENTRA_JIT_ROLE", "member")], "organizations without an allow-list, just in time"),
+            (vec![("SSO_ENTRA_TENANT", "consumers"), ("SSO_ENTRA_JIT_ROLE", "member")], "personal accounts, just in time"),
+            (vec![("SSO_ENTRA_TENANT", "consumers"), ("SSO_ENTRA_ALLOWED_TENANTS", "22222222-2222-2222-2222-222222222222")], "allow-list with personal accounts"),
             (vec![("SSO_ENTRA_TENANT", "contoso.onmicrosoft.com")], "a domain, not the tenant id"),
             (vec![("SSO_ENTRA_ALLOWED_TENANTS", "22222222-2222-2222-2222-222222222222")], "allow-list with a single tenant"),
             (vec![("SSO_ENTRA_TENANT", "common"), ("SSO_ENTRA_ALLOWED_TENANTS", "contoso")], "allow-list of non-ids"),
@@ -4168,7 +4424,7 @@ mod tests {
     #[test]
     fn pending_sign_ins_are_single_use_expire_and_are_capped_per_ip() {
         let s = Sso::default();
-        let p = |ip: &str, expires| Pending { provider: "entra".into(), nonce: "n".into(), verifier: "v".into(), ip: ip.into(), label: None, expires, ret: Return::Cookie { binder: String::new() }, name: None, requested: 0, forced: false, idp: String::new() };
+        let p = |ip: &str, expires| Pending { provider: "entra".into(), nonce: "n".into(), verifier: "v".into(), ip: ip.into(), label: None, expires, ret: Return::Cookie { binder: String::new() }, name: None, requested: 0, forced: false, idp: String::new(), link: None };
         assert!(s.hold("s1", p("1.1.1.1", 100), 0));
         assert!(s.take("s1", 50).is_some());
         assert!(s.take("s1", 50).is_none(), "replayed");
@@ -4179,6 +4435,17 @@ mod tests {
         }
         assert!(!s.hold("y", p("2.2.2.2", 100), 0));
         assert!(s.hold("y", p("3.3.3.3", 100), 0), "others still can");
+    }
+
+    #[test]
+    fn revoking_a_user_drops_links_they_started() {
+        let s = Sso::default();
+        let p = |link: Option<&str>| Pending { provider: "entra".into(), nonce: "n".into(), verifier: "v".into(), ip: "1.1.1.1".into(), label: None, expires: 100, ret: Return::Cookie { binder: String::new() }, name: None, requested: 0, forced: false, idp: String::new(), link: link.map(|u| (u.to_string(), 0)) };
+        assert!(s.hold("mine", p(Some("u1")), 0) && s.hold("theirs", p(Some("u2")), 0) && s.hold("sign-in", p(None), 0));
+        let ticket = s.new_link("u1", "entra", 0);
+        s.forget_user("u1");
+        assert!(s.take("mine", 50).is_none() && s.take_link(&ticket, "entra", 50).is_none());
+        assert!(s.take("theirs", 50).is_some() && s.take("sign-in", 50).is_some());
     }
 
     #[test]

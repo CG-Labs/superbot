@@ -308,6 +308,8 @@ mod users_http_tests;
 #[cfg(test)]
 mod sso_http_tests;
 #[cfg(test)]
+mod sso_signup_http_tests;
+#[cfg(test)]
 mod sso_saml_http_tests;
 #[cfg(test)]
 mod sso_saml_sp_http_tests;
@@ -1231,6 +1233,9 @@ fn router(app: AppState, auth_state: Arc<Auth>) -> Router {
         .route("/auth/password/forgot", post(passwords::forgot))
         .route("/auth/password/reset", post(passwords::reset))
         .route("/me/password", put(passwords::put_mine))
+        .route("/me/identities", get(sso::my_identities))
+        .route("/me/identities/link", post(sso::link_ticket))
+        .route("/me/identities/{id}", delete(sso::unlink_own))
         .route("/auth/me", get(users::me))
         .route("/auth/mfa", get(mfa::status))
         .route("/auth/mfa/enroll", post(mfa::enroll))

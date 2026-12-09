@@ -124,6 +124,32 @@ impl Db {
         self.user(&id).ok_or_else(|| UserError::Db("user not saved".into()))
     }
 
+    /// SSO sign-up under ACCOUNT_SIGNUP (ADR 0353): a user and their first identity. `pending`
+    /// accounts wait off for an admin, without taking a seat until then.
+    pub fn create_sso_signup(&self, email: Option<&str>, name: &str, role: Role, i: &super::NewIdentity, pending: bool) -> Result<User, super::JitError> {
+        use super::JitError;
+        let id = format!("u{}", crate::short_id());
+        let cap = if pending { None } else { self.seat_cap() };
+        {
+            let c = self.c();
+            let tx = c.unchecked_transaction().map_err(|_| JitError::Database)?;
+            if !Self::seat_free(&tx, cap) {
+                return Err(JitError::NoSeat);
+            }
+            Self::insert_user(&tx, &id, email, name, role).map_err(|e| if super::constraint(&e) { JitError::EmailTaken } else { JitError::Database })?;
+            Self::insert_identity(&tx, &id, i).map_err(|e| if super::constraint(&e) { JitError::IdentityTaken } else { JitError::Database })?;
+            let res = (|| {
+                if pending {
+                    tx.execute("UPDATE users SET status = 'disabled' WHERE id = ?", [&id])?;
+                    tx.execute("INSERT INTO user_passwords (user_id, hash, set_at, unverified, pending) VALUES (?1, NULL, NULL, 0, 1)", params![id])?;
+                }
+                tx.commit()
+            })();
+            res.map_err(|_| JitError::Database)?;
+        }
+        self.user(&id).ok_or(JitError::Database)
+    }
+
     /// The account's email is proven. One still unverified turns on if a seat is free, else
     /// waits for an admin.
     pub fn confirm_email(&self, user_id: &str) -> Confirmed {

@@ -2028,6 +2028,14 @@ pub enum JitError {
     Database,
 }
 
+/// Why `unlink_identity_if` removed nothing.
+#[derive(Debug, PartialEq)]
+pub enum Unlink {
+    NotFound,
+    /// What's left wouldn't be enough.
+    Last,
+}
+
 /// Why a user wasn't added or changed.
 #[derive(Debug, PartialEq)]
 pub enum UserError {
@@ -8831,21 +8839,37 @@ impl Db {
 
     /// Removes one of a user's identities. If it was the user's own, their next oldest takes its place.
     pub fn unlink_identity(&self, user_id: &str, id: &str) -> Option<Identity> {
-        let gone = self.identity_by_id(id).filter(|i| i.user_id == user_id)?;
+        self.unlink_identity_if(user_id, id, |_| true).ok()
+    }
+
+    /// `unlink_identity`, only if `keep` says the user's other identities are enough. Checked
+    /// and removed in one transaction, so two unlinks at once can't both pass. `keep` must not
+    /// call back into `Db`.
+    pub fn unlink_identity_if(&self, user_id: &str, id: &str, keep: impl FnOnce(&[Identity]) -> bool) -> Result<Identity, Unlink> {
         let c = self.c();
-        let tx = c.unchecked_transaction().ok()?;
-        tx.execute("DELETE FROM user_identities WHERE id = ?", [id]).ok()?;
-        tx.execute(
+        let tx = c.unchecked_transaction().map_err(|_| Unlink::NotFound)?;
+        let mine: Vec<Identity> = {
+            let mut s = tx.prepare("SELECT * FROM user_identities WHERE user_id = ? ORDER BY created_at, id").map_err(|_| Unlink::NotFound)?;
+            let rows = s.query_map([user_id], identity_row).map_err(|_| Unlink::NotFound)?;
+            rows.filter_map(Result::ok).collect()
+        };
+        let (gone, rest): (Vec<Identity>, Vec<Identity>) = mine.into_iter().partition(|i| i.id == id);
+        let gone = gone.into_iter().next().ok_or(Unlink::NotFound)?;
+        if !keep(&rest) {
+            return Err(Unlink::Last);
+        }
+        let ok = |r: rusqlite::Result<usize>| r.map_err(|_| Unlink::NotFound);
+        ok(tx.execute("DELETE FROM user_identities WHERE id = ?", [id]))?;
+        ok(tx.execute(
             "UPDATE users SET
                idp_issuer = (SELECT issuer FROM user_identities WHERE user_id = ?1 ORDER BY created_at, id LIMIT 1),
                idp_subject = (SELECT subject FROM user_identities WHERE user_id = ?1 ORDER BY created_at, id LIMIT 1),
                updated_at = ?4
              WHERE id = ?1 AND idp_issuer = ?2 AND idp_subject = ?3",
             params![user_id, gone.issuer, gone.subject, now()],
-        )
-        .ok()?;
-        tx.commit().ok()?;
-        Some(gone)
+        ))?;
+        tx.commit().map_err(|_| Unlink::NotFound)?;
+        Ok(gone)
     }
 
     /// A sign-in with this identity: when, and the email the IdP sent this time.
@@ -14174,6 +14198,28 @@ mod tests {
         let j = jit(Some("j@example.com"), "oid-3").unwrap();
         assert_eq!((j.role, j.idp_subject.as_deref()), (Role::Readonly, Some("oid-3")));
         assert_eq!(jit(None, "oid-3").unwrap_err(), JitError::IdentityTaken);
+    }
+
+    #[test]
+    fn a_guarded_unlink_checks_and_removes_together() {
+        let db = Db::open(&temp_path("unlink-if").join("app.sqlite")).unwrap();
+        let a = db.create_user(None, None, "A", Role::Member).unwrap();
+        let new = |subject: &str| db.link_identity(&a.id, &NewIdentity { provider: "entra", issuer: "https://login.example/t1/v2.0", subject, tenant: None, email: None, created_by: None }).unwrap().id;
+        let ids = [new("oid-a"), new("oid-b")];
+        assert_eq!(db.unlink_identity_if(&a.id, "nope", |_| true).unwrap_err(), Unlink::NotFound);
+        assert_eq!(db.unlink_identity_if(&a.id, &ids[0], |rest| rest.len() > 1).unwrap_err(), Unlink::Last);
+        assert_eq!(db.identities(&a.id).len(), 2, "refused: nothing removed");
+        for n in 0..20 {
+            for i in db.identities(&a.id) {
+                db.unlink_identity(&a.id, &i.id);
+            }
+            let ids = [new(&format!("oid-{n}-1")), new(&format!("oid-{n}-2"))];
+            let gone = std::thread::scope(|s| {
+                let tries: Vec<_> = ids.iter().map(|id| s.spawn(|| db.unlink_identity_if(&a.id, id, |rest| !rest.is_empty()).is_ok())).collect();
+                tries.into_iter().map(|t| t.join().unwrap()).filter(|ok| *ok).count()
+            });
+            assert_eq!((gone, db.identities(&a.id).len()), (1, 1), "two at once never remove both");
+        }
     }
 
     #[test]

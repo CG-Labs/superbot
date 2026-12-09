@@ -168,7 +168,7 @@ As today (docs/sso/), with sign-up allowed by `ACCOUNT_SIGNUP` instead of only b
 
 Unchanged in its safety, and already built (ADR 0014, 0018): the app opens `GET /api/auth/sso/{id}/start?redirect=…&challenge=…` in the system browser with a PKCE S256 challenge; botd runs the provider's code flow with its own PKCE, state and nonce; the callback sends a one-time code to the app's redirect (`superbot://auth` natively, `/app/auth` on web, both in `SSO_APP_REDIRECTS`); the app trades the code and its verifier at `POST /api/auth/login {sso, verifier}` for a session. Expo uses `expo-web-browser`'s `openAuthSessionAsync`, which is the AuthSession primitive, with the deep link from `expo-linking`. On web served by the server, the session is the HttpOnly cookie, and the token never touches script.
 
-New: the callback can end in three more ways, each a plain page in the app:
+New: the callback can end in more ways, each a plain page in the app:
 
 - `sso_signup_pending`: the account was made and waits for an admin.
 - `sso_not_linked` (as before, so older apps understand it): nobody has linked this identity and `ACCOUNT_SIGNUP=off`. "Your account isn't set up on this server yet. Ask an admin to invite you."
