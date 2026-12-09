@@ -59,20 +59,31 @@ type Step = "server" | "signIn" | "signUp" | "inbox" | "pending" | "forgot" | "r
  */
 export type LinkStart = { step: "reset" | "verify"; token: string | null; server?: string | null };
 
+interface LoginProps {
+  inviteCode?: string | null;
+  start?: LinkStart;
+  onSignedIn?: () => void;
+  /** The server to sign in to, e.g. one being added or signed back in to (ADR 0353). */
+  initialServer?: string;
+  /** Set when there's a server to go back to instead of signing in. */
+  onCancel?: () => void;
+  cancelLabel?: string;
+}
+
 /**
  * Account-first sign-in (ADR 0353): the server, then sign in or create an account, with
  * forgot and reset, email verification, and "Link a device with a code" one level down.
  * Servers from before it get the provider buttons and the code or password field, as before.
  * `inviteCode` fills in the code from an invite link; it is only spent on Sign in.
  */
-export function LoginScreen({ inviteCode = null, start, onSignedIn }: { inviteCode?: string | null; start?: LinkStart; onSignedIn?: () => void }) {
+export function LoginScreen({ inviteCode = null, start, onSignedIn, initialServer, onCancel, cancelLabel = "Cancel" }: LoginProps) {
   const { login, loginWithPassword, loginSecondFactor, loginWithSso, error: bootError } = useSuperBot();
   const styles = useStyles();
   const t = useTheme();
   // undefined while the remembered server loads; null when there is none yet.
-  const [server, setServer] = useState<string | null | undefined>(() => start?.server ?? (servedByServer() ? defaultServerUrl() : undefined));
+  const [server, setServer] = useState<string | null | undefined>(() => start?.server ?? initialServer ?? (servedByServer() ? defaultServerUrl() : undefined));
   // A link's token goes only to the server it came from: its own, the page's, or one the person confirmed.
-  const [confirmed, setConfirmed] = useState(() => !start || !!start.server || servedByServer());
+  const [confirmed, setConfirmed] = useState(() => !start || !!start.server || !!initialServer || servedByServer());
   // undefined while asking; "legacy" for a server from before ADR 0353; failed when it couldn't be asked.
   const [options, setOptions] = useState<AuthOptions | "legacy" | { failed: string } | undefined>(undefined);
   const [attempt, setAttempt] = useState(0);
@@ -267,7 +278,7 @@ export function LoginScreen({ inviteCode = null, start, onSignedIn }: { inviteCo
         />
         {errorNotice}
         <PrimaryButton label="Continue" onPress={onContinue} busy={busy} disabled={!address.trim()} />
-        {server && confirmed ? <TextButton label="Cancel" onPress={() => go(returnTo)} disabled={busy} /> : null}
+        {server && confirmed ? <TextButton label="Cancel" onPress={() => go(returnTo)} disabled={busy} /> : onCancel ? <TextButton label={cancelLabel} onPress={onCancel} disabled={busy} /> : null}
       </SignInFrame>
     );
   }
@@ -357,6 +368,7 @@ export function LoginScreen({ inviteCode = null, start, onSignedIn }: { inviteCo
         ) : null}
         <Text style={styles.hint}>The app keeps a session token, not the code or password.</Text>
         {legacy ? null : <TextButton label="Back to sign in" onPress={() => go("signIn")} disabled={busy} />}
+        {legacy && onCancel ? <TextButton label={cancelLabel} onPress={onCancel} disabled={busy} /> : null}
       </SignInFrame>
     );
   }
@@ -569,6 +581,7 @@ export function LoginScreen({ inviteCode = null, start, onSignedIn }: { inviteCo
         </View>
       ) : null}
       <TextButton label="Link a device with a code" onPress={() => go("code")} disabled={busy} />
+      {onCancel ? <TextButton label={cancelLabel} onPress={onCancel} disabled={busy} /> : null}
     </SignInFrame>
   );
 }

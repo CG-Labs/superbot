@@ -11,7 +11,7 @@ import { ResidencyCard, type ResidencyApi } from "./ResidencyCard";
 import { RoleRequestsCard, type RoleRequestsApi } from "./RoleRequestsCard";
 import { ListSkeleton } from "./Skeleton";
 import { TwoFactorCard, type MfaApi } from "./TwoFactor";
-import { kit, PageHeader } from "./ui";
+import { kit, PageHeader, PillButton } from "./ui";
 
 interface Props {
   onBack: () => void;
@@ -19,10 +19,12 @@ interface Props {
   api?: PushApi & MfaApi & ResidencyApi & RoleRequestsApi;
   /** Admins also set who must use two-factor authentication. */
   admin?: boolean;
+  /** Servers & keys (ADR 0353): the servers this device remembers, and the current one's provider keys. */
+  onOpenServers?: () => void;
 }
 
 /** This device's own settings: App lock is kept on the device, push on the server for this session. */
-export function SettingsView({ onBack, api, admin = false }: Props) {
+export function SettingsView({ onBack, api, admin = false, onOpenServers }: Props) {
   const styles = useStyles();
   return (
     <View style={styles.root}>
@@ -41,6 +43,19 @@ export function SettingsView({ onBack, api, admin = false }: Props) {
             <TwoFactorCard api={api} admin={admin} />
             <ResidencyCard api={api} />
             {!admin ? <RoleRequestsCard api={api} /> : null}
+          </>
+        ) : null}
+        {onOpenServers ? (
+          <>
+            <Text style={styles.section} role="heading">
+              Servers & keys
+            </Text>
+            <View style={styles.card}>
+              <Text style={styles.dim}>The servers this device remembers, and the keys your Bots use on this one.</Text>
+              <View style={styles.actions}>
+                <PillButton label="Manage servers and keys" onPress={onOpenServers} />
+              </View>
+            </View>
           </>
         ) : null}
       </ScrollView>
@@ -148,5 +163,6 @@ const useStyles = themedStyles((t) => {
     good: k.good,
     warn: k.warn,
     dim: k.dim,
+    actions: k.actions,
   });
 });
