@@ -1,55 +1,63 @@
-import React, { useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { ScrollView, StyleSheet, Text, View } from "react-native";
 import { availabilityProblem, LOCK_AFTER_OPTIONS, lockAfterLabel } from "../src/appLock";
-import { friendlyError } from "../src/errors";
-import { themedStyles } from "../src/theme";
+import { errorText, friendlyError } from "../src/errors";
+import { ROLES } from "../src/invite";
+import { themedStyles, useTheme } from "../src/theme";
+import type { AuthMe } from "../src/types";
 import { useAppLock } from "./AppLock";
 import { Chips } from "./Chips";
+import { DevicesCard, type DevicesApi } from "./DevicesCard";
 import { InlineError } from "./ErrorState";
 import { PushCard, type PushApi } from "./PushCard";
 import { ResidencyCard, type ResidencyApi } from "./ResidencyCard";
 import { RoleRequestsCard, type RoleRequestsApi } from "./RoleRequestsCard";
+import { SignInMethodsCard, type SignInMethodsApi } from "./SignInMethods";
 import { ListSkeleton } from "./Skeleton";
 import { TwoFactorCard, type MfaApi } from "./TwoFactor";
 import { kit, PageHeader, PillButton } from "./ui";
 
+export type SettingsApi = PushApi & MfaApi & ResidencyApi & RoleRequestsApi & SignInMethodsApi & DevicesApi;
+
 interface Props {
   onBack: () => void;
-  /** The signed-in server, for this phone's push notifications (ADR 0080), your second factor (ADR 0094), your data's residency pin (ADR 0168) and requests for roles (ADR 0209). */
-  api?: PushApi & MfaApi & ResidencyApi & RoleRequestsApi;
+  /**
+   * The signed-in server: your account, sign-in methods and devices (ADR 0353), your second
+   * factor (ADR 0094), this phone's push notifications (ADR 0080), your data's residency pin
+   * (ADR 0168) and requests for roles (ADR 0209).
+   */
+  api?: SettingsApi;
   /** Admins also set who must use two-factor authentication. */
   admin?: boolean;
+  /** Signs out of this server on this device. */
+  onSignOut?: () => void;
   /** Servers & keys (ADR 0353): the servers this device remembers, and the current one's provider keys. */
   onOpenServers?: () => void;
 }
 
-/** This device's own settings: App lock is kept on the device, push on the server for this session. */
-export function SettingsView({ onBack, api, admin = false, onOpenServers }: Props) {
+/** Settings in sections (ADR 0353). Without a server, only what this device keeps: App lock and appearance. */
+export function SettingsView({ onBack, api, admin = false, onSignOut, onOpenServers }: Props) {
   const styles = useStyles();
+  const [changed, setChanged] = useState(0);
+  const bump = useCallback(() => setChanged((n) => n + 1), []);
   return (
     <View style={styles.root}>
       <PageHeader title="Settings" onBack={onBack} />
-      <ScrollView contentContainerStyle={styles.body}>
-        <Text style={styles.section} role="heading">
-          This device
-        </Text>
-        <AppLockCard />
-        {api ? <PushCard api={api} /> : null}
+      <ScrollView key={serverKey(api)} contentContainerStyle={styles.body}>
         {api ? (
           <>
-            <Text style={styles.section} role="heading">
-              Your account
-            </Text>
-            <TwoFactorCard api={api} admin={admin} />
-            <ResidencyCard api={api} />
+            <Section title="Account" />
+            <AccountCard api={api} onSignOut={onSignOut} refreshKey={changed} />
             {!admin ? <RoleRequestsCard api={api} /> : null}
+            <Section title="Sign-in methods" />
+            <SignInMethodsCard api={api} onSignInAgain={onSignOut} onChanged={bump} />
+            <Section title="Devices" />
+            <DevicesCard api={api} onSignOut={onSignOut} refreshKey={changed} />
           </>
         ) : null}
         {onOpenServers ? (
           <>
-            <Text style={styles.section} role="heading">
-              Servers & keys
-            </Text>
+            <Section title="Servers & keys" />
             <View style={styles.card}>
               <Text style={styles.dim}>The servers this device remembers, and the keys your Bots use on this one.</Text>
               <View style={styles.actions}>
@@ -58,7 +66,117 @@ export function SettingsView({ onBack, api, admin = false, onOpenServers }: Prop
             </View>
           </>
         ) : null}
+        <Section title="Security" />
+        {api ? <TwoFactorCard api={api} admin={admin} /> : null}
+        <AppLockCard />
+        {api ? (
+          <>
+            <Section title="Notifications" />
+            <PushCard api={api} />
+            <Section title="Data and privacy" />
+            <ResidencyCard api={api} />
+          </>
+        ) : null}
+        <Section title="Appearance" />
+        <AppearanceCard />
       </ScrollView>
+    </View>
+  );
+}
+
+const keys = new WeakMap<object, number>();
+let made = 0;
+
+/** Changes with the signed-in server, so its cards start over: no form or reply carries across to another server. */
+function serverKey(api?: object): number {
+  if (!api) return 0;
+  if (!keys.has(api)) keys.set(api, ++made);
+  return keys.get(api)!;
+}
+
+function Section({ title }: { title: string }) {
+  const styles = useStyles();
+  return (
+    <Text style={styles.section} role="heading">
+      {title}
+    </Text>
+  );
+}
+
+const roleLabel = (role: AuthMe["role"]) => ROLES.find((r) => r.role === role)?.label ?? (role === "bot" ? "Bot" : role ?? "");
+
+/** Who you are on this server: name, email and whether it's verified, and role. */
+export function AccountCard({ api, onSignOut, refreshKey }: { api: Pick<SettingsApi, "authMe">; onSignOut?: () => void; refreshKey?: unknown }) {
+  const styles = useStyles();
+  const [me, setMe] = useState<AuthMe | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const load = useCallback(async () => {
+    try {
+      setMe(await api.authMe());
+      setLoadError(null);
+    } catch (e) {
+      setLoadError(errorText(e, "Couldn't load your account"));
+    }
+  }, [api]);
+  useEffect(() => {
+    void load();
+  }, [load, refreshKey]);
+
+  const u = me?.user;
+  return (
+    <View style={styles.card} accessibilityLabel="Account">
+      <Text style={styles.cardTitle} role="heading">
+        Your account
+      </Text>
+      {!me ? (
+        loadError ? (
+          <InlineError message={loadError} onRetry={load} />
+        ) : (
+          <ListSkeleton label="Loading your account" rows={3} />
+        )
+      ) : (
+        <>
+          <View style={styles.pair}>
+            <Text style={styles.label}>Name</Text>
+            <Text style={styles.text}>{u?.name || "Not set"}</Text>
+          </View>
+          <View style={styles.pair}>
+            <Text style={styles.label}>Email</Text>
+            <View style={styles.inline}>
+              <Text style={styles.text}>{u?.email || "None"}</Text>
+              {u?.email && me.emailVerified !== undefined ? (
+                <Text style={[styles.tag, me.emailVerified ? styles.tagGood : styles.tagWarn]}>{me.emailVerified ? "Verified" : "Not verified"}</Text>
+              ) : null}
+            </View>
+          </View>
+          <View style={styles.pair}>
+            <Text style={styles.label}>Role on this server</Text>
+            <Text style={styles.text}>{roleLabel(me.role ?? u?.role)}</Text>
+          </View>
+          {onSignOut ? (
+            <View style={styles.actions}>
+              <PillButton label="Sign out" onPress={onSignOut} small />
+            </View>
+          ) : null}
+        </>
+      )}
+    </View>
+  );
+}
+
+/** The app follows the device's light or dark setting and text size (ADR 0345). */
+export function AppearanceCard() {
+  const styles = useStyles();
+  const t = useTheme();
+  return (
+    <View style={styles.card} accessibilityLabel="Appearance">
+      <Text style={styles.cardTitle} role="heading">
+        Appearance
+      </Text>
+      <Text style={styles.dim}>SuperBot follows your device&apos;s light or dark setting and its text size. Change them in your device&apos;s settings.</Text>
+      <Text style={styles.text} testID="appearance-now">
+        Now: {t.scheme === "dark" ? "Dark" : "Light"}
+      </Text>
     </View>
   );
 }
@@ -163,6 +281,12 @@ const useStyles = themedStyles((t) => {
     good: k.good,
     warn: k.warn,
     dim: k.dim,
+    text: k.text,
+    tag: k.tag,
+    tagGood: k.tagGood,
+    tagWarn: k.tagWarn,
     actions: k.actions,
+    pair: { gap: t.space.xxs },
+    inline: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: t.space.sm },
   });
 });

@@ -423,5 +423,7 @@ Each slice is one pull request with tests, a CHANGELOG entry and docs.
 - [ ] **6. Several servers (app).** The server list and migration of saved credentials, switcher with health, Settings → Servers & keys list, per-server sessions, push routing by server.
 - [ ] **7. API keys (server and app).** `sbk_` keys: create, reveal once, list, rotate with grace, revoke, audit, `botctl login --key`.
 - [ ] **8. Settings sections (app).** Account, Sign-in methods, Devices, Security, Appearance; labels, last four and rotate for provider keys.
+  - Built: `SettingsView` lists Account (`GET /api/auth/me`), Sign-in methods (`PUT /api/me/password`, `/api/me/identities`, linking through `src/sso.ts` with the ticket), Devices (`GET /api/me/sessions`, `DELETE /api/me/sessions/{id}`, new in this slice), Security (two-factor authentication, then App lock; API keys from slice 7 go between them), Notifications, Data and privacy, and Appearance (follows the device).
+  - Left: provider key labels, last four and rotate; a System, Light or Dark choice; email Resend and Delete my account; the wide-window pane.
 - [ ] **9. Admin sign-in controls (app and console).** Provider status, hide switch, sign-up policy, pending approvals.
 - [ ] **10. Native Sign in with Apple (iOS)** and provider key tests, after the store release.
