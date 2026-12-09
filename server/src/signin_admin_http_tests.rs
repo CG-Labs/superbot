@@ -1,0 +1,118 @@
+//! Settings → Sign-in for admins (ADR 0353), on the real router against the mock Entra tenant.
+
+use crate::sso_http_tests::{header, mock_idp, serve_with};
+use crate::tests::{audit_list, call, call_with};
+use crate::users_http_tests::{parse, user_with};
+use crate::*;
+
+fn by_id<'a>(v: &'a Value, id: &str) -> &'a Value {
+    v["providers"].as_array().unwrap().iter().find(|p| p["id"] == id).unwrap_or_else(|| panic!("{id} in {v}"))
+}
+
+#[tokio::test]
+async fn admins_see_each_provider_and_what_it_lacks_but_never_a_secret() {
+    let idp = mock_idp().await;
+    let (port, _, admin, id) = serve_with(&idp, &[], |_| {}).await;
+    let (code, body) = call(port, "GET", "/api/admin/sign-in", &admin, "").await;
+    assert_eq!(code, 200, "{body}");
+    assert!(!body.contains(&idp.secret), "{body}");
+    let v = parse(&body);
+    let ids: Vec<&str> = v["providers"].as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["entra", "google", "github", "apple", id.as_str()]);
+
+    let mine = by_id(&v, &id);
+    assert_eq!((mine["on"].as_bool(), mine["hidden"].as_bool(), mine["type"].as_str()), (Some(true), Some(false), Some("entra")));
+    assert_eq!(mine["missing"], json!([]));
+    assert_eq!(mine["redirectUri"], format!("http://127.0.0.1:{port}/api/auth/sso/{id}/callback"));
+
+    let google = by_id(&v, "google");
+    assert_eq!((google["on"].as_bool(), google["label"].as_str()), (Some(false), Some("Google")));
+    let missing: Vec<&str> = google["missing"].as_array().unwrap().iter().map(|m| m.as_str().unwrap()).collect();
+    assert!(missing.contains(&"SSO_PROVIDERS") && missing.contains(&"SSO_GOOGLE_CLIENT_ID"), "{missing:?}");
+    assert_eq!(google["redirectUri"], format!("http://127.0.0.1:{port}/api/auth/sso/google/callback"));
+    let apple = by_id(&v, "apple");
+    assert!(apple["missing"].as_array().unwrap().iter().any(|m| m == "SSO_APPLE_TEAM_ID"), "{apple}");
+
+    assert_eq!(v["signup"], json!({ "policy": "off", "role": "member", "domains": [] }));
+    assert_eq!((v["password"].as_bool(), v["email"].as_bool(), v["pending"].as_u64()), (Some(true), Some(false), Some(0)));
+
+    let (_, member) = user_with(port, &admin, "m@example.com", "member").await;
+    assert_eq!(call(port, "GET", "/api/admin/sign-in", &member, "").await.0, 403);
+    assert_eq!(call(port, "PUT", &format!("/api/admin/sign-in/providers/{id}"), &member, r#"{"hidden":true}"#).await.0, 403);
+}
+
+#[tokio::test]
+async fn a_hidden_provider_is_off_for_new_sign_ins_and_links() {
+    let idp = mock_idp().await;
+    let (port, _, admin, id) = serve_with(&idp, &[], |_| {}).await;
+    let (_, member) = user_with(port, &admin, "m@example.com", "member").await;
+    let put = |hidden: Value| format!("{{\"hidden\":{hidden}}}");
+    let path = format!("/api/admin/sign-in/providers/{id}");
+    assert_eq!(call(port, "PUT", &path, &admin, r#"{"hidden":"yes"}"#).await.0, 400);
+    assert_eq!(call(port, "PUT", "/api/admin/sign-in/providers/nope", &admin, &put(json!(true))).await.0, 404);
+
+    let (code, body) = call(port, "PUT", &path, &admin, &put(json!(true))).await;
+    assert_eq!((code, parse(&body)["hidden"].as_bool()), (200, Some(true)), "{body}");
+    assert_eq!(app_setting(port, &admin, &id).await, Some(true));
+
+    let (_, list) = call(port, "GET", "/api/auth/sso", "", "").await;
+    assert_eq!(parse(&list)["providers"], json!([]));
+    let (_, options) = call(port, "GET", "/api/auth/options", "", "").await;
+    assert_eq!(parse(&options)["providers"], json!([]));
+    let (_, mine) = call(port, "GET", "/api/me/identities", &member, "").await;
+    assert_eq!(parse(&mine)["providers"], json!([]));
+    assert_eq!(call(port, "POST", "/api/me/identities/link", &member, &json!({ "provider": id }).to_string()).await.0, 404);
+
+    // Refused as a provider that isn't set up is.
+    let start = |id: &str| format!("/api/auth/sso/{id}/start");
+    let (hidden_code, hidden_head, _) = call_with(port, "GET", &start(&id), "", "", "").await;
+    let (unknown_code, unknown_head, _) = call_with(port, "GET", &start("nope"), "", "", "").await;
+    assert_eq!((hidden_code, header(&hidden_head, "location")), (unknown_code, header(&unknown_head, "location")));
+
+    // Hiding twice records once; showing brings it back.
+    assert_eq!(call(port, "PUT", &path, &admin, &put(json!(true))).await.0, 200);
+    assert_eq!(call(port, "PUT", &path, &admin, &put(json!(false))).await.0, 200);
+    let (_, list) = call(port, "GET", "/api/auth/sso", "", "").await;
+    assert_eq!(parse(&list)["providers"][0]["id"], json!(id));
+    let (code, head, _) = call_with(port, "GET", &start(&id), "", "", "").await;
+    assert!(code == 303 && header(&head, "location").is_some_and(|l| l.starts_with(&idp.authority)), "{head}");
+
+    for action in ["sso.provider_hidden", "sso.provider_shown"] {
+        let audit = audit_list(&call(port, "GET", &format!("/api/audit?action={action}"), &admin, "").await.1);
+        assert_eq!(audit.len(), 1, "{action}: {audit:?}");
+        assert_eq!(audit[0]["target"]["id"], json!(id), "{audit:?}");
+    }
+}
+
+async fn pending(port: u16, admin: &str) -> Option<u64> {
+    parse(&call(port, "GET", "/api/admin/sign-in", admin, "").await.1)["pending"].as_u64()
+}
+
+async fn app_setting(port: u16, admin: &str, id: &str) -> Option<bool> {
+    let (_, body) = call(port, "GET", "/api/admin/sign-in", admin, "").await;
+    parse(&body)["providers"].as_array()?.iter().find(|p| p["id"] == id)?["hidden"].as_bool()
+}
+
+#[tokio::test]
+async fn pending_accounts_are_listed_counted_and_rejected_by_erasing() {
+    let idp = mock_idp().await;
+    let (port, app, admin, _) = serve_with(&idp, &[], |_| {}).await;
+    let waiting = app.db.create_signup("ada@example.com", "Ada", Role::Member, None, false, true).unwrap();
+    let other = app.db.create_signup("bo@example.com", "Bo", Role::Member, None, false, true).unwrap();
+    user_with(port, &admin, "m@example.com", "member").await;
+
+    let (code, body) = call(port, "GET", "/api/users?pending=1", &admin, "").await;
+    let list = parse(&body);
+    let ids: Vec<&str> = list.as_array().unwrap().iter().map(|u| u["id"].as_str().unwrap()).collect();
+    assert_eq!((code, ids.len()), (200, 2), "{body}");
+    assert!(ids.contains(&waiting.id.as_str()) && list[0]["pendingApproval"] == json!(true));
+    assert!(parse(&call(port, "GET", "/api/users", &admin, "").await.1).as_array().unwrap().len() > 2);
+    assert_eq!(pending(port, &admin).await, Some(2));
+
+    assert_eq!(call(port, "PATCH", &format!("/api/users/{}", waiting.id), &admin, r#"{"status":"active"}"#).await.0, 200);
+    let (code, body) = call(port, "POST", &format!("/api/users/{}/erase", other.id), &admin, "{}").await;
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(pending(port, &admin).await, Some(0));
+    assert_eq!(parse(&call(port, "GET", "/api/users?pending=1", &admin, "").await.1), json!([]));
+    assert!(app.db.find_user("bo@example.com").is_none(), "the email is free again");
+}

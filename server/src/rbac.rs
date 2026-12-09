@@ -309,6 +309,8 @@ pub fn classify(method: &Method, path: &str) -> Perm {
         // The admin portal (ADR 0021): users, sign-in codes, identities, sessions, and a
         // user's Bot access. Before every broader arm, so none added below can open them.
         (_, ["users", ..] | ["sessions", ..]) => Admin,
+        // Server settings for admins, like Settings → Sign-in (ADR 0353). Never delegable.
+        (_, ["admin", ..]) => Admin,
 
         ("GET", ["auth", "me"]) | ("POST", ["auth", "logout"]) | ("PUT", ["me", "password"]) => Account,
         // Your own sign-in methods (ADR 0353). Handlers refuse Bots.
