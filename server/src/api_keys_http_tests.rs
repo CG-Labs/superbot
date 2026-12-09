@@ -170,6 +170,19 @@ async fn expiry_choices_and_the_limit_of_twenty() {
 }
 
 #[tokio::test]
+async fn parallel_creates_stop_at_twenty() {
+    let (port, app, admin, _) = serve_app_with(|_| {}).await;
+    let (uid, member) = user_with(port, &admin, "ada@example.com", "member").await;
+    for i in 0..19 {
+        key_for(port, &member, json!({ "label": format!("key {i}") })).await;
+    }
+    let tries = (0..6).map(|i| post(port, "/api/me/api-keys", &member, json!({ "label": format!("race {i}") })));
+    let codes: Vec<u16> = futures_util::future::join_all(tries).await.into_iter().map(|r| r.0).collect();
+    assert_eq!(codes.iter().filter(|c| **c == 201).count(), 1, "{codes:?}");
+    assert_eq!(app.db.live_api_keys(&uid, crate::db::now()).len(), 20);
+}
+
+#[tokio::test]
 async fn api_key_max_days_caps_keys_and_none_lets_admins_skip_expiry() {
     let (port, _, admin, _) = serve_app_with(|a| a.api_keys = api_keys::Settings { max_days: Some(90) }).await;
     assert_eq!(post(port, "/api/me/api-keys", &admin, json!({ "label": "x", "expiresInDays": 365 })).await.0, 400);

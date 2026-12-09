@@ -85,10 +85,36 @@ fn insert(c: &Connection, k: &NewApiKey) -> rusqlite::Result<String> {
     Ok(id)
 }
 
+/// Why a key wasn't saved.
+#[derive(Debug, PartialEq, Eq)]
+pub enum KeyRefused {
+    /// The account already has `max` keys that work.
+    Full,
+    /// The key being rotated was revoked, expired or rotated meanwhile.
+    Gone,
+    Failed,
+}
+
+fn live_count(c: &Connection, user_id: &str, at: i64) -> rusqlite::Result<usize> {
+    c.query_row(
+        "SELECT COUNT(*) FROM api_keys WHERE user_id = ?1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?2) AND (ends_at IS NULL OR ends_at > ?2)",
+        params![user_id, at],
+        |r| r.get::<_, i64>(0),
+    )
+    .map(|n| n as usize)
+}
+
 impl Db {
-    pub fn create_api_key(&self, k: &NewApiKey) -> Option<ApiKey> {
-        let id = insert(&self.c(), k).ok()?;
-        self.api_key(&id)
+    /// Counted and saved under one lock, so parallel requests can't pass `max` together.
+    pub fn create_api_key(&self, k: &NewApiKey, max: usize) -> Result<ApiKey, KeyRefused> {
+        let id = {
+            let c = self.c();
+            if live_count(&c, k.user_id, k.created_at).map_err(|_| KeyRefused::Failed)? >= max {
+                return Err(KeyRefused::Full);
+            }
+            insert(&c, k).map_err(|_| KeyRefused::Failed)?
+        };
+        self.api_key(&id).ok_or(KeyRefused::Failed)
     }
 
     pub fn api_key(&self, id: &str) -> Option<ApiKey> {
@@ -106,27 +132,30 @@ impl Db {
         s.query_map([user_id], row).map(|rows| rows.filter_map(Result::ok).filter(|k| k.live(at)).collect()).unwrap_or_default()
     }
 
-    /// Makes the new key and ends `old` at `ends_at` (now: at once), together. None when
-    /// `old` was revoked, expired or rotated meanwhile.
-    pub fn rotate_api_key(&self, old: &str, new: &NewApiKey, ends_at: i64) -> Option<ApiKey> {
+    /// Makes the new key and ends `old` at `ends_at` (now: at once), together. While `old`
+    /// still works, the account must have fewer than `max` working keys.
+    pub fn rotate_api_key(&self, old: &str, new: &NewApiKey, ends_at: i64, max: usize) -> Result<ApiKey, KeyRefused> {
         let at = new.created_at;
         let id = {
             let c = self.c();
-            let tx = c.unchecked_transaction().ok()?;
+            let tx = c.unchecked_transaction().map_err(|_| KeyRefused::Failed)?;
+            if ends_at > at && live_count(&tx, new.user_id, at).map_err(|_| KeyRefused::Failed)? >= max {
+                return Err(KeyRefused::Full);
+            }
             let n = tx
                 .execute(
                     "UPDATE api_keys SET ends_at = ?1 WHERE id = ?2 AND revoked_at IS NULL AND ends_at IS NULL AND (expires_at IS NULL OR expires_at > ?3)",
                     params![ends_at, old, at],
                 )
-                .ok()?;
+                .map_err(|_| KeyRefused::Failed)?;
             if n == 0 {
-                return None;
+                return Err(KeyRefused::Gone);
             }
-            let id = insert(&tx, new).ok()?;
-            tx.commit().ok()?;
+            let id = insert(&tx, new).map_err(|_| KeyRefused::Failed)?;
+            tx.commit().map_err(|_| KeyRefused::Failed)?;
             id
         };
-        self.api_key(&id)
+        self.api_key(&id).ok_or(KeyRefused::Failed)
     }
 
     pub fn revoke_api_key(&self, id: &str) -> bool {

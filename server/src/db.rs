@@ -16,7 +16,7 @@ use std::sync::Mutex;
 mod api_keys;
 mod chats;
 mod passwords;
-pub use api_keys::{ApiKey, NewApiKey};
+pub use api_keys::{ApiKey, KeyRefused, NewApiKey};
 pub use passwords::{Confirmed, TokenPurpose};
 pub use chats::{
     ChatMove, ChatStore, Doc, Held, MovesOut, SECOND_FACTOR, SECRETS, Whose, attach_to, compare_copy, drop_from_copy, held_apart_from, held_in_copy, keep_only_in_copy,

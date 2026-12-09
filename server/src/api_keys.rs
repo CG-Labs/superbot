@@ -6,7 +6,7 @@
 //! Design: docs/design/account-sign-in-and-servers.md.
 
 use crate::audit::Source;
-use crate::db::{ApiKey, NewApiKey, User};
+use crate::db::{ApiKey, KeyRefused, NewApiKey, User};
 use crate::rbac::{self, Role};
 use crate::users::{self, Caller};
 use crate::{bad, not_found, ApiError, AppState, Auth, Res};
@@ -225,11 +225,12 @@ pub async fn list(State(app): State<AppState>, Extension(a): Extension<Arc<Auth>
     })))
 }
 
-fn too_many(app: &AppState, u: &User, at: i64) -> Res<()> {
-    if app.db.live_api_keys(&u.id, at).len() >= MAX_KEYS {
-        return Err(ApiError(StatusCode::CONFLICT, format!("You have {MAX_KEYS} API keys, the most an account may, counting rotated ones still in their grace period. Revoke one first.")));
+fn not_saved(e: KeyRefused) -> ApiError {
+    match e {
+        KeyRefused::Full => ApiError(StatusCode::CONFLICT, format!("You have {MAX_KEYS} API keys, the most an account may, counting rotated ones still in their grace period. Revoke one first.")),
+        KeyRefused::Gone => ApiError(StatusCode::CONFLICT, "This key was revoked, expired or rotated meanwhile.".into()),
+        KeyRefused::Failed => ApiError(StatusCode::INTERNAL_SERVER_ERROR, "The key wasn't saved.".into()),
     }
-    Ok(())
 }
 
 /// `POST /api/me/api-keys {label, expiresInDays: 30 | 90 | 365 | null, readOnly?}`: 201 with
@@ -263,14 +264,13 @@ pub async fn create(State(app): State<AppState>, Extension(a): Extension<Arc<Aut
         }
     };
     let read_only = v["readOnly"].as_bool().unwrap_or(false);
-    too_many(&app, &u, at)?;
     let key = users::new_secret(PREFIX);
     let hash = users::hash(&key);
     let tail = last4(&key);
     let k = app
         .db
-        .create_api_key(&NewApiKey { user_id: &u.id, label: &label, key_hash: &hash, last4: &tail, read_only, created_at: at, expires_at })
-        .ok_or_else(|| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "The key wasn't saved.".into()))?;
+        .create_api_key(&NewApiKey { user_id: &u.id, label: &label, key_hash: &hash, last4: &tail, read_only, created_at: at, expires_at }, MAX_KEYS)
+        .map_err(not_saved)?;
     app.db.record(&by.event("api_key.created").target("api_key", &k.id).details(json!({ "label": k.label, "last4": k.last4, "readOnly": k.read_only, "expiresAt": k.expires_at })));
     let mut body = view(&k);
     body["key"] = json!(key);
@@ -287,10 +287,6 @@ pub async fn rotate(State(app): State<AppState>, Extension(a): Extension<Arc<Aut
         Some(g) => g.as_i64().filter(|g| GRACE_MINUTES.contains(g)).ok_or_else(|| bad("graceMinutes must be 0, 60 or 1440."))?,
     };
     let at = crate::db::now();
-    // Without a grace period the old key ends as the new one starts.
-    if grace > 0 {
-        too_many(&app, &u, at)?;
-    }
     let cap = a.api_keys.max_days.map(|m| at + m * DAY);
     let expires_at = match (old.expires_at.map(|e| at + (e - old.created_at)), cap) {
         (Some(e), Some(cap)) => Some(e.min(cap)),
@@ -302,7 +298,7 @@ pub async fn rotate(State(app): State<AppState>, Extension(a): Extension<Arc<Aut
     let tail = last4(&key);
     let ends_at = at + grace * MINUTE;
     let new = NewApiKey { user_id: &u.id, label: &old.label, key_hash: &hash, last4: &tail, read_only: old.read_only, created_at: at, expires_at };
-    let k = app.db.rotate_api_key(&old.id, &new, ends_at).ok_or_else(|| ApiError(StatusCode::CONFLICT, "This key was revoked, expired or rotated meanwhile.".into()))?;
+    let k = app.db.rotate_api_key(&old.id, &new, ends_at, MAX_KEYS).map_err(not_saved)?;
     app.db.record(&by.event("api_key.rotated").target("api_key", &old.id).details(json!({
         "label": old.label, "last4": old.last4, "endsAt": ends_at, "graceMinutes": grace, "newId": k.id, "newLast4": k.last4, "expiresAt": k.expires_at,
     })));
