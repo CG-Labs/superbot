@@ -681,8 +681,8 @@ mod tests {
         let (pw, wrong) = (crate::random_hex(8), crate::random_hex(8));
         let h = hash_password(&pw);
         assert!(h.starts_with("$argon2id$"));
-        assert_eq!(verify_password(&pw, &h).0, true);
-        assert_eq!(verify_password(&wrong, &h).0, false);
+        assert!(verify_password(&pw, &h).0);
+        assert!(!verify_password(&wrong, &h).0);
         assert_eq!(verify_password(&wrong, "not a hash"), (false, false));
         assert_ne!(hash_password(&pw), h, "salted");
     }
