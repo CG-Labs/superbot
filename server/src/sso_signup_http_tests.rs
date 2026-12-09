@@ -2,7 +2,7 @@
 //! real router against the mock Entra tenant.
 
 use crate::passwords::{Accounts, Signup};
-use crate::sso_http_tests::{OID, T1, header, mock_idp, serve_with, to_callback, web_sign_in};
+use crate::sso_http_tests::{OID, T1, header, mock_idp, s256, serve_with, to_callback, to_callback_with, web_sign_in};
 use crate::tests::{audit_list, call, call_with};
 use crate::users_http_tests::{parse, user_with};
 use crate::*;
@@ -93,7 +93,7 @@ async fn people_link_and_unlink_their_own_sign_in_methods() {
     let (code, head, _) = call_with(port, "GET", &format!("/api/auth/sso/{id}/start?link=sbl_nope"), "", "", "").await;
     assert_eq!((code, location(&head).as_deref()), (303, Some("/login?error=sso_expired")));
 
-    let (path, binder) = to_callback(port, &format!("/api/auth/sso/{id}/start?link={t}")).await;
+    let (path, binder) = to_callback_with(port, &format!("/api/auth/sso/{id}/start?link={t}"), &browser(&auth)).await;
     let (code, head, _) = call_with(port, "GET", &path, "", &binder, "").await;
     assert_eq!(code, 200, "{head}");
     let (identity, owner) = app.db.identity(&format!("{}/{T1}/v2.0", idp.authority), OID).unwrap();
@@ -107,8 +107,8 @@ async fn people_link_and_unlink_their_own_sign_in_methods() {
 
     // Someone else can't take that identity.
     let (_, other) = user_with(port, &admin, "eve@corp.example", "member").await;
-    let t2 = ticket(other).await;
-    let (path, binder) = to_callback(port, &format!("/api/auth/sso/{id}/start?link={t2}")).await;
+    let t2 = ticket(other.clone()).await;
+    let (path, binder) = to_callback_with(port, &format!("/api/auth/sso/{id}/start?link={t2}"), &browser(&other)).await;
     let (_, head, _) = call_with(port, "GET", &path, "", &binder, "").await;
     assert_eq!(location(&head).as_deref(), Some("/login?error=sso_identity_taken"));
 
@@ -118,6 +118,46 @@ async fn people_link_and_unlink_their_own_sign_in_methods() {
     assert_eq!(call(port, "DELETE", "/api/me/identities/nope", &auth, "").await.0, 404);
     assert_eq!(call(port, "DELETE", &format!("/api/me/identities/{}", identity.id), &auth, "").await.0, 200);
     assert!(app.db.identity(&format!("{}/{T1}/v2.0", idp.authority), OID).is_none());
+}
+
+/// A browser signed in with session `auth` (a bearer header value), as a `Cookie:` header line.
+fn browser(auth: &str) -> String {
+    format!("Cookie: {}={}\r\n", crate::users::COOKIE, auth.trim_start_matches("Bearer "))
+}
+
+#[tokio::test]
+async fn a_link_sent_to_someone_else_links_nothing() {
+    let idp = mock_idp().await;
+    let (port, app, admin, id) = serve_with(&idp, &[("SSO_APP_REDIRECTS", "superbot://auth")], signup(Signup::Off)).await;
+    let (attacker, auth) = user_with(port, &admin, "eve@corp.example", "member").await;
+    let ticket = || async { parse(&call(port, "POST", "/api/me/identities/link", &auth, &json!({ "provider": id }).to_string()).await.1)["ticket"].as_str().unwrap().to_string() };
+
+    // In a browser: someone else's, or one signed in to nobody.
+    let (_, victim) = user_with(port, &admin, "grace@corp.example", "member").await;
+    for cookies in [browser(&victim), String::new()] {
+        let (code, head, _) = call_with(port, "GET", &format!("/api/auth/sso/{id}/start?link={}", ticket().await), "", &cookies, "").await;
+        assert_eq!((code, location(&head).as_deref()), (303, Some("/login?error=sso_expired")), "{cookies}");
+    }
+
+    // In an app: the code comes back to whoever followed the link; without the verifier it links nothing.
+    let verifier = crate::random_hex(32);
+    let start = format!("/api/auth/sso/{id}/start?link={}&session=token&redirect=superbot%3A%2F%2Fauth&challenge={}&state=s1", ticket().await, s256(&verifier));
+    let (path, _) = to_callback(port, &start).await;
+    let (code, head, _) = call_with(port, "GET", &path, "", "", "").await;
+    assert_eq!(code, 303, "{head}");
+    assert!(app.db.identities(&attacker).is_empty(), "nothing linked before redeem");
+    let code_of = |head: &str| url::Url::parse(&header(head, "location").unwrap()).unwrap().query_pairs().find(|(k, _)| k == "code").unwrap().1.into_owned();
+    let other = crate::random_hex(32);
+    assert_eq!(call(port, "POST", "/api/auth/login", "", &json!({ "sso": code_of(&head), "verifier": other }).to_string()).await.0, 401);
+    assert!(app.db.identities(&attacker).is_empty());
+
+    // The app that asked holds the verifier: it links, and signs in.
+    let start = format!("/api/auth/sso/{id}/start?link={}&session=token&redirect=superbot%3A%2F%2Fauth&challenge={}&state=s1", ticket().await, s256(&verifier));
+    let (path, _) = to_callback(port, &start).await;
+    let (_, head, _) = call_with(port, "GET", &path, "", "", "").await;
+    let (code, res) = call(port, "POST", "/api/auth/login", "", &json!({ "sso": code_of(&head), "verifier": verifier }).to_string()).await;
+    assert_eq!(code, 200, "{res}");
+    assert_eq!(app.db.identities(&attacker).len(), 1);
 }
 
 /// A bearer session for `uid`, made `ago_ms` ago.
@@ -156,7 +196,7 @@ async fn a_link_under_way_ends_with_a_password_change_or_revoked_sessions() {
     let (uid, auth) = user_with(port, &admin, "grace@corp.example", "member").await;
     let start = || async {
         let (_, t) = call(port, "POST", "/api/me/identities/link", &auth, &json!({ "provider": id }).to_string()).await;
-        to_callback(port, &format!("/api/auth/sso/{id}/start?link={}", parse(&t)["ticket"].as_str().unwrap())).await
+        to_callback_with(port, &format!("/api/auth/sso/{id}/start?link={}", parse(&t)["ticket"].as_str().unwrap()), &browser(&auth)).await
     };
 
     let (path, binder) = start().await;

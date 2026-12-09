@@ -136,6 +136,8 @@ struct Handoff {
     challenge: String,
     label: Option<String>,
     expires: i64,
+    /// A link under way (ADR 0353): when it started. It is made at redeem.
+    link: Option<i64>,
 }
 
 /// What a native SAML sign-in says about the session it makes (ADR 0225): when the IdP signed
@@ -1358,6 +1360,14 @@ pub async fn start(
     let link = match q.get("link") {
         None => None,
         Some(t) => match sso.take_link(t, &id, at) {
+            // In the browser, only the account that asked may finish: its session cookie,
+            // SameSite=Strict, comes only with the app's own navigation, never a link sent
+            // from elsewhere. The app's flow links at redeem, which needs its PKCE verifier.
+            Some(link) if matches!(ret, Return::Cookie { .. }) && !browser_is(&a, &headers, &link.0, at) => {
+                a.limiter.fail(&ip, at);
+                failed(&a, &source, &id, "link_other_browser", None, json!({}));
+                return no_store(ret.fail("sso_expired"));
+            }
             Some(link) => Some(link),
             None => {
                 a.limiter.fail(&ip, at);
@@ -1629,9 +1639,11 @@ async fn complete(a: &Auth, app: &AppState, source: &Source, id: &str, p: &Provi
     if claims.name.is_none() {
         claims.name = pending.name.clone();
     }
-    let resolved = match &pending.link {
-        Some((user_id, started)) => link_own(a, app, source, p, user_id, *started, &claims),
-        None => resolve(a, app, source, p, &claims),
+    let resolved = match (&pending.link, ret) {
+        // Linked at redeem, by the app holding the verifier, not by whoever followed the link.
+        (Some((user_id, _)), Return::App { .. }) => app.db.user(user_id).filter(|u| u.active() && !u.service).ok_or(("user_disabled", "sso_not_allowed")),
+        (Some((user_id, started)), Return::Cookie { .. }) => link_own(a, app, source, p, user_id, *started, &claims),
+        (None, _) => resolve(a, app, source, p, &claims),
     };
     let user = match resolved {
         Ok(u) => u,
@@ -1662,7 +1674,8 @@ async fn complete(a: &Auth, app: &AppState, source: &Source, id: &str, p: &Provi
         }
         Return::App { redirect, challenge, state } => {
             let code = users::new_secret(HANDOFF_PREFIX);
-            let h = Handoff { user_id: user.id, provider: id.into(), claims, saml, lifetime, challenge: challenge.clone(), label: pending.label.clone(), expires: at + HANDOFF_TTL_MS };
+            let link = pending.link.as_ref().map(|(_, started)| *started);
+            let h = Handoff { user_id: user.id, provider: id.into(), claims, saml, lifetime, challenge: challenge.clone(), label: pending.label.clone(), expires: at + HANDOFF_TTL_MS, link };
             let mut m = sso.handoffs.lock().unwrap_or_else(|e| e.into_inner());
             m.retain(|_, h| h.expires > at);
             if m.len() >= MAX_PENDING {
@@ -2956,6 +2969,12 @@ fn sign_up(a: &Auth, app: &AppState, source: &Source, p: &Provider, c: &Claims) 
 /// A link ticket's sign-in: adds the identity to the account that asked for the ticket, then
 /// signs in as it. Someone else's identity is refused (`sso_identity_taken`), and so is a
 /// ticket made before the account's password last changed.
+/// Whether this browser's session cookie is a live session of `user_id`.
+fn browser_is(a: &Auth, headers: &HeaderMap, user_id: &str, at: i64) -> bool {
+    let (Some(app), Some(token)) = (a.app.as_ref(), users::cookie_token(headers)) else { return false };
+    app.db.live_session(&users::hash(&token), at, a.sessions.idle_ms, a.sessions.max_ms).is_some_and(|(_, u)| u.id == user_id)
+}
+
 fn link_own(a: &Auth, app: &AppState, source: &Source, p: &Provider, user_id: &str, started: i64, c: &Claims) -> Result<User, (&'static str, &'static str)> {
     let user = app.db.user(user_id).filter(|u| u.active() && !u.service).ok_or(("user_disabled", "sso_not_allowed"))?;
     if app.db.password_account(&user.id).set_at.is_some_and(|t| t > started) {
@@ -3046,6 +3065,16 @@ pub fn redeem(a: &Auth, source: Source, code: &str, verifier: &str, cookie: bool
     let h = h.filter(|h| h.expires > at && h.lifetime.ends.is_none_or(|e| e > at) && crate::same(s256(verifier).as_bytes(), h.challenge.as_bytes()));
     // Looked up again: an admin may have unlinked the identity or disabled the user since.
     let found = h.and_then(|h| {
+        if let Some(started) = h.link {
+            let p = a.sso.provider(&h.provider)?;
+            return match link_own(a, app, &source, p, &h.user_id, started, &h.claims) {
+                Ok(user) => Some((user, h)),
+                Err((reason, _)) => {
+                    failed(a, &source, &h.provider, reason, Some(&h.claims), json!({}));
+                    None
+                }
+            };
+        }
         let (_, user) = app.db.identity(&h.claims.issuer, &h.claims.subject)?;
         (user.id == h.user_id && user.active()).then_some((user, h))
     });
