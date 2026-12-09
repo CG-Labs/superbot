@@ -37,9 +37,9 @@ npm install
 npm run web          # http://localhost:8081 (add CORS origin if needed)
 ```
 
-Point the login screen at `http://127.0.0.1:3000` (or your server) and enter `AUTH_PASSWORD`.
+On the first run, enter `127.0.0.1:3000` (or your server) under **Where is your SuperBot?**; the web build a server serves skips this step. Then sign in with your email and password, or open **Link a device with a code** for a one-time `sbc_` code or, under Owner recovery, `AUTH_PASSWORD` ([ADR 0353](../../docs/adr/0353-account-first-sign-in-and-several-servers.md)). **Create an account** shows when the server's `ACCOUNT_SIGNUP` allows it. Reset and verify links open `/app/reset#token=…` and `/app/verify#token=…` on the web, or `superbot://reset?token=…` and `superbot://verify?token=…` in the app. Servers without account sign-in show the code or password field, as before.
 
-**Single sign-on:** when the server offers it (e.g. Microsoft Entra ID, [setup](../../docs/sso/entra.md)), the login screen shows **Sign in with Microsoft**. It opens the system browser (a popup on web) and comes back on `superbot://auth` (web: `<origin><base path>/auth`, e.g. `/app/auth` for the server-hosted build), which must be in the server's `SSO_APP_REDIRECTS` (`superbot://auth` and the server-hosted `/app/auth` are by default). Expo Go uses an `exp://…/--/auth` address instead; add that while developing. The desktop app loads from `file://`, so it keeps sign-in codes and the password for now.
+**Single sign-on:** when the server offers it (e.g. Microsoft Entra ID, [setup](../../docs/sso/entra.md)), the sign-in screen shows **Continue with Microsoft** (Apple keeps **Sign in with Apple**). It opens the system browser (a popup on web) and comes back on `superbot://auth` (web: `<origin><base path>/auth`, e.g. `/app/auth` for the server-hosted build), which must be in the server's `SSO_APP_REDIRECTS` (`superbot://auth` and the server-hosted `/app/auth` are by default). Expo Go uses an `exp://…/--/auth` address instead; add that while developing. The desktop app loads from `file://`, so it keeps sign-in codes and the password for now.
 
 ## Features
 

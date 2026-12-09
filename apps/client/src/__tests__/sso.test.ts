@@ -6,6 +6,7 @@ import {
   redeemSso,
   signInWithSso,
   ssoButtonText,
+  ssoSorted,
   ssoButtonTone,
   ssoProviderList,
   ssoRedirect,
@@ -118,6 +119,13 @@ describe("the provider list", () => {
     expect(parseSsoReturn("superbot://auth?error=sso_wrong_account&state=s1", "s1")).toEqual({ error: SSO_ERRORS.sso_wrong_account });
   });
 
+  it("explains the sign-up outcomes in plain words (ADR 0353)", () => {
+    const back = (code: string) => parseSsoReturn(`superbot://auth?error=${code}&state=s1`, "s1");
+    expect(back("sso_signup_pending")).toEqual({ error: expect.stringContaining("waiting for an admin") });
+    expect(back("sso_signup_closed")).toEqual({ error: "Your account isn't set up on this server yet. Ask an admin to invite you." });
+    expect(back("sso_email_in_use")).toEqual({ error: expect.stringContaining("Settings → Sign-in methods") });
+  });
+
   it("keeps GitHub, Apple, and SAML beside the OIDC providers", () => {
     const six = [
       { id: "entra", label: "Microsoft", type: "entra" },
@@ -139,18 +147,45 @@ describe("the buttons", () => {
   });
 
   it("use the server's label for the others", () => {
-    expect(ssoButtonText({ id: "github", label: "GitHub Enterprise", type: "github" })).toBe("Sign in with GitHub Enterprise");
-    expect(ssoButtonText({ id: "entra", label: "Microsoft", type: "entra" })).toBe("Sign in with Microsoft");
+    expect(ssoButtonText({ id: "github", label: "GitHub Enterprise", type: "github" })).toBe("Continue with GitHub Enterprise");
+    expect(ssoButtonText({ id: "entra", label: "Microsoft", type: "entra" })).toBe("Continue with Microsoft");
     expect(ssoButtonTone({ id: "github", label: "GitHub", type: "github" })).toBe("plain");
   });
 
+  it("go in a fixed order: Microsoft, Google, GitHub, Apple, then the rest as sent", () => {
+    const list = [
+      { id: "okta", label: "Okta", type: "oidc" },
+      { id: "apple", label: "Apple", type: "apple" },
+      { id: "github", label: "GitHub", type: "github" },
+      { id: "adfs", label: "Company SSO", type: "saml" },
+      { id: "google", label: "Google", type: "google" },
+      { id: "entra", label: "Microsoft", type: "entra" },
+    ];
+    expect(ssoSorted(list).map((p) => p.id)).toEqual(["entra", "google", "github", "apple", "okta", "adfs"]);
+  });
+
   it("show a SAML IdP behind the bridge like any other", () => {
-    expect(ssoButtonText({ id: "adfs", label: "Company SSO", type: "saml" })).toBe("Sign in with Company SSO");
+    expect(ssoButtonText({ id: "adfs", label: "Company SSO", type: "saml" })).toBe("Continue with Company SSO");
     expect(ssoButtonTone({ id: "adfs", label: "Acme", type: "saml" })).toBe("plain");
   });
 });
 
 describe("talking to the server", () => {
+  it("gives up on a provider list that never comes", async () => {
+    const real = globalThis.fetch;
+    let signal: AbortSignal | undefined;
+    globalThis.fetch = jest.fn((_u: string, init: RequestInit = {}) => {
+      signal = init.signal ?? undefined;
+      return new Promise((_, reject) => signal?.addEventListener("abort", () => reject(new Error("aborted"))));
+    }) as unknown as typeof fetch;
+    try {
+      await expect(fetchSsoProviders(BASE, 10)).resolves.toEqual([]);
+      expect(signal?.aborted).toBe(true);
+    } finally {
+      globalThis.fetch = real;
+    }
+  });
+
   it("lists several providers from one server", async () => {
     const providers = [
       { id: "entra", label: "Microsoft", type: "entra" },
@@ -166,7 +201,7 @@ describe("talking to the server", () => {
   it("lists providers, and none from a server without SSO", async () => {
     globalThis.fetch = respond(200, { providers: [{ id: "entra", label: "Microsoft", type: "entra" }] });
     expect(await fetchSsoProviders(BASE)).toEqual([{ id: "entra", label: "Microsoft", type: "entra" }]);
-    expect(globalThis.fetch).toHaveBeenCalledWith("https://bots.example.com/api/auth/sso");
+    expect((globalThis.fetch as jest.Mock).mock.calls[0][0]).toBe("https://bots.example.com/api/auth/sso");
     globalThis.fetch = respond(401, {});
     expect(await fetchSsoProviders(BASE)).toEqual([]);
     globalThis.fetch = jest.fn(async () => Promise.reject(new Error("offline"))) as unknown as typeof fetch;

@@ -18,7 +18,8 @@ import {
   setCookieSignedOut,
 } from "./auth";
 import { hasAccess } from "./access";
-import { ApiError, cookieSession, finishSignIn, signIn, SuperBotApi } from "./api";
+import { rememberEmail } from "./accounts";
+import { ApiError, cookieSession, finishSignIn, MfaRequired, signIn, signInWithPassword, SuperBotApi } from "./api";
 import {
   applyHandoffHistory,
   applyHandoffMessage,
@@ -85,6 +86,8 @@ interface SuperBotContextValue {
    * `MfaRequired` when the server wants a second factor: send it with `loginSecondFactor`.
    */
   login: (baseUrl: string, secret: string) => Promise<void>;
+  /** Signs in to an account with email and password (ADR 0353); throws `MfaRequired` like `login`. */
+  loginWithPassword: (baseUrl: string, email: string, password: string) => Promise<void>;
   /**
    * The second step of a sign-in (ADR 0094). `finish` starts using the session; call it
    * once any `recoveryCodes` (from setting up two-factor authentication) have been shown.
@@ -439,6 +442,20 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
     await startSession(await signIn(baseUrl, secret.trim()));
   };
 
+  const loginWithPassword = async (baseUrl: string, email: string, password: string) => {
+    const address = email.trim();
+    if (!address || !password) throw new Error("Enter your email and password.");
+    let cfg: ServerConfig;
+    try {
+      cfg = await signInWithPassword(baseUrl, address, password);
+    } catch (err) {
+      if (err instanceof MfaRequired) await rememberEmail(baseUrl, address);
+      throw err;
+    }
+    await rememberEmail(baseUrl, address);
+    await startSession(cfg);
+  };
+
   const loginSecondFactor = async (baseUrl: string, challenge: string, proof: MfaProof) => {
     const { config, recoveryCodes } = await finishSignIn(baseUrl, challenge, proof);
     return { recoveryCodes, finish: () => startSession(config) };
@@ -619,6 +636,7 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
       inviteCode,
       offerInviteCode,
       login,
+      loginWithPassword,
       loginSecondFactor,
       loginWithSso,
       logout,
