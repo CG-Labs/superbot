@@ -1,11 +1,28 @@
 import React, { useEffect, useState } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View } from "react-native";
+import {
+  fetchAuthOptions,
+  findServer,
+  forgotPassword,
+  PASSWORD_HINT,
+  PASSWORD_MAX,
+  PASSWORD_MIN,
+  rememberedEmail,
+  rememberedServer,
+  rememberServer,
+  resendVerification,
+  resetPassword,
+  serverHost,
+  signUp,
+  verifyEmail,
+  type AuthOptions,
+} from "../src/accounts";
 import { ApiError, MfaRequired } from "../src/api";
-import { defaultServerUrl } from "../src/auth";
-import { fetchSsoProviders, ssoButtonText, ssoButtonTone, ssoSupported, type SsoProvider } from "../src/sso";
+import { defaultServerUrl, LOCAL_SERVER_URL } from "../src/auth";
+import { fetchSsoProviders, prepareSso, ssoButtonText, ssoButtonTone, ssoSorted, ssoSupported, type SsoProvider } from "../src/sso";
 import { useSuperBot } from "../src/SuperBotContext";
-import { themedStyles, type, type Scheme } from "../src/theme";
-import { Divider, Field, Notice, PrimaryButton, SignInFrame, TextButton } from "./SignInParts";
+import { themedStyles, type, useTheme, type Scheme } from "../src/theme";
+import { Divider, Field, Notice, PasswordField, PrimaryButton, SignInFrame, TextButton } from "./SignInParts";
 import { MfaSetupView, proofFrom, RecoveryCodes } from "./TwoFactor";
 
 /**
@@ -29,44 +46,92 @@ export function signInErrorMessage(err: unknown, baseUrl: string): string {
   return err instanceof Error ? err.message : "Sign-in failed. Try again.";
 }
 
-/** `inviteCode` fills in the code from an invite link; it is only spent on Connect. */
-export function LoginScreen({ inviteCode = null }: { inviteCode?: string | null }) {
-  const { login, loginSecondFactor, loginWithSso, error: bootError } = useSuperBot();
+/** A web build a server serves knows its server; the native and desktop apps ask on the first run. */
+function servedByServer(): boolean {
+  return Platform.OS === "web" && defaultServerUrl() !== LOCAL_SERVER_URL;
+}
+
+type Step = "server" | "signIn" | "signUp" | "inbox" | "pending" | "forgot" | "reset" | "verify" | "code";
+
+/** Where a reset or verify link (ADR 0353) starts, with the token it carried. */
+export type LinkStart = { step: "reset" | "verify"; token: string | null };
+
+/**
+ * Account-first sign-in (ADR 0353): the server, then sign in or create an account, with
+ * forgot and reset, email verification, and "Link a device with a code" one level down.
+ * Servers from before it get the provider buttons and the code or password field, as before.
+ * `inviteCode` fills in the code from an invite link; it is only spent on Sign in.
+ */
+export function LoginScreen({ inviteCode = null, start, onSignedIn }: { inviteCode?: string | null; start?: LinkStart; onSignedIn?: () => void }) {
+  const { login, loginWithPassword, loginSecondFactor, loginWithSso, error: bootError } = useSuperBot();
   const styles = useStyles();
-  const [baseUrl, setBaseUrl] = useState(() => defaultServerUrl());
+  const t = useTheme();
+  // undefined while the remembered server loads; null when there is none yet.
+  const [server, setServer] = useState<string | null | undefined>(() => (servedByServer() ? defaultServerUrl() : undefined));
+  const [options, setOptions] = useState<AuthOptions | "legacy" | undefined>(undefined);
+  const [legacyProviders, setLegacyProviders] = useState<SsoProvider[]>([]);
+  const [step, setStep] = useState<Step>(start?.step ?? (inviteCode ? "code" : "signIn"));
+  const [returnTo, setReturnTo] = useState<Step>("signIn");
+  const [address, setAddress] = useState("");
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [again, setAgain] = useState("");
   const [secret, setSecret] = useState(inviteCode ?? "");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [providers, setProviders] = useState<SsoProvider[]>([]);
+  const [error, setError] = useState<{ text: string; code?: string } | null>(null);
+  const [info, setInfo] = useState<string | null>(null);
+  const [verified, setVerified] = useState<boolean | null>(null);
   // The second step (ADR 0094): what the server asked for, the code typed, and the
   // recovery codes from setting it up, shown before the session starts.
   const [mfa, setMfa] = useState<MfaRequired | null>(null);
   const [factor, setFactor] = useState("");
   const [saved, setSaved] = useState<{ codes: string[]; finish: () => Promise<void> } | null>(null);
 
-  // Ask the server which SSO providers it offers, once typing pauses.
   useEffect(() => {
-    if (!ssoSupported()) return;
+    if (server !== undefined) return;
     let live = true;
-    const t = setTimeout(() => {
-      void fetchSsoProviders(baseUrl).then((list) => live && setProviders(list));
-    }, 400);
+    void rememberedServer().then((url) => live && setServer(url));
     return () => {
       live = false;
-      clearTimeout(t);
     };
-  }, [baseUrl]);
+  }, [server]);
 
-  const run = async (signIn: () => Promise<void>) => {
+  // What this server offers; an older one without the route gets today's screen.
+  useEffect(() => {
+    if (!server) return;
+    let live = true;
+    setOptions(undefined);
+    void fetchAuthOptions(server)
+      .catch(() => null)
+      .then((o) => {
+        if (!live) return;
+        setOptions(o ?? "legacy");
+        if (o?.providers.length && ssoSupported()) prepareSso();
+        if (!o && ssoSupported()) void fetchSsoProviders(server).then((list) => live && setLegacyProviders(list));
+      });
+    void rememberedEmail(server).then((e) => live && e && setEmail((cur) => cur || e));
+    return () => {
+      live = false;
+    };
+  }, [server]);
+
+  const go = (next: Step) => {
+    setStep(next);
+    setError(null);
+    setInfo(null);
+  };
+
+  const run = async (action: () => Promise<void>) => {
     setBusy(true);
     setError(null);
     try {
-      await signIn();
+      await action();
     } catch (err) {
       if (err instanceof MfaRequired) {
         setFactor("");
         // A wrong code comes back for the same challenge: keep the setup on screen.
-        if (mfa?.challenge === err.challenge) setError(err.message);
+        if (mfa?.challenge === err.challenge) setError({ text: err.message });
         else setMfa(err);
         return;
       }
@@ -74,25 +139,46 @@ export function LoginScreen({ inviteCode = null }: { inviteCode?: string | null 
         setMfa(null);
         setFactor("");
       }
-      setError(signInErrorMessage(err, baseUrl));
+      setError({ text: signInErrorMessage(err, server ?? ""), code: err instanceof ApiError ? err.code : undefined });
     } finally {
       setBusy(false);
     }
   };
-  const onSubmit = () => run(() => login(baseUrl, secret));
+  const signedIn = async (signIn: () => Promise<void>) => {
+    await signIn();
+    onSignedIn?.();
+  };
+
+  // A verify link checks itself as soon as the server is known.
+  const verifyToken = start?.step === "verify" ? start.token : null;
+  useEffect(() => {
+    if (!server || !verifyToken || verified !== null) return;
+    let live = true;
+    verifyEmail(server, verifyToken)
+      .then(() => live && setVerified(true))
+      .catch((err) => {
+        if (!live) return;
+        setVerified(false);
+        setError({ text: signInErrorMessage(err, server) });
+      });
+    return () => {
+      live = false;
+    };
+  }, [server, verifyToken, verified]);
+
   const onVerify = () =>
     run(async () => {
       const proof = mfa?.mode === "enroll" ? { totp: factor.replace(/\s/g, "") } : proofFrom(factor);
-      if (!mfa || !proof) return;
-      const { recoveryCodes, finish } = await loginSecondFactor(baseUrl, mfa.challenge, proof);
-      if (recoveryCodes) setSaved({ codes: recoveryCodes, finish });
-      else await finish();
+      if (!mfa || !proof || !server) return;
+      const { recoveryCodes, finish } = await loginSecondFactor(server, mfa.challenge, proof);
+      if (recoveryCodes) setSaved({ codes: recoveryCodes, finish: () => signedIn(finish) });
+      else await signedIn(finish);
     });
 
   if (saved) {
     return (
       <SignInFrame title="Two-factor authentication is on" subtitle="One last step before you start.">
-        {error ? <Notice tone="danger">{error}</Notice> : null}
+        {error ? <Notice tone="danger">{error.text}</Notice> : null}
         <RecoveryCodes codes={saved.codes} doneLabel="I saved them. Continue" onDone={() => void run(saved.finish)} />
       </SignInFrame>
     );
@@ -115,50 +201,341 @@ export function LoginScreen({ inviteCode = null }: { inviteCode?: string | null 
           onChangeText={setFactor}
           onSubmitEditing={onVerify}
         />
-        {error ? <Notice tone="danger">{error}</Notice> : null}
+        {error ? <Notice tone="danger">{error.text}</Notice> : null}
         <PrimaryButton label={enrolling ? "Turn on and connect" : "Verify"} onPress={onVerify} busy={busy} disabled={!factor.trim()} />
         <TextButton label="Start over" onPress={() => (setMfa(null), setFactor(""), setError(null))} disabled={busy} />
       </SignInFrame>
     );
   }
 
-  const shownError = error || bootError;
+  if (server === undefined) {
+    return (
+      <SignInFrame title="Sign in to SuperBot">
+        <ActivityIndicator color={t.c.textMuted} accessibilityLabel="Loading" />
+      </SignInFrame>
+    );
+  }
+
+  const errorNotice = error ? <Notice tone="danger">{error.text}</Notice> : null;
+  const infoNotice = info ? <Notice tone="info">{info}</Notice> : null;
+
+  if (!server || step === "server") {
+    const onContinue = () =>
+      run(async () => {
+        const found = await findServer(address);
+        await rememberServer(found.url);
+        if (found.url !== server) setEmail("");
+        setServer(found.url);
+        setStep(step === "server" ? returnTo : step);
+      });
+    return (
+      <SignInFrame title="Where is your SuperBot?">
+        <Field
+          label="Server address"
+          hint="The address your admin gave you, like bot.example.com"
+          autoCapitalize="none"
+          autoCorrect={false}
+          keyboardType="url"
+          inputMode="url"
+          placeholder="bot.example.com"
+          value={address}
+          onChangeText={setAddress}
+          onSubmitEditing={onContinue}
+        />
+        {errorNotice}
+        <PrimaryButton label="Continue" onPress={onContinue} busy={busy} disabled={!address.trim()} />
+        {server ? <TextButton label="Cancel" onPress={() => go(returnTo)} disabled={busy} /> : null}
+      </SignInFrame>
+    );
+  }
+
+  const host = serverHost(server);
+  const changeServer = () => {
+    setReturnTo(step);
+    setAddress(host);
+    go("server");
+  };
+  const serverLine = (
+    <View style={styles.serverLine}>
+      <Text style={styles.serverHost} numberOfLines={1}>
+        {host}
+      </Text>
+      <Text style={styles.serverDot}>·</Text>
+      <Pressable onPress={changeServer} accessibilityRole="button" accessibilityLabel="Change server" disabled={busy}>
+        <Text style={styles.link}>Change server</Text>
+      </Pressable>
+    </View>
+  );
+
+  if (options === undefined) {
+    return (
+      <SignInFrame title="Sign in to SuperBot">
+        {serverLine}
+        <ActivityIndicator color={t.c.textMuted} accessibilityLabel="Loading" />
+      </SignInFrame>
+    );
+  }
+
+  const legacy = options === "legacy";
+  const providers = ssoSupported() ? ssoSorted(legacy ? legacyProviders : options.providers) : [];
+  const passwordOn = !legacy && options.password;
+  const signupOn = !legacy && options.signup !== "off";
+  const providerButtons = providers.length ? (
+    <View style={styles.sso}>
+      {providers.map((p) => (
+        <SsoButton key={p.id} provider={p} disabled={busy} onPress={() => run(() => signedIn(() => loginWithSso(server, p.id)))} />
+      ))}
+    </View>
+  ) : null;
+
+  if (step === "code" || legacy) {
+    const recovery = legacy || options.breakGlass;
+    const onSubmit = () => run(() => signedIn(() => login(server, secret)));
+    return (
+      <SignInFrame
+        title={legacy ? "Sign in to SuperBot" : "Link a device with a code"}
+        subtitle={legacy ? undefined : "An admin can make a one-time code to sign in a device or the CLI. Codes start with sbc_."}
+      >
+        {serverLine}
+        {legacy && providerButtons ? (
+          <>
+            {providerButtons}
+            <Divider label="or" />
+          </>
+        ) : null}
+        <Field
+          label={recovery ? "Sign-in code or password" : "Sign-in code"}
+          secureTextEntry
+          autoCapitalize="none"
+          autoCorrect={false}
+          placeholder={recovery ? "sbc_… or the server password" : "sbc_…"}
+          value={secret}
+          onChangeText={setSecret}
+          onSubmitEditing={onSubmit}
+        />
+        {inviteCode && secret === inviteCode ? <Notice tone="info">Your invite code is filled in. Check the server, then press Sign in.</Notice> : null}
+        {error ? errorNotice : bootError && legacy ? <Notice tone="danger">{bootError}</Notice> : null}
+        <PrimaryButton label="Sign in" onPress={onSubmit} busy={busy} disabled={!secret.trim()} />
+        {recovery ? (
+          <Text style={styles.hint}>
+            <Text style={styles.hintStrong}>Owner recovery: </Text>
+            the owner can sign in here with the server password.
+          </Text>
+        ) : null}
+        <Text style={styles.hint}>The app keeps a session token, not the code or password.</Text>
+        {legacy ? null : <TextButton label="Back to sign in" onPress={() => go("signIn")} disabled={busy} />}
+      </SignInFrame>
+    );
+  }
+
+  if (step === "signUp") {
+    const onCreate = () =>
+      run(async () => {
+        if (!name.trim() || !email.trim()) throw new Error("Enter your name and email.");
+        if (password.length < PASSWORD_MIN || password.length > PASSWORD_MAX) throw new Error(`Use ${PASSWORD_MIN} to ${PASSWORD_MAX} characters for your password.`);
+        const outcome = await signUp(server, { name: name.trim(), email: email.trim(), password });
+        setPassword("");
+        go(outcome === "verify" ? "inbox" : "pending");
+      });
+    return (
+      <SignInFrame title="Create your account" subtitle={`on ${host}`}>
+        {providerButtons}
+        {providerButtons && passwordOn ? <Divider label="or" /> : null}
+        {passwordOn ? (
+          <>
+            <Field label="Name" autoComplete="name" textContentType="name" value={name} onChangeText={setName} />
+            <Field
+              label="Email"
+              autoCapitalize="none"
+              autoCorrect={false}
+              autoComplete="email"
+              keyboardType="email-address"
+              textContentType="emailAddress"
+              value={email}
+              onChangeText={setEmail}
+            />
+            <PasswordField label="Password" hint={PASSWORD_HINT} autoComplete="new-password" textContentType="newPassword" value={password} onChangeText={setPassword} onSubmitEditing={onCreate} />
+            {errorNotice}
+            <PrimaryButton label="Create account" onPress={onCreate} busy={busy} />
+          </>
+        ) : (
+          errorNotice
+        )}
+        <TextButton label="Already have an account? Sign in" onPress={() => go("signIn")} disabled={busy} />
+      </SignInFrame>
+    );
+  }
+
+  if (step === "inbox") {
+    const onResend = () =>
+      run(async () => {
+        await resendVerification(server, email.trim());
+        setInfo(`We sent a new link to ${email.trim()}.`);
+      });
+    return (
+      <SignInFrame title="Check your inbox" subtitle={`We sent a link to ${email.trim()}.`}>
+        <Text style={styles.body}>Open it to turn on your account. The link works for 24 hours.</Text>
+        {infoNotice}
+        {errorNotice}
+        <PrimaryButton label="Back to sign in" onPress={() => go("signIn")} />
+        <TextButton label="Resend the link" onPress={onResend} disabled={busy} />
+        <TextButton label="Use a different email" onPress={() => go("signUp")} disabled={busy} />
+      </SignInFrame>
+    );
+  }
+
+  if (step === "pending") {
+    const first = name.trim().split(/\s+/)[0];
+    return (
+      <SignInFrame title="An admin will review your account" subtitle={first ? `Thanks, ${first}.` : "Thanks."}>
+        <Text style={styles.body}>
+          {options.email ? "We'll email you when it's ready. Then sign in here." : "You can sign in here once an admin turns it on."}
+        </Text>
+        <PrimaryButton label="Back to sign in" onPress={() => go("signIn")} />
+      </SignInFrame>
+    );
+  }
+
+  if (step === "forgot") {
+    const onSend = () =>
+      run(async () => {
+        if (!email.trim()) throw new Error("Enter your email.");
+        const { emailed } = await forgotPassword(server, email.trim());
+        setInfo(emailed ? "If an account uses that email, we sent a reset link. It works for 1 hour." : "This server can't send email. Ask an admin for a reset link.");
+      });
+    return (
+      <SignInFrame title="Reset your password" subtitle={host}>
+        <Field
+          label="Email"
+          autoCapitalize="none"
+          autoCorrect={false}
+          autoComplete="email"
+          keyboardType="email-address"
+          textContentType="emailAddress"
+          value={email}
+          onChangeText={setEmail}
+          onSubmitEditing={onSend}
+        />
+        {infoNotice}
+        {errorNotice}
+        <PrimaryButton label="Send reset link" onPress={onSend} busy={busy} />
+        <TextButton label="Back to sign in" onPress={() => go("signIn")} disabled={busy} />
+      </SignInFrame>
+    );
+  }
+
+  if (step === "reset") {
+    const token = start?.step === "reset" ? start.token : null;
+    const onSave = () =>
+      run(async () => {
+        if (!token) return;
+        if (!email.trim()) throw new Error("Enter your email.");
+        if (password.length < PASSWORD_MIN || password.length > PASSWORD_MAX) throw new Error(`Use ${PASSWORD_MIN} to ${PASSWORD_MAX} characters for your password.`);
+        if (password !== again) throw new Error("The two passwords don't match.");
+        await resetPassword(server, token, password);
+        setAgain("");
+        go("signIn");
+        setInfo("Your password is changed.");
+        await signedIn(() => loginWithPassword(server, email.trim(), password));
+      });
+    return (
+      <SignInFrame title="Choose a new password" subtitle={host}>
+        {token ? (
+          <>
+            <Field
+              label="Email"
+              autoCapitalize="none"
+              autoCorrect={false}
+              autoComplete="email"
+              keyboardType="email-address"
+              textContentType="emailAddress"
+              value={email}
+              onChangeText={setEmail}
+            />
+            <PasswordField label="New password" hint={PASSWORD_HINT} autoComplete="new-password" textContentType="newPassword" value={password} onChangeText={setPassword} />
+            <PasswordField label="New password again" autoComplete="new-password" textContentType="newPassword" value={again} onChangeText={setAgain} onSubmitEditing={onSave} />
+            {errorNotice}
+            <PrimaryButton label="Save and sign in" onPress={onSave} busy={busy} />
+          </>
+        ) : (
+          <Notice tone="danger">This reset link isn't valid. Ask for a new one.</Notice>
+        )}
+        <TextButton label={token ? "Back to sign in" : "Ask for a new link"} onPress={() => go(token ? "signIn" : "forgot")} disabled={busy} />
+      </SignInFrame>
+    );
+  }
+
+  if (step === "verify") {
+    if (!verifyToken) {
+      return (
+        <SignInFrame title="That link didn't work" subtitle={host}>
+          <Notice tone="danger">This verification link isn't valid. Sign in to get a new one.</Notice>
+          <PrimaryButton label="Back to sign in" onPress={() => go("signIn")} />
+        </SignInFrame>
+      );
+    }
+    if (verified === null) {
+      return (
+        <SignInFrame title="Checking your link" subtitle={host}>
+          <ActivityIndicator color={t.c.textMuted} accessibilityLabel="Checking" />
+        </SignInFrame>
+      );
+    }
+    return (
+      <SignInFrame title={verified ? "Your email is verified" : "That link didn't work"} subtitle={host}>
+        {verified ? <Text style={styles.body}>You can sign in now.</Text> : errorNotice}
+        <PrimaryButton label={verified ? "Sign in" : "Back to sign in"} onPress={() => go("signIn")} />
+      </SignInFrame>
+    );
+  }
+
+  const onSignIn = () => run(() => signedIn(() => loginWithPassword(server, email, password)));
+  const onResend = () =>
+    run(async () => {
+      await resendVerification(server, email.trim());
+      setError(null);
+      setInfo(`We sent a new link to ${email.trim()}.`);
+    });
   return (
-    <SignInFrame title="Welcome to SuperBot" subtitle="Connect to your self-hosted server">
-      <Field
-        label="Server URL"
-        autoCapitalize="none"
-        autoCorrect={false}
-        keyboardType="url"
-        placeholder="https://your-server:3000"
-        value={baseUrl}
-        onChangeText={setBaseUrl}
-      />
-      {providers.length ? (
+    <SignInFrame title="Sign in to SuperBot">
+      {serverLine}
+      {providerButtons}
+      {providerButtons && passwordOn ? <Divider label="or" /> : null}
+      {passwordOn ? (
         <>
-          <View style={styles.sso}>
-            {providers.map((p) => (
-              <SsoButton key={p.id} provider={p} disabled={busy} onPress={() => run(() => loginWithSso(baseUrl, p.id))} />
-            ))}
+          <Field
+            label="Email"
+            autoCapitalize="none"
+            autoCorrect={false}
+            autoComplete="email"
+            keyboardType="email-address"
+            textContentType="emailAddress"
+            placeholder="ada@example.com"
+            value={email}
+            onChangeText={setEmail}
+          />
+          <PasswordField label="Password" autoComplete="current-password" textContentType="password" value={password} onChangeText={setPassword} onSubmitEditing={onSignIn} />
+          <View style={styles.forgot}>
+            <Pressable onPress={() => go("forgot")} accessibilityRole="button" disabled={busy}>
+              <Text style={styles.link}>Forgot password?</Text>
+            </Pressable>
           </View>
-          <Divider label="or" />
         </>
       ) : null}
-      <Field
-        label="Sign-in code or password"
-        secureTextEntry
-        autoCapitalize="none"
-        autoCorrect={false}
-        placeholder="sbc_… or AUTH_PASSWORD"
-        value={secret}
-        onChangeText={setSecret}
-      />
-      {inviteCode && secret === inviteCode ? <Notice tone="info">Your invite code is filled in. Check the server URL, then press Connect.</Notice> : null}
-      {shownError ? <Notice tone="danger">{shownError}</Notice> : null}
-      <PrimaryButton label="Connect" onPress={onSubmit} busy={busy} />
-      <Text style={styles.hint}>
-        Ask an admin for a one-time sign-in code. The owner can use the server password. The app keeps a session token, not the password.
-      </Text>
+      {!passwordOn && !providers.length ? <Notice tone="info">This server has no sign-in here yet. Use Link a device with a code.</Notice> : null}
+      {infoNotice}
+      {error ? errorNotice : bootError ? <Notice tone="danger">{bootError}</Notice> : null}
+      {error?.code === "email_unverified" ? <TextButton label="Send the link again" onPress={onResend} disabled={busy} /> : null}
+      {passwordOn ? <PrimaryButton label="Sign in" onPress={onSignIn} busy={busy} disabled={!email.trim() || !password} /> : null}
+      {signupOn ? (
+        <View style={styles.signupRow}>
+          <Text style={styles.body}>New here?</Text>
+          <Pressable onPress={() => go("signUp")} accessibilityRole="button" accessibilityLabel="Create an account" disabled={busy}>
+            <Text style={styles.link}>Create an account</Text>
+          </Pressable>
+        </View>
+      ) : null}
+      <TextButton label="Link a device with a code" onPress={() => go("code")} disabled={busy} />
     </SignInFrame>
   );
 }
@@ -200,5 +577,13 @@ const useStyles = themedStyles((t) =>
     disabled: { opacity: 0.55 },
     pressed: { opacity: 0.75 },
     hint: { color: t.c.textFaint, ...type(t, "sm"), textAlign: "center" },
+    hintStrong: { color: t.c.textMuted, fontWeight: t.font.weight.semibold },
+    body: { color: t.c.textMuted, ...type(t, "md"), textAlign: "center" },
+    serverLine: { flexDirection: "row", justifyContent: "center", alignItems: "center", gap: t.space.sm, marginTop: -t.space.md },
+    serverHost: { color: t.c.textMuted, ...type(t, "md"), flexShrink: 1 },
+    serverDot: { color: t.c.textFaint, ...type(t, "md") },
+    link: { color: t.c.accentText, ...type(t, "md"), fontWeight: t.font.weight.medium },
+    forgot: { alignItems: "flex-end", marginTop: -t.space.sm },
+    signupRow: { flexDirection: "row", justifyContent: "center", alignItems: "center", gap: t.space.sm },
   }),
 );

@@ -45,23 +45,56 @@ export function SignInFrame({ title, subtitle, children }: { title: string; subt
   );
 }
 
-/** A labelled text box whose focus shows as an accent ring, on the web too. */
-export function Field({ label, ...input }: { label: string } & TextInputProps) {
+/**
+ * A labelled text box whose focus shows as an accent ring, on the web too. `hint` is a
+ * quiet line under it; `accessory` sits inside its right edge.
+ */
+export function Field({ label, hint, accessory, ...input }: { label: string; hint?: string; accessory?: React.ReactNode } & TextInputProps) {
   const t = useTheme();
   const styles = useStyles();
   const [focused, setFocused] = useState(false);
   return (
     <View style={styles.field}>
       <Text style={styles.label}>{label}</Text>
-      <TextInput
-        accessibilityLabel={label}
-        placeholderTextColor={t.c.textFaint}
-        {...input}
-        style={[styles.input, input.style, focused && styles.inputFocused]}
-        onFocus={(e) => (setFocused(true), input.onFocus?.(e))}
-        onBlur={(e) => (setFocused(false), input.onBlur?.(e))}
-      />
+      <View>
+        <TextInput
+          accessibilityLabel={label}
+          placeholderTextColor={t.c.textFaint}
+          {...input}
+          style={[styles.input, accessory ? styles.inputWithAccessory : null, input.style, focused && styles.inputFocused]}
+          onFocus={(e) => (setFocused(true), input.onFocus?.(e))}
+          onBlur={(e) => (setFocused(false), input.onBlur?.(e))}
+        />
+        {accessory ? <View style={styles.accessory}>{accessory}</View> : null}
+      </View>
+      {hint ? <Text style={styles.hint}>{hint}</Text> : null}
     </View>
+  );
+}
+
+/** A password box with a Show / Hide button. */
+export function PasswordField({ label, ...input }: { label: string; hint?: string } & TextInputProps) {
+  const styles = useStyles();
+  const [shown, setShown] = useState(false);
+  return (
+    <Field
+      label={label}
+      autoCapitalize="none"
+      autoCorrect={false}
+      {...input}
+      secureTextEntry={!shown}
+      accessory={
+        <Pressable
+          onPress={() => setShown((s) => !s)}
+          accessibilityRole="button"
+          accessibilityLabel={shown ? `Hide ${label.toLowerCase()}` : `Show ${label.toLowerCase()}`}
+          style={({ pressed }) => [styles.reveal, pressed && styles.pressed]}
+          hitSlop={8}
+        >
+          <Text style={styles.revealText}>{shown ? "Hide" : "Show"}</Text>
+        </Pressable>
+      }
+    />
   );
 }
 
@@ -159,6 +192,11 @@ const useStyles = themedStyles((t) =>
       ...(Platform.OS === "web" ? { outlineStyle: "none" as never } : null),
     },
     inputFocused: { borderColor: t.c.accent, boxShadow: `0 0 0 3px ${t.c.accentSoft}` },
+    inputWithAccessory: { paddingRight: 64 },
+    accessory: { position: "absolute", right: t.space.sm, top: 0, bottom: 0, justifyContent: "center" },
+    reveal: { paddingHorizontal: t.space.sm, paddingVertical: t.space.xs, borderRadius: t.radius.pill },
+    revealText: { color: t.c.textMuted, ...type(t, "sm"), fontWeight: t.font.weight.medium },
+    hint: { color: t.c.textFaint, ...type(t, "sm") },
     primary: {
       minHeight: 48,
       borderRadius: t.radius.pill,
