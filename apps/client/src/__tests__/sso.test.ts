@@ -171,6 +171,21 @@ describe("the buttons", () => {
 });
 
 describe("talking to the server", () => {
+  it("gives up on a provider list that never comes", async () => {
+    const real = globalThis.fetch;
+    let signal: AbortSignal | undefined;
+    globalThis.fetch = jest.fn((_u: string, init: RequestInit = {}) => {
+      signal = init.signal ?? undefined;
+      return new Promise((_, reject) => signal?.addEventListener("abort", () => reject(new Error("aborted"))));
+    }) as unknown as typeof fetch;
+    try {
+      await expect(fetchSsoProviders(BASE, 10)).resolves.toEqual([]);
+      expect(signal?.aborted).toBe(true);
+    } finally {
+      globalThis.fetch = real;
+    }
+  });
+
   it("lists several providers from one server", async () => {
     const providers = [
       { id: "entra", label: "Microsoft", type: "entra" },
@@ -186,7 +201,7 @@ describe("talking to the server", () => {
   it("lists providers, and none from a server without SSO", async () => {
     globalThis.fetch = respond(200, { providers: [{ id: "entra", label: "Microsoft", type: "entra" }] });
     expect(await fetchSsoProviders(BASE)).toEqual([{ id: "entra", label: "Microsoft", type: "entra" }]);
-    expect(globalThis.fetch).toHaveBeenCalledWith("https://bots.example.com/api/auth/sso");
+    expect((globalThis.fetch as jest.Mock).mock.calls[0][0]).toBe("https://bots.example.com/api/auth/sso");
     globalThis.fetch = respond(401, {});
     expect(await fetchSsoProviders(BASE)).toEqual([]);
     globalThis.fetch = jest.fn(async () => Promise.reject(new Error("offline"))) as unknown as typeof fetch;

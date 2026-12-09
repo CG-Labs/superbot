@@ -52,6 +52,17 @@ describe("AccountLink", () => {
     expect(mockLogin.mock.calls[0][0]).toMatchObject({ start: { token: "sbv_other123", server: null } });
   });
 
+  it("follows a newer link opened while the screen is up, and keeps it once the address is cleared", async () => {
+    mockParams = { token: "sbr_first1234" };
+    const view = await render(<AccountLink step="reset" />);
+    mockParams = { token: "sbr_second123" };
+    await view.rerender(<AccountLink step="reset" />);
+    expect(mockLogin.mock.calls.at(-1)?.[0]).toMatchObject({ start: { token: "sbr_second123" } });
+    mockParams = {};
+    await view.rerender(<AccountLink step="reset" />);
+    expect(mockLogin.mock.calls.at(-1)?.[0]).toMatchObject({ start: { token: "sbr_second123" } });
+  });
+
   it("leaves other links alone", () => {
     noteLinkServer("x", "https://a.example");
     expect(redirectSystemPath({ path: "superbot://verify?token=sbv_abc12345", initial: false })).toBe("superbot://verify?token=sbv_abc12345");

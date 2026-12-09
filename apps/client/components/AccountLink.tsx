@@ -27,15 +27,18 @@ export function AccountLink({ step }: { step: "reset" | "verify" }) {
   const params = useLocalSearchParams<{ "#"?: string; token?: string }>();
   const hash = params["#"] ?? (Platform.OS === "web" && typeof window !== "undefined" ? window.location.hash : null);
   const inAddress = !!params.token || !!hash?.includes("token=");
-  const [link] = useState(() => (inAddress ? withServer(linkToken(hash, params.token)) : held[step]));
+  // A new link while the screen is open replaces the old one; clearing the address keeps it.
+  const fresh = inAddress ? withServer(linkToken(hash, params.token)) : null;
+  const [link, setLink] = useState(() => fresh ?? held[step]);
 
   useEffect(() => {
-    if (!inAddress) return;
-    held[step] = link;
+    if (!fresh) return;
+    held[step] = fresh;
+    setLink((cur) => (cur.token === fresh.token && cur.server === fresh.server ? cur : fresh));
     if (Platform.OS === "web" && typeof window !== "undefined") window.history.replaceState(null, "", window.location.pathname);
     router.replace(step === "reset" ? "/reset" : "/verify");
-  }, [inAddress, step, link]);
+  }, [fresh?.token, fresh?.server, inAddress, step]);
 
   if (!ready) return <AppSkeleton />;
-  return <LoginScreen start={{ step, token: link.token, server: link.server }} onSignedIn={() => router.replace("/home")} />;
+  return <LoginScreen key={`${link.token}|${link.server}`} start={{ step, token: link.token, server: link.server }} onSignedIn={() => router.replace("/home")} />;
 }

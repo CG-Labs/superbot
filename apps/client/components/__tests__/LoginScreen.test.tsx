@@ -110,11 +110,53 @@ describe("the first run", () => {
     expect(mockStore.get(SERVER_KEY)).toBe("https://bot.example.com");
   });
 
-  it("names a server that doesn't answer in time on the sign-in screen", async () => {
+  it("names a server that doesn't answer in time, and tries again when asked", async () => {
     serve();
     jest.spyOn(accounts, "fetchAuthOptions").mockRejectedValueOnce(new accounts.ServerTimeout(LOCAL_SERVER_URL));
+    const user = userEvent.setup();
     await render(<LoginScreen />);
     expect(await screen.findByRole("alert")).toHaveTextContent("127.0.0.1:3000 didn't answer in 10 seconds. Check the address and your connection.");
+    expect(screen.queryByLabelText("Sign-in code or password")).not.toBeOnTheScreen();
+    await user.press(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByLabelText("Email")).toBeOnTheScreen();
+  });
+
+  it("shows a server error or a network failure instead of the older sign-in", async () => {
+    serve({ routes: { "/api/auth/options": { status: 502 } } });
+    await render(<LoginScreen />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("127.0.0.1:3000 had a problem (HTTP 502). Try again in a moment.");
+    expect(screen.queryByLabelText("Sign-in code or password")).not.toBeOnTheScreen();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeOnTheScreen();
+  });
+
+  it("reaches out again when the person confirms the same server", async () => {
+    globalThis.fetch = jest.fn(async () => Promise.reject(new TypeError("Network request failed"))) as unknown as typeof fetch;
+    const user = userEvent.setup();
+    await render(<LoginScreen />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(`Can't reach a SuperBot server at ${LOCAL_SERVER_URL}. Check the server URL and your connection.`);
+    serve();
+    await user.press(screen.getByRole("button", { name: "Change server" }));
+    await user.press(screen.getByText("Continue"));
+    expect(await screen.findByLabelText("Email")).toBeOnTheScreen();
+  });
+
+  it("drops the last server's buttons when switching to another", async () => {
+    globalThis.fetch = jest.fn(async (url: string) => {
+      const old = url.startsWith(LOCAL_SERVER_URL);
+      const path = url.replace(/^https?:\/\/[^/]+/, "");
+      if (path === "/api/auth/options") return { ok: !old, status: old ? 404 : 200, json: async () => ({ password: true, signup: "off", providers: [] }) };
+      if (path === "/api/auth/sso") return { ok: true, status: 200, json: async () => ({ providers: [{ id: "okta", label: "Okta", type: "oidc" }] }) };
+      return { ok: false, status: 404, json: async () => ({}) };
+    }) as unknown as typeof fetch;
+    const user = userEvent.setup();
+    await render(<LoginScreen />);
+    expect(await screen.findByText("Continue with Okta")).toBeOnTheScreen();
+    await user.press(screen.getByRole("button", { name: "Change server" }));
+    await user.clear(screen.getByLabelText("Server address"));
+    await user.type(screen.getByLabelText("Server address"), "bot.example.com");
+    await user.press(screen.getByText("Continue"));
+    expect(await screen.findByLabelText("Email")).toBeOnTheScreen();
+    expect(screen.queryByText("Continue with Okta")).not.toBeOnTheScreen();
   });
 
   it("says plainly when there's no server at the address", async () => {

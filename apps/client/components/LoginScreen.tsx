@@ -13,7 +13,6 @@ import {
   resendVerification,
   resetPassword,
   serverHost,
-  ServerTimeout,
   signUp,
   verifyEmail,
   type AuthOptions,
@@ -74,7 +73,9 @@ export function LoginScreen({ inviteCode = null, start, onSignedIn }: { inviteCo
   const [server, setServer] = useState<string | null | undefined>(() => start?.server ?? (servedByServer() ? defaultServerUrl() : undefined));
   // A link's token goes only to the server it came from: its own, the page's, or one the person confirmed.
   const [confirmed, setConfirmed] = useState(() => !start || !!start.server || servedByServer());
-  const [options, setOptions] = useState<AuthOptions | "legacy" | undefined>(undefined);
+  // undefined while asking; "legacy" for a server from before ADR 0353; failed when it couldn't be asked.
+  const [options, setOptions] = useState<AuthOptions | "legacy" | { failed: string } | undefined>(undefined);
+  const [attempt, setAttempt] = useState(0);
   const [legacyProviders, setLegacyProviders] = useState<SsoProvider[]>([]);
   const [step, setStep] = useState<Step>(start?.step ?? (inviteCode ? "code" : "signIn"));
   const [returnTo, setReturnTo] = useState<Step>("signIn");
@@ -112,22 +113,21 @@ export function LoginScreen({ inviteCode = null, start, onSignedIn }: { inviteCo
     if (!server) return;
     let live = true;
     setOptions(undefined);
-    void fetchAuthOptions(server)
-      .catch((err) => {
-        if (live && err instanceof ServerTimeout) setError({ text: err.message });
-        return null;
-      })
-      .then((o) => {
+    setLegacyProviders([]);
+    fetchAuthOptions(server).then(
+      (o) => {
         if (!live) return;
         setOptions(o ?? "legacy");
         if (o?.providers.length && ssoSupported()) prepareSso();
         if (!o && ssoSupported()) void fetchSsoProviders(server).then((list) => live && setLegacyProviders(list));
-      });
+      },
+      (err) => live && setOptions({ failed: signInErrorMessage(err, server) }),
+    );
     void rememberedEmail(server).then((e) => live && e && setEmail((cur) => cur || e));
     return () => {
       live = false;
     };
-  }, [server]);
+  }, [server, attempt]);
 
   const go = (next: Step) => {
     setStep(next);
@@ -239,6 +239,7 @@ export function LoginScreen({ inviteCode = null, start, onSignedIn }: { inviteCo
         await rememberServer(found.url);
         if (found.url !== server) setEmail("");
         setServer(found.url);
+        setAttempt((a) => a + 1);
         setConfirmed(true);
         setStep(step === "server" ? returnTo : step);
       });
@@ -290,6 +291,16 @@ export function LoginScreen({ inviteCode = null, start, onSignedIn }: { inviteCo
       <SignInFrame title="Sign in to SuperBot">
         {serverLine}
         <ActivityIndicator color={t.c.textMuted} accessibilityLabel="Loading" />
+      </SignInFrame>
+    );
+  }
+
+  if (options !== "legacy" && "failed" in options) {
+    return (
+      <SignInFrame title="Sign in to SuperBot">
+        {serverLine}
+        <Notice tone="danger">{options.failed}</Notice>
+        <PrimaryButton label="Try again" onPress={() => setAttempt((a) => a + 1)} />
       </SignInFrame>
     );
   }

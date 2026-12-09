@@ -85,10 +85,12 @@ export function ssoButtonTone(p: SsoProvider): "apple" | "plain" {
   return p.type === "apple" ? "apple" : "plain";
 }
 
-/** The providers on this server; none when it's older or unreachable. */
-export async function fetchSsoProviders(baseUrl: string): Promise<SsoProvider[]> {
+/** The providers on this server; none when it's older, unreachable, or silent for `timeoutMs`. */
+export async function fetchSsoProviders(baseUrl: string, timeoutMs = 10_000): Promise<SsoProvider[]> {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), timeoutMs);
   try {
-    const res = await fetch(`${normalizeBaseUrl(baseUrl)}/api/auth/sso`);
+    const res = await fetch(`${normalizeBaseUrl(baseUrl)}/api/auth/sso`, { signal: ctl.signal });
     if (!res.ok) return [];
     const data = (await res.json()) as { providers?: unknown };
     const list = ssoProviderList(data?.providers);
@@ -96,6 +98,8 @@ export async function fetchSsoProviders(baseUrl: string): Promise<SsoProvider[]>
     return list;
   } catch {
     return [];
+  } finally {
+    clearTimeout(timer);
   }
 }
 

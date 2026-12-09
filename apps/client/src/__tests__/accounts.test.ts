@@ -73,9 +73,15 @@ describe("auth options", () => {
     });
   });
 
-  it("is null on a server from before the route", async () => {
-    server(() => ({ status: 404, body: { error: "Not found" } }));
+  it.each([401, 404, 405])("is null on a server from before the route (HTTP %p)", async (status) => {
+    server(() => ({ status, body: { error: "Not found" } }));
     await expect(fetchAuthOptions(BASE)).resolves.toBeNull();
+  });
+
+  it("reports any other failed reply instead of taking it for an older server", async () => {
+    server(() => ({ status: 502 }));
+    await expect(fetchAuthOptions(BASE)).rejects.toThrow("bots.example.com had a problem (HTTP 502). Try again in a moment.");
+    await expect(findServer("bots.example.com")).rejects.toThrow("bots.example.com had a problem (HTTP 502).");
   });
 
   it("falls back to safe defaults for odd values", () => {

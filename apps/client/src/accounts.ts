@@ -46,6 +46,8 @@ export class ServerTimeout extends Error {
   }
 }
 
+const OLDER_SERVER = [401, 404, 405];
+
 async function fetchWithin(url: string, base: string, timeoutMs: number): Promise<Response> {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
@@ -60,12 +62,15 @@ async function fetchWithin(url: string, base: string, timeoutMs: number): Promis
 
 /**
  * The server's sign-in options, or null when it is older than ADR 0353 and has no such
- * route. Throws when the server can't be reached at all, or `ServerTimeout` when it doesn't answer.
+ * route. Throws `ServerTimeout` when it doesn't answer, an `ApiError` for any other failed
+ * reply, and whatever `fetch` throws when it can't be reached.
  */
 export async function fetchAuthOptions(baseUrl: string, timeoutMs = SERVER_TIMEOUT_MS): Promise<AuthOptions | null> {
   const base = normalizeBaseUrl(baseUrl);
   const res = await fetchWithin(`${base}/api/auth/options`, base, timeoutMs);
-  if (!res.ok) return null;
+  // Older servers have no such route; the oldest check auth before routing, so answer 401.
+  if (OLDER_SERVER.includes(res.status)) return null;
+  if (!res.ok) throw new ApiError(`${serverHost(base)} had a problem (HTTP ${res.status}). Try again in a moment.`, res.status);
   const data = await res.json().catch(() => null);
   return data && typeof data === "object" ? parseAuthOptions(data) : null;
 }
@@ -104,7 +109,7 @@ export async function findServer(input: string, timeoutMs = SERVER_TIMEOUT_MS): 
     const health = await fetchWithin(`${url}/healthz`, url, timeoutMs);
     if (health.ok) return { url, options: null };
   } catch (err) {
-    if (err instanceof ServerTimeout) throw err;
+    if (err instanceof ServerTimeout || (err instanceof ApiError && err.status >= 500)) throw err;
     // Unreachable, or not a server at all.
   }
   throw new Error(`Can't find a SuperBot server at ${serverHost(url)}.`);
