@@ -314,6 +314,36 @@ async fn sessions_end_on_logout_revoke_and_disable() {
     assert_eq!(actions, ["auth.logout", "session.revoked", "session.revoked_all", "user.disabled", "user.enabled"]);
 }
 
+#[tokio::test]
+async fn people_list_and_end_their_own_sessions() {
+    let (port, _, admin, _) = serve(|_| {}).await;
+    let (id, phone) = user_with(port, &admin, "m@example.com", "readonly").await;
+    let laptop = signed_in(port, &admin, &id).await.unwrap();
+    let (_, other) = user_with(port, &admin, "o@example.com", "member").await;
+
+    let (code, list) = call(port, "GET", "/api/me/sessions", &phone, "").await;
+    assert_eq!(code, 200, "{list}");
+    let list = parse(&list);
+    let list = list.as_array().unwrap();
+    assert_eq!(list.len(), 2);
+    assert_eq!(list.iter().filter(|s| s["current"] == true).count(), 1);
+    let theirs = list.iter().find(|s| s["current"] == false).unwrap()["id"].as_str().unwrap().to_string();
+    assert!(list.iter().all(|s| s["userId"] == id.as_str()) && !list[0].to_string().contains("tokenHash"));
+
+    let (_, o) = call(port, "GET", "/api/me/sessions", &other, "").await;
+    let o = parse(&o)[0]["id"].as_str().unwrap().to_string();
+    assert_eq!(call(port, "DELETE", &format!("/api/me/sessions/{o}"), &phone, "").await.0, 404, "someone else's");
+    assert_eq!(call(port, "GET", "/api/state", &other, "").await.0, 200);
+
+    assert_eq!(call(port, "DELETE", &format!("/api/me/sessions/{theirs}"), &phone, "").await.0, 200);
+    assert_eq!(call(port, "DELETE", &format!("/api/me/sessions/{theirs}"), &phone, "").await.0, 404, "once");
+    assert_eq!(call(port, "GET", "/api/state", &laptop, "").await.0, 401);
+    assert_eq!(call(port, "GET", "/api/state", &phone, "").await.0, 200);
+
+    let (_, body) = call(port, "GET", "/api/audit?action=session.revoked&limit=10", &admin, "").await;
+    assert_eq!(audit_list(&body)[0]["details"]["self"], true);
+}
+
 /// What the admin portal (ADR 0021) reads and does: last sign-in, linked identities,
 /// waiting codes (never the codes), regenerating a code, and a user's Bot access.
 #[tokio::test]

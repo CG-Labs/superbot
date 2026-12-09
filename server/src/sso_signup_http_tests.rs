@@ -231,6 +231,8 @@ async fn the_last_working_way_in_stays() {
     };
     let (here, gone) = (link(&uid, &id, "s1"), link(&uid, "removed", "s2"));
     let unlink = |auth: String, identity: String| async move { call(port, "DELETE", &format!("/api/me/identities/{identity}"), &auth, "").await.0 };
+    let working: Vec<_> = parse(&call(port, "GET", "/api/me/identities", &auth, "").await.1)["identities"].as_array().unwrap().iter().map(|i| (i["id"].as_str().unwrap().to_string(), i["working"].as_bool())).collect();
+    assert!(working.contains(&(here.clone(), Some(true))) && working.contains(&(gone.clone(), Some(false))), "{working:?}");
     assert_eq!(unlink(auth.clone(), here.clone()).await, 409, "an identity at a provider no longer set up doesn't sign anyone in");
     assert_eq!(unlink(auth.clone(), gone).await, 200);
     assert_eq!(unlink(auth.clone(), here.clone()).await, 409);
@@ -238,6 +240,8 @@ async fn the_last_working_way_in_stays() {
     // The owner may drop theirs only while break-glass sign-in is on.
     let mine = link(users::OPERATOR, &id, "s3");
     let owner = session(&app, users::OPERATOR, 0);
+    let says = |auth: String| async move { parse(&call(port, "GET", "/api/me/identities", &auth, "").await.1)["breakGlass"].clone() };
+    assert_eq!((says(owner.clone()).await, says(auth.clone()).await), (json!(true), json!(false)));
     let (port2, app2, _, id2) = serve_with(&idp, &[], |a| a.break_glass = false).await;
     let theirs = app2.db.link_identity(users::OPERATOR, &db::NewIdentity { provider: &id2, issuer: "https://login.example/t1/v2.0", subject: "s4", tenant: None, email: None, created_by: None }).unwrap().id;
     let (code, _) = call(port2, "DELETE", &format!("/api/me/identities/{theirs}"), &session(&app2, users::OPERATOR, 0), "").await;

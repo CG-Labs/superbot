@@ -910,6 +910,40 @@ pub async fn revoke_session(State(app): State<AppState>, Extension(a): Extension
     Ok(Json(json!({ "ok": true })))
 }
 
+fn own_account(c: &Caller) -> Res<&User> {
+    c.user.as_ref().filter(|u| !u.service && c.service.is_none()).ok_or_else(|| ApiError(StatusCode::FORBIDDEN, "Only people have sessions to manage.".into()))
+}
+
+/// `GET /api/me/sessions`: your own live sessions, newest first, the asking one marked `current`.
+pub async fn my_sessions(State(app): State<AppState>, Extension(a): Extension<Arc<Auth>>, Extension(c): Extension<Caller>) -> Res {
+    let u = own_account(&c)?;
+    let mine = c.session.as_ref().map(|s| s.id.as_str());
+    let mut list = app.db.user_live_sessions(&u.id, db::now(), a.sessions.idle_ms, a.sessions.max_ms);
+    list.sort_by_key(|s| std::cmp::Reverse(s.last_seen_at));
+    let views: Vec<Value> = list
+        .iter()
+        .map(|s| {
+            let mut v = session_view(s, &a.sessions);
+            v["current"] = json!(mine == Some(s.id.as_str()));
+            v
+        })
+        .collect();
+    Ok(Json(json!(views)))
+}
+
+/// `DELETE /api/me/sessions/{id}`: signs one of your own sessions out. Someone else's is a 404.
+pub async fn revoke_my_session(State(app): State<AppState>, Extension(a): Extension<Arc<Auth>>, Extension(c): Extension<Caller>, Extension(by): Extension<Who>, Path(id): Path<String>) -> Res {
+    let u = own_account(&c)?;
+    let s = app.db.session(&id).filter(|s| s.revoked_at.is_none() && s.user_id == u.id).ok_or_else(|| not_found("Session"))?;
+    if !app.db.revoke_session(&id, &u.id, "signed out from Settings") {
+        return Err(not_found("Session"));
+    }
+    let slo = crate::sso::sessions_ended(&a, &app, std::slice::from_ref(&s), "signed out from Settings");
+    let details = with_idp_logouts(json!({ "userId": s.user_id, "kind": s.kind, "self": true }), slo);
+    app.db.record(&by.event("session.revoked").target("session", &id).details(details));
+    Ok(Json(json!({ "ok": true })))
+}
+
 pub async fn revoke_user_sessions(State(app): State<AppState>, Extension(a): Extension<Arc<Auth>>, Extension(c): Extension<Caller>, Extension(by): Extension<Who>, Path(key): Path<String>) -> Res {
     let u = need_user_key(&app, &key)?;
     Delegate::new(&app, &c, &by).may_manage(&u)?;

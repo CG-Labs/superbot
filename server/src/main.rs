@@ -938,6 +938,9 @@ async fn main() {
         let ready = p.not_ready().unwrap_or_else(|| "ready".into());
         log_info!("SSO: {} ({}, {}), {ready}; {}; just-in-time sign-up {}.", p.id, p.label, p.type_name(), p.audience(), p.jit_role.map_or("off", |r| r.as_str()));
     }
+    for w in &auth_state.sso.warnings {
+        log_warn!("WARNING: SSO: {w}.");
+    }
     let sso_ids: Vec<String> = auth_state.sso.providers.iter().map(|p| p.id.clone()).collect();
     let control_plane = auth_state.machines.clone();
     let _ = app.control_plane.set(control_plane.clone());
@@ -1242,6 +1245,8 @@ fn router(app: AppState, auth_state: Arc<Auth>) -> Router {
         .route("/me/identities", get(sso::my_identities))
         .route("/me/identities/link", post(sso::link_ticket))
         .route("/me/identities/{id}", delete(sso::unlink_own))
+        .route("/me/sessions", get(users::my_sessions))
+        .route("/me/sessions/{id}", delete(users::revoke_my_session))
         .route("/me/api-keys", get(api_keys::list).post(api_keys::create))
         .route("/me/api-keys/{id}", delete(api_keys::revoke))
         .route("/me/api-keys/{id}/rotate", post(api_keys::rotate))

@@ -28,6 +28,7 @@ export const SSO_ERRORS: Record<string, string> = {
   sso_expired: "That sign-in expired. Try again.",
   sso_too_many: "Too many failed sign-ins. Try again later.",
   sso_unavailable: "That sign-in option isn't available.",
+  sso_identity_taken: "That account is already linked to someone else.",
   sso_failed: "Single sign-on failed. Try again, or ask an admin to check the audit log.",
   sso_signup_pending: "Your account is made and waiting for an admin to approve it. Sign in again once they have.",
   sso_signup_closed: "Your account isn't set up on this server yet. Ask an admin to invite you.",
@@ -129,6 +130,14 @@ export function prepareSso(): void {
   if (!prepared) void newPkce().then((p) => (prepared = prepared ?? p));
 }
 
+/** Resolves once the next sign-in's PKCE pair is ready, so its popup can open straight from a click. */
+export async function primeSso(): Promise<void> {
+  if (!prepared) {
+    const p = await newPkce();
+    prepared = prepared ?? p;
+  }
+}
+
 /**
  * Where the server sends the one-time code: `superbot://auth` in the native app, the
  * `auth` route on the web, under the build's base path (`/app/auth` when botd's
@@ -141,9 +150,10 @@ export function ssoRedirect(os: string = Platform.OS, base: string | undefined =
 export function ssoStartUrl(
   baseUrl: string,
   providerId: string,
-  p: { redirect: string; challenge: string; state: string; label: string },
+  p: { redirect: string; challenge: string; state: string; label: string; link?: string },
 ): string {
   const q = new URLSearchParams({ session: "token", redirect: p.redirect, challenge: p.challenge, state: p.state, label: p.label });
+  if (p.link) q.set("link", p.link);
   return `${normalizeBaseUrl(baseUrl)}/api/auth/sso/${encodeURIComponent(providerId)}/start?${q}`;
 }
 
@@ -175,16 +185,40 @@ export async function redeemSso(baseUrl: string, code: string, verifier: string,
  * session on iOS and Android, a popup on the web), returning to the `auth` route.
  */
 export async function signInWithSso(baseUrl: string, providerId: string, label = "SuperBot app"): Promise<ServerConfig> {
+  return runSso(baseUrl, providerId, label);
+}
+
+async function runSso(baseUrl: string, providerId: string, label: string, link?: string): Promise<ServerConfig> {
   const redirect = ssoRedirect();
   const pkce = prepared ?? (await newPkce());
   prepared = null;
   prepareSso();
   const { verifier, challenge } = pkce;
   const state = randomString();
-  const url = ssoStartUrl(baseUrl, providerId, { redirect, challenge, state, label });
+  const url = ssoStartUrl(baseUrl, providerId, { redirect, challenge, state, label, link });
   const result = await WebBrowser.openAuthSessionAsync(url, redirect);
   if (result.type !== "success") throw new Error(SSO_ERRORS.sso_cancelled);
   const back = parseSsoReturn(result.url, state);
   if ("error" in back) throw new Error(back.error);
   return redeemSso(baseUrl, back.code, verifier, label);
+}
+
+/** Where a web page signed in with the server's cookie goes to link a provider: the server's own flow, which comes back to the app. */
+export function ssoLinkPageUrl(baseUrl: string, providerId: string, ticket: string): string {
+  return `${normalizeBaseUrl(baseUrl)}/api/auth/sso/${encodeURIComponent(providerId)}/start?${new URLSearchParams({ link: ticket })}`;
+}
+
+/**
+ * Links a provider to the signed-in account with a ticket from `POST /api/me/identities/link`
+ * (ADR 0353). The server signs that sign-in in too; this device keeps its own session, so the
+ * extra one is ended at once. Resolves once it's linked.
+ */
+export async function linkWithSso(baseUrl: string, providerId: string, ticket: string, label = "SuperBot app"): Promise<void> {
+  const cfg = await runSso(baseUrl, providerId, label, ticket);
+  await endSession(cfg).catch(() => {});
+}
+
+async function endSession(cfg: ServerConfig): Promise<void> {
+  if (!cfg.token) return;
+  await fetch(`${normalizeBaseUrl(cfg.baseUrl)}/api/auth/logout`, { method: "POST", headers: { Authorization: `Bearer ${cfg.token}` } });
 }
