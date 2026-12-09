@@ -235,6 +235,7 @@ pub async fn erase(State(app): State<AppState>, Extension(a): Extension<Arc<Auth
     for purpose in [crate::db::TokenPurpose::Verify, crate::db::TokenPurpose::Reset] {
         app.db.forget_account_tokens_for(&u.id, purpose);
     }
+    app.db.forget_api_keys(&u.id);
     if u.active() {
         app.db.update_user(&u.id, UserPatch { status: Some("disabled"), ..Default::default() }).map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
         users::disabled(&app, &a, &by, &u.id);

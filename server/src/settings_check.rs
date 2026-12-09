@@ -7,7 +7,7 @@
 use crate::machines::settings_check as machines_check;
 use crate::secrets::SecretStore;
 use crate::{
-    accounts, acl, adapters, audit, audit_checkpoint, audit_export, backup_encryption, billing,
+    accounts, acl, adapters, api_keys, audit, audit_checkpoint, audit_export, backup_encryption, billing,
     billing_mail, chromium, database_encryption, evidence, handover, health_history, license,
     machines, mfa, notify, obs, passwords, paths, plans, retention, runner, scim, screen, server_backups,
     signin_watch, signups, slots, sso, status, teams, tiers, users,
@@ -98,6 +98,7 @@ pub fn check(var: &dyn Fn(&str) -> String, names: &[String], process: &dyn Secre
     let sso = r.judge("SSO", true, sso::Sso::from_vars(&|k| Some(var(k))));
     let signups = r.judge("Sign-ups", true, signups::Signups::from_env(store, &var("SIGNUPS"), &var("TURNSTILE_SITE_KEY")));
     r.judge("Accounts", true, passwords::Accounts::from_env(var));
+    r.judge("API keys", true, api_keys::Settings::from_env(var));
     let control_plane = r.judge("Control plane", true, machines::ControlPlane::from_env(store, var));
     let shared_bots = match &control_plane {
         Some(cp) => r.judge("Shared Bots", true, acl::SharedBots::parse(&var("SHARED_BOTS"), cp.routing != machines::route::Routing::Off)),

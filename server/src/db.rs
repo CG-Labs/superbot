@@ -13,8 +13,10 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 
+mod api_keys;
 mod chats;
 mod passwords;
+pub use api_keys::{ApiKey, KeyRefused, NewApiKey};
 pub use passwords::{Confirmed, TokenPurpose};
 pub use chats::{
     ChatMove, ChatStore, Doc, Held, MovesOut, SECOND_FACTOR, SECRETS, Whose, attach_to, compare_copy, drop_from_copy, held_apart_from, held_in_copy, keep_only_in_copy,
@@ -2517,7 +2519,7 @@ fn audit_row(r: &Row) -> rusqlite::Result<AuditEvent> {
 
 /// Schema changes after the first release, in order. `PRAGMA user_version` is how many ran.
 /// Each gets `fresh`: true when this database was just created.
-const MIGRATIONS: [fn(&Connection, bool) -> rusqlite::Result<()>; 77] = [
+const MIGRATIONS: [fn(&Connection, bool) -> rusqlite::Result<()>; 78] = [
     migrate_approvals,
     migrate_audit_events,
     migrate_users,
@@ -2595,7 +2597,13 @@ const MIGRATIONS: [fn(&Connection, bool) -> rusqlite::Result<()>; 77] = [
     migrate_audit_export_held,
     migrate_team_plans,
     migrate_password_accounts,
+    migrate_api_keys,
 ];
+
+/// People's API keys, for botctl and scripts (ADR 0353).
+fn migrate_api_keys(c: &Connection, _fresh: bool) -> rusqlite::Result<()> {
+    api_keys::migrate(c)
+}
 
 /// People's own passwords, and the verify and reset links sent for them (ADR 0353).
 fn migrate_password_accounts(c: &Connection, _fresh: bool) -> rusqlite::Result<()> {

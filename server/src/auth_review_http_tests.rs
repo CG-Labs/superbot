@@ -177,10 +177,10 @@ async fn every_route_but_the_public_ones_needs_credentials_and_the_right_role() 
             assert_eq!(call(port, &m, &path, &delegate, "{}").await.0, 403, "delegate: {m} {path}");
         }
         // Read-only people change nothing (signing out, removing this session's phone, and
-        // their own second factor, password, sign-in methods and sessions are their own account). Asking for a role changes nothing
+        // their own second factor, password, sign-in methods, sessions and API keys are their own account). Asking for a role changes nothing
         // until an admin approves it (ADR 0209). The service accounts they own they may only
         // stop: disable them and revoke their tokens; handlers refuse the rest (ADR 0239).
-        let own_mfa = (p.starts_with("/api/auth/mfa/") && p != "/api/auth/mfa/policy") || (m == "PUT" && p == "/api/me/password") || p.starts_with("/api/me/identities") || p.starts_with("/api/me/sessions");
+        let own_mfa = (p.starts_with("/api/auth/mfa/") && p != "/api/auth/mfa/policy") || (m == "PUT" && p == "/api/me/password") || p.starts_with("/api/me/identities") || p.starts_with("/api/me/sessions") || p.starts_with("/api/me/api-keys");
         let asking = p.starts_with("/api/me/role-requests");
         let stopping = matches!((m.as_str(), p.as_str()), ("PATCH", "/api/service-accounts/{id}") | ("DELETE", "/api/service-accounts/{id}/tokens/{token}" | "/api/bots/{id}/keeper"));
         if m != "GET" && p != "/api/auth/logout" && !(m == "DELETE" && p == "/api/me/push") && !own_mfa && !asking && !stopping {

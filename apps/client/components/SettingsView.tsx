@@ -5,6 +5,7 @@ import { errorText, friendlyError } from "../src/errors";
 import { ROLES } from "../src/invite";
 import { themedStyles, useTheme } from "../src/theme";
 import type { AuthMe } from "../src/types";
+import { ApiKeysSection, type ApiKeysApi } from "./ApiKeysSection";
 import { useAppLock } from "./AppLock";
 import { Chips } from "./Chips";
 import { DevicesCard, type DevicesApi } from "./DevicesCard";
@@ -18,14 +19,14 @@ import { ListSkeleton } from "./Skeleton";
 import { TwoFactorCard, type MfaApi } from "./TwoFactor";
 import { kit, PageHeader, PillButton } from "./ui";
 
-export type SettingsApi = PushApi & MfaApi & ResidencyApi & RoleRequestsApi & SignInMethodsApi & DevicesApi;
+export type SettingsApi = PushApi & MfaApi & ResidencyApi & RoleRequestsApi & SignInMethodsApi & DevicesApi & ApiKeysApi;
 
 interface Props {
   onBack: () => void;
   /**
    * The signed-in server: your account, sign-in methods and devices (ADR 0353), your second
    * factor (ADR 0094), this phone's push notifications (ADR 0080), your data's residency pin
-   * (ADR 0168) and requests for roles (ADR 0209).
+   * (ADR 0168), requests for roles (ADR 0209) and your API keys (ADR 0353).
    */
   api?: SettingsApi;
   /** Admins also set who must use two-factor authentication. */
@@ -56,6 +57,7 @@ export function SettingsView({ onBack, api, admin = false, onSignOut, signIn, on
             {!admin ? <RoleRequestsCard api={api} /> : null}
             <Section title="Sign-in methods" />
             <SignInMethodsCard api={api} onSignInAgain={onSignOut} onChanged={bump} />
+            <ApiKeysSection api={api} />
             <Section title="Devices" />
             <DevicesCard api={api} onSignOut={onSignOut} refreshKey={changed} />
           </>

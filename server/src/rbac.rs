@@ -317,6 +317,8 @@ pub fn classify(method: &Method, path: &str) -> Perm {
         ("GET", ["me", "identities"]) | ("POST", ["me", "identities", "link"]) | ("DELETE", ["me", "identities", _]) => Account,
         // Your own sessions (ADR 0353). Handlers refuse Bots and service accounts.
         ("GET", ["me", "sessions"]) | ("DELETE", ["me", "sessions", _]) => Account,
+        // Your own API keys (ADR 0353). Handlers refuse Bots, service accounts and keys themselves.
+        ("GET" | "POST", ["me", "api-keys"]) | ("DELETE", ["me", "api-keys", _]) | ("POST", ["me", "api-keys", _, "rotate"]) => Account,
         // Your own second factor (ADR 0094). Handlers refuse Bots. The policy is for admins.
         ("GET", ["auth", "mfa"]) => Account,
         ("POST", ["auth", "mfa", "enroll" | "confirm" | "recovery-codes" | "disable"]) => Account,

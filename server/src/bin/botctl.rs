@@ -56,7 +56,15 @@ AUTH_PASSWORD, and BOT_API if botd isn't on http://127.0.0.1:3000; both are only
                                                    with SUPERBOT_PASSWORD; prints a SUPERBOT_TOKEN
     [--totp <code> | --recovery-code <code>]       With two-factor authentication on, the code from
                                                    your authenticator app, or a recovery code
+  botctl login --key <sbk_... | ->                 Sign in with an API key (made in the app's Settings, or below);
+                                                   checks it and prints it as a SUPERBOT_TOKEN. SUPERBOT_API_KEY
+                                                   works too
   botctl logout                                    End the SUPERBOT_TOKEN session
+  botctl api-keys [list]                           Your API keys: label, last four, expiry, last use
+  botctl api-keys create "<label>" [--days 30|90|365] [--read-only]
+                                                   A new API key, shown once (needs a session or password,
+                                                   not a key)
+  botctl api-keys revoke <id>                      End an API key now
   botctl whoami                                    Who the token or password signs in as, and its role
   botctl users                                     List users
   botctl user add <email> ["<name>"] [--role admin|member|readonly]
@@ -518,6 +526,8 @@ enum Cred {
     Operator,
     /// Signing in: sends no Authorization, but the body holds a secret, so loopback only.
     Anonymous,
+    /// An API key being checked by `botctl login --key`.
+    Key(String),
 }
 
 fn base() -> String {
@@ -526,13 +536,14 @@ fn base() -> String {
 
 /// Sends a request to botd and returns the connection, ready for its reply.
 fn send(cred: Cred, method: &str, path: &str, body: Option<String>) -> Result<TcpStream, String> {
-    let auth = match cred {
+    let auth = match &cred {
         Cred::Bot => match (std::env::var("BOT_API"), std::env::var("BOT_TOKEN")) {
             (Ok(_), Ok(token)) => format!("Bearer {token}"),
             _ => return Err("botctl only works inside a Bot run (BOT_API and BOT_TOKEN are missing).".into()),
         },
         Cred::Operator => operator_auth()?,
         Cred::Anonymous => String::new(),
+        Cred::Key(k) => format!("Bearer {k}"),
     };
     let base = base();
     let addr = addr(&base)?;
@@ -720,14 +731,77 @@ fn harness_login(key: &str, harness: &str, rest: &[&str]) -> Result<String, Stri
     }
 }
 
-/// A session token from `botctl login` wins over the break-glass password.
+/// A session token from `botctl login` (or an API key) wins over the break-glass password.
 fn operator_auth() -> Result<String, String> {
     let var = |k: &str| std::env::var(k).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
-    match (var("SUPERBOT_TOKEN"), var("SUPERBOT_PASSWORD")) {
+    match (var("SUPERBOT_TOKEN").or_else(|| var("SUPERBOT_API_KEY")), var("SUPERBOT_PASSWORD")) {
         (Some(t), _) => Ok(format!("Bearer {t}")),
         (None, Some(p)) => Ok(format!("Basic {}", base64(format!("superbot:{p}").as_bytes()))),
-        _ => Err("Set SUPERBOT_TOKEN (from botctl login <code>), or SUPERBOT_PASSWORD to the server's AUTH_PASSWORD.".into()),
+        _ => Err("Set SUPERBOT_TOKEN (from botctl login <code>), SUPERBOT_API_KEY, or SUPERBOT_PASSWORD to the server's AUTH_PASSWORD.".into()),
     }
+}
+
+/// `botctl login --key <key | ->`: checks an API key (ADR 0353) and prints it to export.
+fn login_key(arg: &str) -> Result<String, String> {
+    let key = if arg == "-" {
+        let mut k = String::new();
+        std::io::stdin().read_to_string(&mut k).map_err(|e| e.to_string())?;
+        k.trim().to_string()
+    } else {
+        arg.trim().to_string()
+    };
+    if !key.starts_with("sbk_") {
+        return Err("That isn't an API key: they start with sbk_. Make one in the app's Settings.".into());
+    }
+    let (code, res) = exchange(Cred::Key(key.clone()), "GET", "/api/auth/me", None)?;
+    if !(200..300).contains(&code) {
+        return Err(failure(code, &res));
+    }
+    Ok(key_signed_in(&serde_json::from_str(&res).unwrap_or(Value::Null), &key))
+}
+
+fn key_signed_in(me: &Value, key: &str) -> String {
+    let s = |v: &Value| v.as_str().unwrap_or_default().to_string();
+    let scope = if me["apiKey"]["readOnly"] == true { ", read-only" } else { "" };
+    format!(
+        "Signed in as {} ({}) with the API key \"{}\"{scope}. Run:\n\n  export SUPERBOT_TOKEN={key}",
+        s(&me["user"]["name"]),
+        s(&me["role"]),
+        s(&me["apiKey"]["label"])
+    )
+}
+
+/// `botctl api-keys ...`: the request for your own API keys.
+fn api_keys_request(rest: &[&str]) -> Result<(&'static str, String, Option<String>), String> {
+    const USE: &str = "Usage: botctl api-keys [list] | create \"<label>\" [--days 30|90|365] [--read-only] | revoke <id>";
+    Ok(match rest {
+        [] | ["list"] => ("GET", "/api/me/api-keys".into(), None),
+        ["create", label, more @ ..] if !label.starts_with("--") => {
+            let mut body = json!({ "label": label });
+            let mut it = more.iter();
+            while let Some(a) = it.next() {
+                match *a {
+                    "--read-only" => body["readOnly"] = json!(true),
+                    "--days" => {
+                        let d = it.next().and_then(|d| d.parse::<i64>().ok()).filter(|d| [30, 90, 365].contains(d)).ok_or("--days must be 30, 90 or 365.")?;
+                        body["expiresInDays"] = json!(d);
+                    }
+                    _ => return Err(USE.into()),
+                }
+            }
+            ("POST", "/api/me/api-keys".into(), Some(body.to_string()))
+        }
+        ["revoke", id] => ("DELETE", format!("/api/me/api-keys/{}", encode(id)), None),
+        _ => return Err(USE.into()),
+    })
+}
+
+fn made_once(v: &Value) -> String {
+    format!(
+        "API key \"{}\" made. It is shown only once:\n\n  {}\n\nUse it with botctl login --key, or as \"Authorization: Bearer <key>\".",
+        v["label"].as_str().unwrap_or_default(),
+        v["key"].as_str().unwrap_or_default()
+    )
 }
 
 /// `botctl login [<code> | -] [--totp <code> | --recovery-code <code>]`: the body for
@@ -2879,7 +2953,16 @@ fn run(args: &[String]) -> Result<String, String> {
         ["backups", "copy"] => op("POST", "/api/backups", None),
         ["database"] => op("GET", "/api/database", None),
 
+        ["login", "--key", key] => login_key(key),
         ["login", rest @ ..] => login(rest),
+        ["api-keys", rest @ ..] => {
+            let (method, path, body) = api_keys_request(rest)?;
+            let res = api(Cred::Operator, method, &path, body)?;
+            match rest {
+                ["create", ..] => Ok(made_once(&serde_json::from_str(&res).map_err(|e| e.to_string())?)),
+                _ => Ok(pretty(res)),
+            }
+        }
         ["logout"] => op("POST", "/api/auth/logout", None).map(|_| "Signed out. Unset SUPERBOT_TOKEN.".into()),
         ["whoami"] => op("GET", "/api/auth/me", None),
         ["users"] | ["user", "list"] => op("GET", "/api/users", None),
@@ -4762,6 +4845,22 @@ mod tests {
         assert_eq!(role("read-only"), Ok("read-only"));
         assert!(role("root").is_err());
         assert_eq!(encode("a.b+c@example.com"), "a.b%2Bc%40example.com");
+    }
+
+    #[test]
+    fn api_key_commands() {
+        assert_eq!(api_keys_request(&[]).unwrap(), ("GET", "/api/me/api-keys".into(), None));
+        let (m, p, body) = api_keys_request(&["create", "Laptop CLI", "--days", "30", "--read-only"]).unwrap();
+        assert_eq!((m, p.as_str()), ("POST", "/api/me/api-keys"));
+        assert_eq!(serde_json::from_str::<Value>(&body.unwrap()).unwrap(), json!({ "label": "Laptop CLI", "expiresInDays": 30, "readOnly": true }));
+        assert_eq!(api_keys_request(&["revoke", "ak1"]).unwrap(), ("DELETE", "/api/me/api-keys/ak1".into(), None));
+        for bad in [&["create"][..], &["create", "x", "--days", "7"], &["create", "x", "--nope"], &["rotate", "ak1"]] {
+            assert!(api_keys_request(bad).is_err(), "{bad:?}");
+        }
+        let me = json!({ "user": { "name": "Ana" }, "role": "member", "apiKey": { "label": "CI", "readOnly": true } });
+        let out = key_signed_in(&me, "sbk_x");
+        assert!(out.contains("Ana (member)") && out.contains("\"CI\", read-only") && out.ends_with("export SUPERBOT_TOKEN=sbk_x"), "{out}");
+        assert!(made_once(&json!({ "label": "CI", "key": "sbk_y" })).contains("\n  sbk_y\n"));
     }
 
     #[test]

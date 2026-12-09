@@ -223,6 +223,8 @@ pub struct Caller {
     pub grants: rbac::Perms,
     /// Set when a service account's token sent the request (ADR 0143).
     pub service: Option<ServiceCaller>,
+    /// Set when one of the person's API keys sent the request (ADR 0353).
+    pub api_key: Option<crate::api_keys::KeyCaller>,
 }
 
 /// A service account's token: which one, whose permissions cap it, and the most it may
@@ -238,7 +240,7 @@ impl Caller {
     /// A signed-in person, with their custom role's permissions read now.
     pub fn person(db: &db::Db, u: User, s: Option<Session>, method: &'static str) -> Caller {
         let grants = db.user_perms(&u);
-        Caller { principal: Principal::User(u.role), user: Some(u), session: s, method, bot: None, bot_for: None, bot_token: None, grants, service: None }
+        Caller { principal: Principal::User(u.role), user: Some(u), session: s, method, bot: None, bot_for: None, bot_token: None, grants, service: None, api_key: None }
     }
 
     pub fn can(&self, perm: rbac::Perm) -> bool {
@@ -246,8 +248,9 @@ impl Caller {
     }
 
     /// Whether a service account's token may use `perm`, whatever grants it. Anyone else: yes.
+    /// A read-only API key: no more than the readonly role, whoever owns it.
     pub fn scoped(&self, perm: rbac::Perm) -> bool {
-        self.service.as_ref().is_none_or(|s| s.scope.has(perm))
+        self.service.as_ref().is_none_or(|s| s.scope.has(perm)) && self.api_key.as_ref().is_none_or(|k| !k.read_only || rbac::allows(Principal::User(Role::Readonly), perm))
     }
 
     /// A full admin: the built-in role, which no custom role can be.
@@ -572,6 +575,9 @@ pub async fn me(Extension(a): Extension<Arc<Auth>>, Extension(c): Extension<Call
     }
     if let (Some(s), Some(app)) = (&c.service, &a.app) {
         v["serviceAccount"] = crate::service_accounts::whoami(app, &c, s);
+    }
+    if let (Some(k), Some(app)) = (&c.api_key, &a.app) {
+        v["apiKey"] = app.db.api_key(&k.id).map_or(Value::Null, |k| crate::api_keys::view(&k));
     }
     // So the app offers "Your service accounts" to every owner, not only delegates (ADR 0239).
     if let (Some(u), Some(app)) = (c.user.as_ref().filter(|u| !u.service), &a.app) {
