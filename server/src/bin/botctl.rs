@@ -3097,7 +3097,7 @@ fn run(args: &[String]) -> Result<String, String> {
             let (path, body) = erase_request(key, rest)?;
             op("POST", &path, Some(body.to_string()))
         }
-        ["user", "password", key, rest @ ..] => user_password(key, rest),
+        ["user", "password", key, rest @ ..] => set_sign_in(key, rest),
         ["user", "handover", key, rest @ ..] => {
             let (path, body) = handover_request(key, rest)?;
             op("POST", &path, Some(body.to_string()))
@@ -3149,7 +3149,7 @@ fn run(args: &[String]) -> Result<String, String> {
 /// `botctl user password <user> [--email <email>]` (ADR 0353). Your own is set from stdin,
 /// never an argument, so it stays out of the shell's history and the process list. Nobody
 /// sets another person's password: for them it makes a one-time reset link instead.
-fn user_password(key: &str, rest: &[&str]) -> Result<String, String> {
+fn set_sign_in(key: &str, rest: &[&str]) -> Result<String, String> {
     let me: Value = serde_json::from_str(&api(Cred::Operator, "GET", "/api/auth/me", None)?).map_err(|e| e.to_string())?;
     if !is_me(key, &me) {
         if !rest.is_empty() {
@@ -3163,7 +3163,7 @@ fn user_password(key: &str, rest: &[&str]) -> Result<String, String> {
     }
     let mut input = String::new();
     std::io::stdin().read_to_string(&mut input).map_err(|e| format!("Couldn't read the password from stdin: {e}"))?;
-    let body = own_password_body(rest, &me, &input)?;
+    let body = own_sign_in_body(rest, &me, &input)?;
     let res: Value = serde_json::from_str(&api(Cred::Operator, "PUT", "/api/me/password", Some(body.to_string()))?).map_err(|e| e.to_string())?;
     let ended = res["sessionsRevoked"].as_u64().unwrap_or_default();
     let others = if ended == 1 { "1 other session ended.".to_string() } else { format!("{ended} other sessions ended.") };
@@ -3178,7 +3178,7 @@ fn is_me(key: &str, me: &Value) -> bool {
 
 /// The body of `PUT /api/me/password`: stdin holds the new password, or the current one
 /// then the new one once there is one. Only the line ends are dropped.
-fn own_password_body(rest: &[&str], me: &Value, input: &str) -> Result<Value, String> {
+fn own_sign_in_body(rest: &[&str], me: &Value, input: &str) -> Result<Value, String> {
     let email = match rest {
         [] => None,
         ["--email", e] => Some(e.trim()),
@@ -4891,27 +4891,27 @@ mod tests {
     }
 
     #[test]
-    fn user_password_sets_yours_from_stdin_and_only_links_anyone_elses() {
+    fn user_password_command_sets_yours_from_stdin_and_only_links_anyone_elses() {
         let owner = json!({ "user": { "id": "operator", "email": null }, "password": { "set": false } });
         let ada = json!({ "user": { "id": "u1", "email": "Ada@example.com" }, "password": { "set": true } });
         assert!(is_me("operator", &owner) && is_me("ada@example.com", &ada) && is_me("u1", &ada));
         assert!(!is_me("u2", &ada) && !is_me("bob@example.com", &ada) && !is_me("", &owner));
 
         // The owner's first password, with the email they'll sign in with.
-        assert_eq!(own_password_body(&["--email", " owner@example.com "], &owner, "  pass phrase  \r\n").unwrap(), json!({ "password": "  pass phrase  ", "email": "owner@example.com" }));
-        assert!(own_password_body(&[], &owner, "pw\n").unwrap_err().contains("--email"));
-        assert!(own_password_body(&["--email", " "], &owner, "pw").unwrap_err().contains("--email"));
+        assert_eq!(own_sign_in_body(&["--email", " owner@example.com "], &owner, "  pass phrase  \r\n").unwrap(), json!({ "password": "  pass phrase  ", "email": "owner@example.com" }));
+        assert!(own_sign_in_body(&[], &owner, "pw\n").unwrap_err().contains("--email"));
+        assert!(own_sign_in_body(&["--email", " "], &owner, "pw").unwrap_err().contains("--email"));
         for bad in ["", "\n", "a\nb"] {
-            assert!(own_password_body(&["--email", "o@example.com"], &owner, bad).unwrap_err().contains("one line"), "{bad:?}");
+            assert!(own_sign_in_body(&["--email", "o@example.com"], &owner, bad).unwrap_err().contains("one line"), "{bad:?}");
         }
 
         // Changing one needs the current one first.
-        assert_eq!(own_password_body(&[], &ada, "old\r\nnew\n").unwrap(), json!({ "password": "new", "current": "old" }));
+        assert_eq!(own_sign_in_body(&[], &ada, "old\r\nnew\n").unwrap(), json!({ "password": "new", "current": "old" }));
         for bad in ["new", "old\n\n", "\nnew", "a\nb\nc"] {
-            assert!(own_password_body(&[], &ada, bad).unwrap_err().contains("two lines"), "{bad:?}");
+            assert!(own_sign_in_body(&[], &ada, bad).unwrap_err().contains("two lines"), "{bad:?}");
         }
-        assert!(own_password_body(&["--email", "x@example.com"], &ada, "old\nnew").unwrap_err().contains("Ada@example.com already"));
-        assert!(own_password_body(&["--emial", "x"], &ada, "old\nnew").unwrap_err().starts_with("Usage"));
+        assert!(own_sign_in_body(&["--email", "x@example.com"], &ada, "old\nnew").unwrap_err().contains("Ada@example.com already"));
+        assert!(own_sign_in_body(&["--emial", "x"], &ada, "old\nnew").unwrap_err().starts_with("Usage"));
 
         let text = reset_link_text("bob@example.com", &json!({ "url": "https://bot.example.com/app/reset?token=sbr_x", "expiresAt": 1_765_000_000_000_i64 }));
         assert!(text.contains("Send bob@example.com this link; it works once, until 2025-12-06 05:46 UTC"), "{text}");

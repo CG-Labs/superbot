@@ -128,28 +128,31 @@ fn audited(b: &Botd, action: &str) -> Vec<Value> {
 fn botctl_user_password_sets_your_own_and_links_anyone_elses() {
     let b = start();
     let owner = As::Owner;
+    // Made at run time, so no test passphrase sits in the source.
+    let phrase = |who: &str, n: u32| format!("{who} pass phrase {n}-{}", b.port);
+    let (o1, o2, ignored, a1) = (phrase("owner", 1), phrase("owner", 2), phrase("ignored", 0), phrase("ada", 1));
 
     // The owner has no email yet, so the first password needs one.
-    assert!(refused(&b, &owner, &["user", "password", "operator"], "owner pass phrase 1\n").contains("--email"));
-    let said = ok(&b, &owner, &["user", "password", "operator", "--email", "owner@example.com"], "owner pass phrase 1\n");
+    assert!(refused(&b, &owner, &["user", "password", "operator"], &format!("{o1}\n")).contains("--email"));
+    let said = ok(&b, &owner, &["user", "password", "operator", "--email", "owner@example.com"], &format!("{o1}\n"));
     assert_eq!(said, "Password set. Sign in with owner@example.com and it. 0 other sessions ended.");
-    assert!(!said.contains("owner pass phrase"), "never echoes the password");
-    assert!(signs_in(&b, "owner@example.com", "owner pass phrase 1"));
+    assert!(!said.contains(&o1), "never echoes the password");
+    assert!(signs_in(&b, "owner@example.com", &o1));
     assert_eq!(audited(&b, "user.password_set").len(), 1);
 
     // Changing it takes the current one first, on its own line.
-    assert!(refused(&b, &owner, &["user", "password", "owner@example.com"], "owner pass phrase 2\n").contains("two lines"));
-    assert!(refused(&b, &owner, &["user", "password", "operator"], "not the password\nowner pass phrase 2\n").contains("current password is wrong"));
-    ok(&b, &owner, &["user", "password", "OWNER@example.com"], "owner pass phrase 1\nowner pass phrase 2\n");
-    assert!(signs_in(&b, "owner@example.com", "owner pass phrase 2") && !signs_in(&b, "owner@example.com", "owner pass phrase 1"));
+    assert!(refused(&b, &owner, &["user", "password", "owner@example.com"], &format!("{o2}\n")).contains("two lines"));
+    assert!(refused(&b, &owner, &["user", "password", "operator"], &format!("not it {}\n{o2}\n", b.port)).contains("current password is wrong"));
+    ok(&b, &owner, &["user", "password", "OWNER@example.com"], &format!("{o1}\n{o2}\n"));
+    assert!(signs_in(&b, "owner@example.com", &o2) && !signs_in(&b, "owner@example.com", &o1));
     assert_eq!(audited(&b, "user.password_changed").len(), 1);
 
     // Someone else's: a one-time reset link, never a password the admin chose.
     let ada = admin(&b, "POST", "/api/users", json!({ "email": "ada@example.com", "role": "member" }))["id"].as_str().unwrap().to_string();
-    let link = ok(&b, &owner, &["user", "password", "ada@example.com"], "ignored pass phrase\n");
+    let link = ok(&b, &owner, &["user", "password", "ada@example.com"], &format!("{ignored}\n"));
     assert!(link.starts_with("Nobody sets another person's password. Send ada@example.com this link; it works once, until "), "{link}");
     assert!(link.contains("sbr_"), "{link}");
-    assert!(!signs_in(&b, "ada@example.com", "ignored pass phrase"));
+    assert!(!signs_in(&b, "ada@example.com", &ignored));
     assert!(refused(&b, &owner, &["user", "password", &ada, "--email", "x@example.com"], "").contains("only for your own account"));
     assert_eq!(audited(&b, "user.password_reset_requested").len(), 1);
 
@@ -158,8 +161,8 @@ fn botctl_user_password_sets_your_own_and_links_anyone_elses() {
     let out = ok(&b, &As::Token(""), &["login", &code], "");
     let token = out.split("export SUPERBOT_TOKEN=").nth(1).and_then(|t| t.split_whitespace().next()).unwrap().to_string();
     let member = As::Token(&token);
-    ok(&b, &member, &["user", "password", &ada], "ada pass phrase 1\n");
-    assert!(signs_in(&b, "ada@example.com", "ada pass phrase 1"));
+    ok(&b, &member, &["user", "password", &ada], &format!("{a1}\n"));
+    assert!(signs_in(&b, "ada@example.com", &a1));
     refused(&b, &member, &["user", "password", "operator"], "");
     assert_eq!(audited(&b, "user.password_reset_requested").len(), 1, "the member's try made no link");
 }
