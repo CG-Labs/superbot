@@ -291,3 +291,23 @@ async fn an_admin_disabled_signup_stays_off_after_its_verify_link() {
         assert_eq!(sign_in(port, email, &pw(0)).await.0, 401);
     }
 }
+
+#[tokio::test]
+async fn smtp_without_a_public_url_mails_no_account_links() {
+    let outbox = Arc::new(Outbox::default());
+    let mailer = outbox.clone() as Arc<dyn Mailer>;
+    let (port, _, _, _) = serve_app_with(move |a| {
+        let mut acc = Accounts { signup: Signup::Open, ..Accounts::default() };
+        assert!(acc.set_mail(Some(mailer.clone()), None).is_some(), "it warns");
+        a.accounts = acc;
+    })
+    .await;
+    let (_, res) = call(port, "GET", "/api/auth/options", "", "").await;
+    assert_eq!(parse(&res)["email"], json!(false), "{res}");
+    let (code, res) = post(port, "/api/auth/signup", "", json!({ "name": "Ada", "email": "ada@example.com", "password": pw(0) })).await;
+    assert_eq!((code, res["status"].as_str()), (202, Some("pending")), "an admin approves instead: {res}");
+    let (code, res) = post(port, "/api/auth/password/forgot", "", json!({ "email": "ada@example.com" })).await;
+    assert_eq!((code, res["emailed"].as_bool()), (202, Some(false)), "{res}");
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(outbox.0.lock().unwrap().iter().all(|m| !m.body.contains("#token=")), "no relative links go out");
+}

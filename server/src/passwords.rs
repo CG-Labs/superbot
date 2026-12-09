@@ -140,6 +140,18 @@ impl Accounts {
         )
     }
 
+    /// Wires SMTP and the public address. Mailed links must be absolute, so with SMTP but no
+    /// address, email is off for accounts: sign-ups wait for an admin and admins hand over
+    /// reset links. Returns the warning to log then.
+    pub fn set_mail(&mut self, mailer: Option<Arc<dyn Mailer>>, base: Option<String>) -> Option<&'static str> {
+        let base = base.map(|b| b.trim().trim_end_matches('/').to_string()).filter(|b| b.starts_with("https://") || b.starts_with("http://"));
+        let warn = (mailer.is_some() && base.is_none())
+            .then_some("Accounts: SMTP is set but PUBLIC_URL isn't, so account emails are off: sign-ups wait for an admin, and admins hand over reset links. Set PUBLIC_URL.");
+        self.mailer = mailer.filter(|_| base.is_some());
+        self.base = base;
+        warn
+    }
+
     fn link(&self, page: &str, token: &str) -> String {
         format!("{}/app/{page}#token={token}", self.base.as_deref().unwrap_or(""))
     }
@@ -709,5 +721,18 @@ mod tests {
         assert!(Accounts::from_env(&env(&[("ACCOUNT_SIGNUP_DOMAINS", "nodot")])).is_err());
         assert!(!Accounts::from_env(&env(&[("PASSWORD_SIGNIN", "0")])).unwrap().email_signin);
         assert!(Accounts::from_env(&env(&[("PASSWORD_SIGNIN", "sometimes")])).is_err());
+    }
+    #[test]
+    fn mail_needs_an_address_for_its_links() {
+        let mailer = || Some(Arc::new(crate::billing_mail::fake::Mailer::default()) as Arc<dyn Mailer>);
+        let mut a = Accounts::default();
+        assert!(a.set_mail(mailer(), None).is_some());
+        assert!(a.mailer.is_none() && a.base.is_none());
+        assert!(a.set_mail(mailer(), Some("bot.example.com".into())).is_some(), "no scheme, no link");
+        assert!(a.mailer.is_none());
+        assert!(a.set_mail(mailer(), Some("https://bot.example.com/".into())).is_none());
+        assert!(a.mailer.is_some());
+        assert_eq!(a.link("reset", "t"), "https://bot.example.com/app/reset#token=t");
+        assert!(a.set_mail(None, None).is_none(), "no SMTP, nothing to warn about");
     }
 }

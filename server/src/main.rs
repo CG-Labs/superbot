@@ -520,8 +520,10 @@ async fn main() {
         billing::Billing::configured(&startup_store, &|k| env(k, ""), testing).unwrap_or_else(|e| exit(format!("Billing: {e}")));
     let notifier = notify::Notifier::from_env(&|k| env(k, ""), sessions).unwrap_or_else(|e| exit(format!("Notifications: {e}")));
     let mut accounts = passwords::Accounts::from_env(&|k| env(k, "")).unwrap_or_else(|e| exit(format!("Accounts: {e}")));
-    accounts.mailer = notifier.smtp.clone().map(|s| Arc::new(s) as Arc<dyn billing_mail::Mailer>);
-    accounts.base = notifier.links.base.clone();
+    let mailer = notifier.smtp.clone().map(|s| Arc::new(s) as Arc<dyn billing_mail::Mailer>);
+    if let Some(warn) = accounts.set_mail(mailer, notifier.links.base.clone().or_else(|| sso.public_url().map(str::to_owned))) {
+        log_warn!("{warn}");
+    }
     log_info!("Accounts: {}.", accounts.describe());
     let (billing_mail, plan_mail_said) = billing_mail::configured(&|k| env(k, ""), payments.enabled(), notifier.smtp.as_ref(), notifier.links.base.as_deref())
         .unwrap_or_else(|e| exit(format!("Billing emails: {e}")));
