@@ -2966,15 +2966,15 @@ fn sign_up(a: &Auth, app: &AppState, source: &Source, p: &Provider, c: &Claims) 
     Ok(user)
 }
 
-/// A link ticket's sign-in: adds the identity to the account that asked for the ticket, then
-/// signs in as it. Someone else's identity is refused (`sso_identity_taken`), and so is a
-/// ticket made before the account's password last changed.
 /// Whether this browser's session cookie is a live session of `user_id`.
 fn browser_is(a: &Auth, headers: &HeaderMap, user_id: &str, at: i64) -> bool {
     let (Some(app), Some(token)) = (a.app.as_ref(), users::cookie_token(headers)) else { return false };
     app.db.live_session(&users::hash(&token), at, a.sessions.idle_ms, a.sessions.max_ms).is_some_and(|(_, u)| u.id == user_id)
 }
 
+/// A link ticket's sign-in: adds the identity to the account that asked for the ticket, then
+/// signs in as it. Someone else's identity is refused (`sso_identity_taken`), and so is a
+/// ticket made before the account's password last changed.
 fn link_own(a: &Auth, app: &AppState, source: &Source, p: &Provider, user_id: &str, started: i64, c: &Claims) -> Result<User, (&'static str, &'static str)> {
     let user = app.db.user(user_id).filter(|u| u.active() && !u.service).ok_or(("user_disabled", "sso_not_allowed"))?;
     if app.db.password_account(&user.id).set_at.is_some_and(|t| t > started) {
@@ -3064,13 +3064,15 @@ pub fn redeem(a: &Auth, source: Source, code: &str, verifier: &str, cookie: bool
     // A code outliving the IdP's session limit (ADR 0225) makes no session.
     let h = h.filter(|h| h.expires > at && h.lifetime.ends.is_none_or(|e| e > at) && crate::same(s256(verifier).as_bytes(), h.challenge.as_bytes()));
     // Looked up again: an admin may have unlinked the identity or disabled the user since.
+    let mut link_refused = None;
     let found = h.and_then(|h| {
         if let Some(started) = h.link {
             let p = a.sso.provider(&h.provider)?;
             return match link_own(a, app, &source, p, &h.user_id, started, &h.claims) {
                 Ok(user) => Some((user, h)),
-                Err((reason, _)) => {
+                Err((reason, code)) => {
                     failed(a, &source, &h.provider, reason, Some(&h.claims), json!({}));
+                    link_refused = Some(code);
                     None
                 }
             };
@@ -3080,6 +3082,15 @@ pub fn redeem(a: &Auth, source: Source, code: &str, verifier: &str, cookie: bool
     });
     let Some((user, h)) = found else {
         drop(handoffs);
+        // Trying again can't fix these, so they say what's wrong.
+        let refused = match link_refused {
+            Some(code @ "sso_identity_taken") => Some((StatusCode::CONFLICT, code, "That sign-in already belongs to another SuperBot account. Sign in with it to use that account, or remove it there first.")),
+            Some(code @ "sso_not_allowed") => Some((StatusCode::FORBIDDEN, code, "Your SuperBot account is disabled.")),
+            _ => None,
+        };
+        if let Some((status, code, msg)) = refused {
+            return (status, Json(json!({ "error": msg, "code": code }))).into_response();
+        }
         a.limiter.fail(&ip, at);
         a.login_failed(&source, "sso", Some("bad_handoff"));
         return ApiError(StatusCode::UNAUTHORIZED, "That sign-in expired or was already used. Try again.".into()).into_response();

@@ -158,6 +158,14 @@ async fn a_link_sent_to_someone_else_links_nothing() {
     let (code, res) = call(port, "POST", "/api/auth/login", "", &json!({ "sso": code_of(&head), "verifier": verifier }).to_string()).await;
     assert_eq!(code, 200, "{res}");
     assert_eq!(app.db.identities(&attacker).len(), 1);
+
+    // Someone else's app linking that identity is told it's taken, not to try again.
+    let theirs = parse(&call(port, "POST", "/api/me/identities/link", &victim, &json!({ "provider": id }).to_string()).await.1)["ticket"].as_str().unwrap().to_string();
+    let start = format!("/api/auth/sso/{id}/start?link={theirs}&session=token&redirect=superbot%3A%2F%2Fauth&challenge={}&state=s1", s256(&verifier));
+    let (path, _) = to_callback(port, &start).await;
+    let (_, head, _) = call_with(port, "GET", &path, "", "", "").await;
+    let (code, res) = call(port, "POST", "/api/auth/login", "", &json!({ "sso": code_of(&head), "verifier": verifier }).to_string()).await;
+    assert_eq!((code, parse(&res)["code"].as_str()), (409, Some("sso_identity_taken")), "{res}");
 }
 
 /// A bearer session for `uid`, made `ago_ms` ago.
