@@ -119,11 +119,13 @@ fn caller(app: &crate::App, k: ApiKey, at: i64) -> Result<Caller, &'static str> 
 
 /// The routes about credentials and sign-in, anyone's, under /api: `_` is any one segment,
 /// a trailing `**` any rest. A test keeps every route naming one in here.
-const SIGN_IN_ROUTES: [&[&str]; 23] = [
+const SIGN_IN_ROUTES: [&[&str]; 25] = [
     &["auth", "**"],
     &["me", "password"],
     &["me", "identities"],
     &["me", "identities", "_"],
+    &["me", "sessions"],
+    &["me", "sessions", "_"],
     &["me", "api-keys"],
     &["me", "api-keys", "_"],
     &["me", "api-keys", "_", "rotate"],

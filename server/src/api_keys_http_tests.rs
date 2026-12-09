@@ -71,6 +71,8 @@ async fn a_key_cant_manage_keys_change_the_password_or_touch_sign_in() {
     assert_eq!(call(port, "DELETE", &format!("/api/me/api-keys/{id}"), &key, "").await.0, 403);
     assert_eq!(call(port, "PUT", "/api/me/password", &key, &json!({ "password": "correct horse battery" }).to_string()).await.0, 403);
     assert_eq!(post(port, "/api/auth/mfa/enroll", &key, json!({})).await.0, 403);
+    assert_eq!(call(port, "GET", "/api/me/sessions", &key, "").await.0, 403);
+    assert_eq!(call(port, "DELETE", "/api/me/sessions/s1", &key, "").await.0, 403);
     assert_eq!(me(port, &key).await, 200);
 }
 
