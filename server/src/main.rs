@@ -530,8 +530,8 @@ async fn main() {
         log_warn!("{warn}");
     }
     log_info!("Accounts: {}.", accounts.describe());
-    let api_keys = api_keys::Settings::from_env(&|k| env(k, "")).unwrap_or_else(|e| exit(format!("API keys: {e}")));
-    log_info!("API keys: {}.", api_keys.describe());
+    let expiry = api_keys::Settings::from_env(&|k| env(k, "")).unwrap_or_else(|e| exit(format!("API keys: {e}")));
+    log_info!("API keys: {}.", expiry.describe());
     let (billing_mail, plan_mail_said) = billing_mail::configured(&|k| env(k, ""), payments.enabled(), notifier.smtp.as_ref(), notifier.links.base.as_deref())
         .unwrap_or_else(|e| exit(format!("Billing emails: {e}")));
     let plans = plans::Settings::from_env(&|k| env(k, ""), payments.enabled(), payments.checkout_enabled(), signups.enabled)
@@ -865,7 +865,7 @@ async fn main() {
         mfa: mfa::Mfa::with_policy(mfa_pinned),
         watch: signin_watch::Watch::new(signin_alerts),
         accounts,
-        api_keys,
+        api_keys: expiry,
         ..Auth::new(Some(app.clone()))
     });
     log_info!("Control plane: {}.", auth_state.machines.describe());

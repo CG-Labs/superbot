@@ -796,7 +796,7 @@ fn api_keys_request(rest: &[&str]) -> Result<(&'static str, String, Option<Strin
     })
 }
 
-fn api_key_created(v: &Value) -> String {
+fn made_once(v: &Value) -> String {
     format!(
         "API key \"{}\" made. It is shown only once:\n\n  {}\n\nUse it with botctl login --key, or as \"Authorization: Bearer <key>\".",
         v["label"].as_str().unwrap_or_default(),
@@ -2959,7 +2959,7 @@ fn run(args: &[String]) -> Result<String, String> {
             let (method, path, body) = api_keys_request(rest)?;
             let res = api(Cred::Operator, method, &path, body)?;
             match rest {
-                ["create", ..] => Ok(api_key_created(&serde_json::from_str(&res).map_err(|e| e.to_string())?)),
+                ["create", ..] => Ok(made_once(&serde_json::from_str(&res).map_err(|e| e.to_string())?)),
                 _ => Ok(pretty(res)),
             }
         }
@@ -4860,7 +4860,7 @@ mod tests {
         let me = json!({ "user": { "name": "Ana" }, "role": "member", "apiKey": { "label": "CI", "readOnly": true } });
         let out = key_signed_in(&me, "sbk_x");
         assert!(out.contains("Ana (member)") && out.contains("\"CI\", read-only") && out.ends_with("export SUPERBOT_TOKEN=sbk_x"), "{out}");
-        assert!(api_key_created(&json!({ "label": "CI", "key": "sbk_y" })).contains("\n  sbk_y\n"));
+        assert!(made_once(&json!({ "label": "CI", "key": "sbk_y" })).contains("\n  sbk_y\n"));
     }
 
     #[test]

@@ -244,10 +244,10 @@ async fn a_key_cant_mint_credentials_or_change_anyones_sign_in() {
         ("PUT", "/api/auth/mfa/policy".into(), "{}"),
         ("POST", "/api/auth/logout".into(), ""),
     ];
-    for (m, path, body) in routes {
+    for (i, (m, path, body)) in routes.into_iter().enumerate() {
         let (code, res) = call(port, m, &path, &key, body).await;
-        assert_eq!(code, 403, "{m} {path}: {res}");
-        assert!(res.contains("sign in to the app"), "{m} {path}: {res}");
+        assert_eq!(code, 403, "route {i}: {res}");
+        assert!(res.contains("sign in to the app"), "route {i}: {res}");
     }
     assert_eq!(call(port, "GET", &format!("/api/users/{uid}"), &key, "").await.0, 200, "the rest of what its owner may do");
     for name in ["PASSWORD", "AUTH", "TOKENS"] {
