@@ -40,7 +40,7 @@ afterEach(() => {
 
 describe("serverAddress", () => {
   it.each([
-    ["bot.semtex.com", "https://bot.semtex.com"],
+    ["bot.example.com", "https://bot.example.com"],
     ["  Bot.Example.com/ ", "https://bot.example.com"],
     ["bot.example.com:8443/superbot/", "https://bot.example.com:8443/superbot"],
     ["http://bot.lan:3000", "http://bot.lan:3000"],

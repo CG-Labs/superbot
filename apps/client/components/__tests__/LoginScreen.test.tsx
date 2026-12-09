@@ -142,13 +142,13 @@ describe("the first run", () => {
   it("skips the step on the web build a server serves, and names that server", async () => {
     mockStore.clear();
     Platform.OS = "web";
-    (defaultServerUrl as jest.Mock).mockReturnValue("https://bot.semtex.example");
+    (defaultServerUrl as jest.Mock).mockReturnValue("https://bot.example.com");
     serve();
     await render(<LoginScreen />);
     expect(await screen.findByLabelText("Email")).toBeOnTheScreen();
-    expect(screen.getByText("bot.semtex.example")).toBeOnTheScreen();
+    expect(screen.getByText("bot.example.com")).toBeOnTheScreen();
     expect(screen.queryByText("Where is your SuperBot?")).not.toBeOnTheScreen();
-    expect(calls[0].url).toBe("https://bot.semtex.example/api/auth/options");
+    expect(calls[0].url).toBe("https://bot.example.com/api/auth/options");
   });
 });
 
@@ -388,11 +388,11 @@ describe("verifying an email", () => {
 
   it("trusts the page's own server on the web build it serves", async () => {
     Platform.OS = "web";
-    (defaultServerUrl as jest.Mock).mockReturnValue("https://bot.semtex.example");
+    (defaultServerUrl as jest.Mock).mockReturnValue("https://bot.example.com");
     serve({ routes: { "/api/auth/verify": { body: { ok: true } } } });
     await render(<LoginScreen start={{ step: "verify", token: "sbv_abc12345" }} />);
     expect(await screen.findByText("Your email is verified")).toBeOnTheScreen();
-    expect(posted("/api/auth/verify")[0].url).toBe("https://bot.semtex.example/api/auth/verify");
+    expect(posted("/api/auth/verify")[0].url).toBe("https://bot.example.com/api/auth/verify");
   });
 
   it("says when the link has expired", async () => {
