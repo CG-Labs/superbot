@@ -2924,6 +2924,9 @@ fn sign_up(a: &Auth, app: &AppState, source: &Source, p: &Provider, c: &Claims) 
     if email.as_deref().is_some_and(|e| app.db.find_user_any(e).is_some()) {
         return Err(("email_taken", "sso_email_in_use"));
     }
+    if acc.per_ip.hit(source.ip.as_deref().unwrap_or(""), db::now()).is_some() {
+        return Err(("signup_rate_limited", "sso_too_many"));
+    }
     let name = c.name.clone().or_else(|| email.clone()).unwrap_or_else(|| format!("{} user", p.label));
     let new = NewIdentity { provider: &p.id, issuer: &c.issuer, subject: &c.subject, tenant: c.tenant.as_deref(), email: email.as_deref(), created_by: Some("signup") };
     let wait = acc.signup == Signup::Approval;
