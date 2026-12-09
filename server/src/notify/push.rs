@@ -162,20 +162,23 @@ pub struct Push {
     pub sessions: SessionConfig,
     pub per_hour: usize,
     pub routine_window: Duration,
+    /// This server's address, sent in every push so an app with several servers opens the
+    /// one it came from (ADR 0353).
+    pub server: Option<String>,
     sent: Mutex<HashMap<String, VecDeque<Instant>>>,
     routines: Mutex<Throttle>,
 }
 
 impl Push {
     pub fn new(provider: Box<dyn Provider>, sessions: SessionConfig) -> Push {
-        Push { provider, sessions, per_hour: PER_HOUR, routine_window: ROUTINE_WINDOW, sent: Mutex::default(), routines: Mutex::default() }
+        Push { provider, sessions, per_hour: PER_HOUR, routine_window: ROUTINE_WINDOW, server: None, sent: Mutex::default(), routines: Mutex::default() }
     }
 
     /// `PUSH_PROVIDER`: unset or `off` (the default) leaves push off.
     pub fn from_env(var: &dyn Fn(&str) -> String, sessions: SessionConfig) -> Result<Option<Push>, String> {
         match var(PROVIDER).trim().to_ascii_lowercase().as_str() {
             "" | "off" => Ok(None),
-            "expo" => Ok(Some(Push::new(Box::new(Expo::new(EXPO_URL)), sessions))),
+            "expo" => Ok(Some(Push { server: crate::billing::public_url(var).ok(), ..Push::new(Box::new(Expo::new(EXPO_URL)), sessions) })),
             other => Err(format!("{PROVIDER} must be expo or off, not \"{other}\"")),
         }
     }
@@ -230,6 +233,11 @@ impl Push {
             }
         }
         let to: Vec<&PushDevice> = devices.iter().filter(|d| users.contains(&d.user_id.as_str())).collect();
+        let mut data = data.clone();
+        if let (Some(server), Some(o)) = (&self.server, data.as_object_mut()) {
+            o.insert("server".into(), json!(server));
+        }
+        let data = &data;
         let msgs: Vec<Message> = to.iter().map(|d| Message { to: d.token.clone(), title: title.into(), body: body.into(), data: data.clone() }).collect();
         let tickets = if msgs.is_empty() { Vec::new() } else { self.provider.send(&msgs).await };
         let mut s = Sent::default();
@@ -550,6 +558,24 @@ mod tests {
         assert!(!p.allow("a", t0), "the third in the hour is dropped");
         assert!(p.allow("b", t0), "per person");
         assert!(p.allow("a", t0 + HOUR), "the hour moves on");
+    }
+
+    #[tokio::test]
+    async fn pushes_name_the_server_they_come_from() {
+        let rec = fake::Recorder::default();
+        let sent = rec.sent.clone();
+        let env = |k: &str| match k {
+            PROVIDER => "expo".to_string(),
+            "PUBLIC_URL" => "https://bot.example.com".to_string(),
+            _ => String::new(),
+        };
+        let server = Push::from_env(&env, SessionConfig::default()).unwrap().unwrap().server;
+        assert_eq!(server.as_deref(), Some("https://bot.example.com"));
+        let p = Push { server, ..Push::new(Box::new(rec), SessionConfig::default()) };
+        let d = PushDevice { id: "d1".into(), user_id: "u1".into(), provider: "expo".into(), token: "ExponentPushToken[t1]".into(), platform: "ios".into(), approvals: true, routines: true, created_at: 0, updated_at: 0 };
+        p.send(&[d], "t", "b", &json!({ "type": "approval", "approvalId": "a1" })).await;
+        let data = &sent.lock().unwrap()[0].data;
+        assert_eq!((data["server"].as_str(), data["approvalId"].as_str()), (Some("https://bot.example.com"), Some("a1")));
     }
 
     #[test]
