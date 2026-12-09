@@ -627,7 +627,13 @@ pub async fn put_mine(State(app): State<AppState>, Extension(a): Extension<Arc<A
         app.db.record(&by.event("user.updated").target("user", &user.id).details(json!({ "email": email, "reason": "added with a password" })));
     }
     let h = hash_blocking(password).await?;
-    app.db.set_password(&user.id, &h);
+    let written = match &had {
+        Some(old) => app.db.replace_password(&user.id, old, &h),
+        None => app.db.add_first_password(&user.id, &h),
+    };
+    if !written {
+        return Ok(coded(StatusCode::CONFLICT, "Your password changed meanwhile. Sign in again and retry.", "password_changed"));
+    }
     app.db.forget_account_tokens_for(&user.id, TokenPurpose::Reset);
     a.mfa.forget_user(&user.id);
     let mut ended = 0;

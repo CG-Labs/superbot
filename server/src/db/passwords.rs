@@ -97,6 +97,18 @@ impl Db {
         self.c().execute("UPDATE user_passwords SET hash = ?3, set_at = ?4 WHERE user_id = ?1 AND hash = ?2", params![user_id, old, hash, now()]).is_ok_and(|n| n == 1)
     }
 
+    /// Sets a first password only if the account still has none: false if one came meanwhile.
+    pub fn add_first_password(&self, user_id: &str, hash: &str) -> bool {
+        self.c()
+            .execute(
+                "INSERT INTO user_passwords (user_id, hash, set_at)
+                 SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM users WHERE id = ?1 AND erased_at IS NULL)
+                 ON CONFLICT(user_id) DO UPDATE SET hash = ?2, set_at = ?3 WHERE user_passwords.hash IS NULL",
+                params![user_id, hash, now()],
+            )
+            .is_ok_and(|n| n == 1)
+    }
+
     /// A self-made account: the user row, its password and what it still has to do, in one
     /// go. A `pending` or `unverified` one is off and takes no seat until an admin turns it
     /// on or its email is confirmed, so addresses nobody owns can't fill the seats.
@@ -226,6 +238,17 @@ mod tests {
 
     fn db(tag: &str) -> Db {
         Db::open(&temp_path(tag).join("app.sqlite")).unwrap()
+    }
+
+    #[test]
+    fn password_writes_lose_to_a_change_made_meanwhile() {
+        let db = db("pw-cas");
+        let u = db.create_user(None, Some("ada@example.com"), "Ada", Role::Member).unwrap();
+        assert!(db.add_first_password(&u.id, "h1"));
+        assert!(!db.add_first_password(&u.id, "h2"), "a first password only goes where there is none");
+        assert!(db.replace_password(&u.id, "h1", "h3"));
+        assert!(!db.replace_password(&u.id, "h1", "h4"), "a change checked against the old hash loses");
+        assert_eq!(db.password_account(&u.id).hash.as_deref(), Some("h3"));
     }
 
     #[test]
