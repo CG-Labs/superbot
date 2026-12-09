@@ -70,8 +70,8 @@ Restart botd. The log says `SSO: entra (Microsoft, entra), ready`. The web sign-
 
 | Variable | Default | Meaning |
 |----------|---------|---------|
-| `SSO_PROVIDERS` | (off) | Provider ids, comma separated. `entra` is an Entra provider unless `SSO_ENTRA_TYPE` says otherwise. |
-| `SSO_PUBLIC_URL` | (required) | The https address people open SuperBot at, no path. Loopback may use http. |
+| `SSO_PROVIDERS` | (by credentials) | Provider ids, comma separated. `entra` is an Entra provider unless `SSO_ENTRA_TYPE` says otherwise. Unset: `entra`, `google`, `github` and `apple` are each on once their `SSO_<ID>_CLIENT_ID` is set; one set up only partly stays off with a warning instead of stopping botd ([ADR 0353](../adr/0353-account-first-sign-in-and-several-servers.md)). |
+| `SSO_PUBLIC_URL` | `PUBLIC_URL` | The https address people open SuperBot at, no path. Loopback may use http. Required for SSO, as this or `PUBLIC_URL`. |
 | `SSO_ENTRA_CLIENT_ID` | (required) | Application (client) ID. |
 | `SSO_ENTRA_CLIENT_SECRET` | (required) | As above; env, `_FILE`, or `botctl secret set`. |
 | `SSO_ENTRA_TENANT` | `common` without `SSO_ENTRA_JIT_ROLE`, else required | Directory (tenant) ID, or `organizations` / `common` with `SSO_ENTRA_ALLOWED_TENANTS`. Without `SSO_ENTRA_JIT_ROLE`, `common`, `organizations` and `consumers` (personal accounts) need no allow-list: unknown people only get in through `ACCOUNT_SIGNUP` ([backend docs](../backend.md#email-and-password-accounts)). |
