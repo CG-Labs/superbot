@@ -16,6 +16,9 @@ let cookieA = false;
 /** When set, A's history requests wait until the test releases them. */
 let holdA: ((v: unknown) => void) | null = null;
 let holdingA = false;
+/** When set, B's `/api/state` waits until the test releases it. */
+let holdB: (() => void) | null = null;
+let holdingB = false;
 type Call = { url: string; method: string };
 let calls: Call[] = [];
 
@@ -45,6 +48,8 @@ beforeEach(() => {
   cookieA = false;
   holdingA = false;
   holdA = null;
+  holdingB = false;
+  holdB = null;
   calls = [];
   globalThis.fetch = jest.fn((url: string, init: RequestInit = {}) => {
     const origin = url.startsWith(A) ? A : B;
@@ -62,6 +67,9 @@ beforeEach(() => {
     }
     if (path === "/healthz" || path === "/api/auth/options") return respond(200, { ok: true });
     const ok = valid[origin].has(token);
+    if (origin === B && holdingB && path === "/api/state") {
+      return new Promise((r) => (holdB = () => r({ ok, status: ok ? 200 : 401, json: async () => (ok ? state("Bob") : {}) })));
+    }
     if (path === "/api/state") return ok ? respond(200, state(origin === A ? "Ada" : "Bob")) : respond(401, {});
     if (path === "/api/auth/me") return respond(ok ? 200 : 401, {});
     return respond(200, {});
@@ -256,4 +264,42 @@ it("puts the list back and says so when saving it fails", async () => {
   expect((error as Error).message).toBe("Couldn't save your servers on this device. Try again.");
   expect(result.current.servers[0].name).toBe(a.name);
   await unmount();
+});
+
+describe.each([
+  ["signing out of", "signOutServer"],
+  ["removing", "removeServer"],
+] as const)("%s a server while it is still opening", (_what, action) => {
+  it("cancels that open, so its late answer neither reopens it nor brings it back", async () => {
+    store.set("superbot.server", A);
+    store.set("superbot.token", "sbs_a");
+    const { result, unmount } = await renderHook(() => useSuperBot(), { wrapper: SuperBotProvider });
+    await waitFor(() => expect(result.current.api?.baseUrl).toBe(A));
+    await act(() => result.current.login(B, "sbc_good"));
+    const a = result.current.servers.find((s) => s.url === A)!;
+    const b = result.current.servers.find((s) => s.url === B)!;
+    await act(() => result.current.switchServer(a.id));
+    expect(result.current.api?.baseUrl).toBe(A);
+
+    holdingB = true;
+    let opening: Promise<void> = Promise.resolve();
+    await act(async () => {
+      opening = result.current.switchServer(b.id);
+    });
+    await waitFor(() => expect(holdB).not.toBeNull());
+    await act(() => result.current[action](b.id));
+    // B still accepts the token: only the cancel keeps it from opening.
+    valid[B].add("sbs_b");
+    await act(async () => {
+      holdB?.();
+      await opening;
+    });
+
+    expect(result.current.api?.baseUrl).toBe(A);
+    expect(result.current.bots.map((x) => x.id)).toEqual(["Ada-bot"]);
+    expect(store.has(`superbot.token.${b.id}`)).toBe(false);
+    if (action === "removeServer") expect(servers().map((s) => s.url)).toEqual([A]);
+    else expect(servers().map((s) => s.url)).toEqual([A, B]);
+    await unmount();
+  });
 });

@@ -261,6 +261,8 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
   const openSeqRef = useRef(0);
   /** Servers signed out of while the app runs (normalised URLs): never reopened from a session left behind. */
   const signedOutRef = useRef(new Set<string>());
+  /** The server an open is waiting on, so signing out of it can cancel that open. */
+  const openingRef = useRef<string | null>(null);
   const openedRef = useRef(false);
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
@@ -516,13 +518,21 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
    * Opens a server in place of the one in use. Its session is checked first, so a
    * failure leaves the server in use as it was; then the old event stream closes.
    */
-  const openServer = async (client: SuperBotApi) => {
+  /** `saved`: a server from the list, which must still be there when its answer comes back. */
+  const openServer = async (client: SuperBotApi, saved: boolean) => {
     const seq = ++openSeqRef.current;
-    const state = await client.verify();
-    // A later switch or a sign-out came first: this one gives way.
-    if (seq !== openSeqRef.current) return null;
-    if (clientRef.current) reset();
-    return bootstrap(client, state);
+    const url = normalizeServerUrl(client.baseUrl);
+    openingRef.current = url;
+    try {
+      const state = await client.verify();
+      // A later switch, or signing out of or removing this server, came first: this one gives way.
+      if (seq !== openSeqRef.current || signedOutRef.current.has(url)) return null;
+      if (saved && !findByUrl(serverListRef.current, url)) return null;
+      if (clientRef.current) reset();
+      return bootstrap(client, state);
+    } finally {
+      if (openingRef.current === url && seq === openSeqRef.current) openingRef.current = null;
+    }
   };
 
   useEffect(() => {
@@ -572,9 +582,11 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
   }, [activeId, api]);
 
   const startSession = async (cfg: ServerConfig) => {
-    const state = await openServer(new SuperBotApi(cfg));
-    if (!state) return;
+    // Signing in again lifts this run's sign-out; signing out while this waits puts it back.
     signedOutRef.current.delete(normalizeServerUrl(cfg.baseUrl));
+    const client = new SuperBotApi(cfg);
+    const state = await openServer(client, false);
+    if (!state || !isLive(client)) return;
     await saveCredentials(cfg);
     await setCookieSignedOut(false);
     setSigningIn(null);
@@ -662,8 +674,9 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
       return;
     }
     try {
-      const state = await openServer(new SuperBotApi(cfg));
-      if (!state) return;
+      const client = new SuperBotApi(cfg);
+      const state = await openServer(client, true);
+      if (!state || !isLive(client)) return;
       setSigningIn(null);
       await noteServer(target.url, state.me, true).catch(() => {});
     } catch (err) {
@@ -709,7 +722,12 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
 
   /** Ends a server's session on this device first, then on the server, which may not answer. */
   const endServerSession = async (s: SavedServer) => {
-    signedOutRef.current.add(normalizeServerUrl(s.url));
+    const url = normalizeServerUrl(s.url);
+    signedOutRef.current.add(url);
+    if (openingRef.current === url) {
+      openSeqRef.current++;
+      openingRef.current = null;
+    }
     const cfg = await loadServerCredentials(serverStores(), s).catch(() => null);
     await clearServerCredentials(serverStores(), s).catch(() => {});
     if (cfg?.token) void new SuperBotApi(cfg).logout().catch(() => {});
