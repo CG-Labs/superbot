@@ -35,12 +35,36 @@ export function parseAuthOptions(raw: unknown): AuthOptions {
   };
 }
 
+/** How long finding a server may take before the app says it didn't answer. */
+export const SERVER_TIMEOUT_MS = 10_000;
+
+/** The server didn't answer in time. */
+export class ServerTimeout extends Error {
+  constructor(url: string) {
+    super(`${serverHost(url)} didn't answer in ${Math.round(SERVER_TIMEOUT_MS / 1000)} seconds. Check the address and your connection.`);
+    this.name = "ServerTimeout";
+  }
+}
+
+async function fetchWithin(url: string, base: string, timeoutMs: number): Promise<Response> {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), timeoutMs);
+  try {
+    return await fetch(url, { signal: ctl.signal });
+  } catch (err) {
+    throw ctl.signal.aborted ? new ServerTimeout(base) : err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * The server's sign-in options, or null when it is older than ADR 0353 and has no such
- * route. Throws when the server can't be reached at all.
+ * route. Throws when the server can't be reached at all, or `ServerTimeout` when it doesn't answer.
  */
-export async function fetchAuthOptions(baseUrl: string): Promise<AuthOptions | null> {
-  const res = await fetch(`${normalizeBaseUrl(baseUrl)}/api/auth/options`);
+export async function fetchAuthOptions(baseUrl: string, timeoutMs = SERVER_TIMEOUT_MS): Promise<AuthOptions | null> {
+  const base = normalizeBaseUrl(baseUrl);
+  const res = await fetchWithin(`${base}/api/auth/options`, base, timeoutMs);
   if (!res.ok) return null;
   const data = await res.json().catch(() => null);
   return data && typeof data === "object" ? parseAuthOptions(data) : null;
@@ -71,19 +95,19 @@ export function serverHost(url: string): string {
  * Checks there's a SuperBot server at a typed address before signing in to it. Servers
  * older than `/api/auth/options` are found by `/healthz`; their options are null.
  */
-export async function findServer(input: string): Promise<{ url: string; options: AuthOptions | null }> {
+export async function findServer(input: string, timeoutMs = SERVER_TIMEOUT_MS): Promise<{ url: string; options: AuthOptions | null }> {
   const url = serverAddress(input);
   if (!url) throw new Error("Enter your server's address, like bot.example.com.");
-  const missing = new Error(`Can't find a SuperBot server at ${serverHost(url)}.`);
   try {
-    const options = await fetchAuthOptions(url);
+    const options = await fetchAuthOptions(url, timeoutMs);
     if (options) return { url, options };
-    const health = await fetch(`${url}/healthz`);
+    const health = await fetchWithin(`${url}/healthz`, url, timeoutMs);
     if (health.ok) return { url, options: null };
-  } catch {
+  } catch (err) {
+    if (err instanceof ServerTimeout) throw err;
     // Unreachable, or not a server at all.
   }
-  throw missing;
+  throw new Error(`Can't find a SuperBot server at ${serverHost(url)}.`);
 }
 
 async function post(baseUrl: string, path: string, body: Record<string, string>): Promise<{ status: number; data: Record<string, unknown> | null }> {
@@ -136,6 +160,31 @@ export function linkToken(hash: string | null | undefined, query: string | strin
   const fromHash = hash?.includes("token=") ? new URLSearchParams(hash.replace(/^#/, "")).get("token") : null;
   const raw = fromHash ?? (Array.isArray(query) ? query[0] : query) ?? "";
   return /^[A-Za-z0-9_-]{8,512}$/.test(raw) ? raw : null;
+}
+
+/**
+ * A reset or verify link the server sent: `<PUBLIC_URL>/app/reset#token=…` or `/app/verify#token=…`.
+ * Opened in the app as a universal link, its origin names the server the token belongs to.
+ */
+export function serverLink(url: string): { step: "reset" | "verify"; server: string; token: string } | null {
+  const m = /^(https:\/\/[^/?#\s]+(?:\/[^?#\s]*?)??)\/(?:app\/)?(reset|verify)\/?(?:\?[^#]*)?(#.*)?$/i.exec(url.trim());
+  if (!m) return null;
+  const server = serverAddress(m[1]);
+  const token = linkToken(m[3], null);
+  return server && token ? { step: m[2].toLowerCase() as "reset" | "verify", server, token } : null;
+}
+
+// Set only from a link the system opened over https (see app/+native-intent.tsx), never from
+// a route's parameters, which any app or page could craft.
+let linkServer: { token: string; server: string } | null = null;
+
+export function noteLinkServer(token: string, server: string): void {
+  linkServer = { token, server };
+}
+
+/** The server named by the https link that carried `token`, if the app was opened with one. */
+export function linkServerFor(token: string | null): string | null {
+  return token && linkServer?.token === token ? linkServer.server : null;
 }
 
 // Not secret: the server picked on the first run, and the last email used on each server.

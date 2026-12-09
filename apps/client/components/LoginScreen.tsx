@@ -13,6 +13,7 @@ import {
   resendVerification,
   resetPassword,
   serverHost,
+  ServerTimeout,
   signUp,
   verifyEmail,
   type AuthOptions,
@@ -53,8 +54,11 @@ function servedByServer(): boolean {
 
 type Step = "server" | "signIn" | "signUp" | "inbox" | "pending" | "forgot" | "reset" | "verify" | "code";
 
-/** Where a reset or verify link (ADR 0353) starts, with the token it carried. */
-export type LinkStart = { step: "reset" | "verify"; token: string | null };
+/**
+ * Where a reset or verify link (ADR 0353) starts, with the token it carried and, when the link
+ * itself named it, its server. Without one, the person confirms the server before the token is sent.
+ */
+export type LinkStart = { step: "reset" | "verify"; token: string | null; server?: string | null };
 
 /**
  * Account-first sign-in (ADR 0353): the server, then sign in or create an account, with
@@ -67,7 +71,9 @@ export function LoginScreen({ inviteCode = null, start, onSignedIn }: { inviteCo
   const styles = useStyles();
   const t = useTheme();
   // undefined while the remembered server loads; null when there is none yet.
-  const [server, setServer] = useState<string | null | undefined>(() => (servedByServer() ? defaultServerUrl() : undefined));
+  const [server, setServer] = useState<string | null | undefined>(() => start?.server ?? (servedByServer() ? defaultServerUrl() : undefined));
+  // A link's token goes only to the server it came from: its own, the page's, or one the person confirmed.
+  const [confirmed, setConfirmed] = useState(() => !start || !!start.server || servedByServer());
   const [options, setOptions] = useState<AuthOptions | "legacy" | undefined>(undefined);
   const [legacyProviders, setLegacyProviders] = useState<SsoProvider[]>([]);
   const [step, setStep] = useState<Step>(start?.step ?? (inviteCode ? "code" : "signIn"));
@@ -91,7 +97,11 @@ export function LoginScreen({ inviteCode = null, start, onSignedIn }: { inviteCo
   useEffect(() => {
     if (server !== undefined) return;
     let live = true;
-    void rememberedServer().then((url) => live && setServer(url));
+    void rememberedServer().then((url) => {
+      if (!live) return;
+      setServer(url);
+      if (url) setAddress((cur) => cur || url);
+    });
     return () => {
       live = false;
     };
@@ -103,7 +113,10 @@ export function LoginScreen({ inviteCode = null, start, onSignedIn }: { inviteCo
     let live = true;
     setOptions(undefined);
     void fetchAuthOptions(server)
-      .catch(() => null)
+      .catch((err) => {
+        if (live && err instanceof ServerTimeout) setError({ text: err.message });
+        return null;
+      })
       .then((o) => {
         if (!live) return;
         setOptions(o ?? "legacy");
@@ -152,7 +165,7 @@ export function LoginScreen({ inviteCode = null, start, onSignedIn }: { inviteCo
   // A verify link checks itself as soon as the server is known.
   const verifyToken = start?.step === "verify" ? start.token : null;
   useEffect(() => {
-    if (!server || !verifyToken || verified !== null) return;
+    if (!server || !confirmed || !verifyToken || verified !== null) return;
     let live = true;
     verifyEmail(server, verifyToken)
       .then(() => live && setVerified(true))
@@ -164,7 +177,7 @@ export function LoginScreen({ inviteCode = null, start, onSignedIn }: { inviteCo
     return () => {
       live = false;
     };
-  }, [server, verifyToken, verified]);
+  }, [server, confirmed, verifyToken, verified]);
 
   const onVerify = () =>
     run(async () => {
@@ -219,20 +232,25 @@ export function LoginScreen({ inviteCode = null, start, onSignedIn }: { inviteCo
   const errorNotice = error ? <Notice tone="danger">{error.text}</Notice> : null;
   const infoNotice = info ? <Notice tone="info">{info}</Notice> : null;
 
-  if (!server || step === "server") {
+  if (!server || step === "server" || !confirmed) {
     const onContinue = () =>
       run(async () => {
         const found = await findServer(address);
         await rememberServer(found.url);
         if (found.url !== server) setEmail("");
         setServer(found.url);
+        setConfirmed(true);
         setStep(step === "server" ? returnTo : step);
       });
+    const fromLink = !confirmed;
     return (
-      <SignInFrame title="Where is your SuperBot?">
+      <SignInFrame
+        title={fromLink ? "Which SuperBot is this link from?" : "Where is your SuperBot?"}
+        subtitle={fromLink ? "The link only works on the server that sent it. Check the address before you go on." : undefined}
+      >
         <Field
           label="Server address"
-          hint="The address your admin gave you, like bot.example.com"
+          hint={fromLink ? "The server that emailed you the link, like bot.example.com" : "The address your admin gave you, like bot.example.com"}
           autoCapitalize="none"
           autoCorrect={false}
           keyboardType="url"
@@ -244,7 +262,7 @@ export function LoginScreen({ inviteCode = null, start, onSignedIn }: { inviteCo
         />
         {errorNotice}
         <PrimaryButton label="Continue" onPress={onContinue} busy={busy} disabled={!address.trim()} />
-        {server ? <TextButton label="Cancel" onPress={() => go(returnTo)} disabled={busy} /> : null}
+        {server && confirmed ? <TextButton label="Cancel" onPress={() => go(returnTo)} disabled={busy} /> : null}
       </SignInFrame>
     );
   }
@@ -252,7 +270,7 @@ export function LoginScreen({ inviteCode = null, start, onSignedIn }: { inviteCo
   const host = serverHost(server);
   const changeServer = () => {
     setReturnTo(step);
-    setAddress(host);
+    setAddress(server);
     go("server");
   };
   const serverLine = (

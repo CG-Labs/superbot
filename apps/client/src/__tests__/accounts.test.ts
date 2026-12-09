@@ -8,6 +8,8 @@ import {
   resetPassword,
   serverAddress,
   serverHost,
+  serverLink,
+  ServerTimeout,
   signUp,
   verifyEmail,
 } from "../accounts";
@@ -87,7 +89,7 @@ describe("findServer", () => {
     const found = await findServer("bot.example.com");
     expect(found.url).toBe("https://bot.example.com");
     expect(found.options?.signup).toBe("off");
-    expect(mock).toHaveBeenCalledWith("https://bot.example.com/api/auth/options");
+    expect(mock.mock.calls[0][0]).toBe("https://bot.example.com/api/auth/options");
   });
 
   it("finds an older server by its health check", async () => {
@@ -100,6 +102,31 @@ describe("findServer", () => {
     await expect(findServer("nope.example.com")).rejects.toThrow("Can't find a SuperBot server at nope.example.com.");
     server(() => ({ status: 404 }));
     await expect(findServer("blog.example.com")).rejects.toThrow("Can't find a SuperBot server at blog.example.com.");
+  });
+
+  it("gives up on a server that never answers, and says so", async () => {
+    const signals: AbortSignal[] = [];
+    globalThis.fetch = jest.fn(
+      (_url: string, init: RequestInit = {}) =>
+        new Promise((_, reject) => {
+          signals.push(init.signal as AbortSignal);
+          init.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+        }),
+    ) as unknown as typeof fetch;
+    const err = await findServer("slow.example.com", 10).catch((e) => e);
+    expect(err).toBeInstanceOf(ServerTimeout);
+    expect(err.message).toBe("slow.example.com didn't answer in 10 seconds. Check the address and your connection.");
+    expect(signals[0].aborted).toBe(true);
+    await expect(fetchAuthOptions("https://slow.example.com", 10)).rejects.toBeInstanceOf(ServerTimeout);
+  });
+
+  it("times out the health check too", async () => {
+    globalThis.fetch = jest.fn((url: string, init: RequestInit = {}) =>
+      url.endsWith("/api/auth/options")
+        ? Promise.resolve({ ok: false, status: 404, json: async () => ({}) })
+        : new Promise((_, reject) => init.signal?.addEventListener("abort", () => reject(new Error("aborted")))),
+    ) as unknown as typeof fetch;
+    await expect(findServer("old.example.com", 10)).rejects.toBeInstanceOf(ServerTimeout);
   });
 
   it("asks for an address it can read", async () => {
@@ -173,6 +200,20 @@ describe("accounts", () => {
     await expect(forgotPassword(BASE, "ada@example.com")).resolves.toEqual({ emailed: true });
     server(() => ({ status: 202, body: { emailed: false } }));
     await expect(forgotPassword(BASE, "ada@example.com")).resolves.toEqual({ emailed: false });
+  });
+});
+
+describe("serverLink", () => {
+  it("takes the server from the origin of a link the server sent", () => {
+    expect(serverLink("https://bot.example.com/app/verify#token=sbv_abc12345")).toEqual({ step: "verify", server: "https://bot.example.com", token: "sbv_abc12345" });
+    expect(serverLink("https://bot.example.com:8443/sb/app/reset#token=sbr_abc12345")).toEqual({ step: "reset", server: "https://bot.example.com:8443/sb", token: "sbr_abc12345" });
+  });
+
+  it("ignores other links, plain http, and links without a token", () => {
+    expect(serverLink("superbot://verify#token=sbv_abc12345")).toBeNull();
+    expect(serverLink("http://bot.example.com/app/verify#token=sbv_abc12345")).toBeNull();
+    expect(serverLink("https://bot.example.com/app/verify")).toBeNull();
+    expect(serverLink("https://bot.example.com/app/home")).toBeNull();
   });
 });
 

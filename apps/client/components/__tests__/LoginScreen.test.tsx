@@ -3,6 +3,7 @@ import { Platform } from "react-native";
 import { render, screen, userEvent, waitFor } from "@testing-library/react-native";
 import { LoginScreen, signInErrorMessage } from "../LoginScreen";
 import { defaultServerUrl, LOCAL_SERVER_URL } from "../../src/auth";
+import * as accounts from "../../src/accounts";
 import { ApiError, MfaRequired } from "../../src/api";
 import { themes } from "../../src/theme";
 
@@ -109,6 +110,13 @@ describe("the first run", () => {
     expect(mockStore.get(SERVER_KEY)).toBe("https://bot.example.com");
   });
 
+  it("names a server that doesn't answer in time on the sign-in screen", async () => {
+    serve();
+    jest.spyOn(accounts, "fetchAuthOptions").mockRejectedValueOnce(new accounts.ServerTimeout(LOCAL_SERVER_URL));
+    await render(<LoginScreen />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("127.0.0.1:3000 didn't answer in 10 seconds. Check the address and your connection.");
+  });
+
   it("says plainly when there's no server at the address", async () => {
     mockStore.clear();
     globalThis.fetch = jest.fn(async () => Promise.reject(new TypeError("Network request failed"))) as unknown as typeof fetch;
@@ -120,13 +128,13 @@ describe("the first run", () => {
     expect(screen.getByText("Where is your SuperBot?")).toBeOnTheScreen();
   });
 
-  it("goes back to the server step from Change server", async () => {
+  it("goes back to the server step from Change server, with the full saved address", async () => {
     serve();
     const user = userEvent.setup();
     await render(<LoginScreen />);
     await user.press(await screen.findByRole("button", { name: "Change server" }));
     expect(screen.getByText("Where is your SuperBot?")).toBeOnTheScreen();
-    expect(screen.getByLabelText("Server address")).toHaveDisplayValue("127.0.0.1:3000");
+    expect(screen.getByLabelText("Server address")).toHaveDisplayValue(LOCAL_SERVER_URL);
     await user.press(screen.getByText("Cancel"));
     expect(screen.getByText("Sign in to SuperBot")).toBeOnTheScreen();
   });
@@ -312,7 +320,7 @@ describe("forgot and reset", () => {
     serve({ routes: { "/api/auth/password/reset": { body: { ok: true } } } });
     const onSignedIn = jest.fn();
     const user = userEvent.setup();
-    await render(<LoginScreen start={{ step: "reset", token: "sbr_abc12345" }} onSignedIn={onSignedIn} />);
+    await render(<LoginScreen start={{ step: "reset", token: "sbr_abc12345", server: LOCAL_SERVER_URL }} onSignedIn={onSignedIn} />);
     expect(await screen.findByText("Choose a new password")).toBeOnTheScreen();
     await user.type(screen.getByLabelText("Email"), "ada@example.com");
     await user.type(screen.getByLabelText("New password"), "a brand new password");
@@ -331,7 +339,7 @@ describe("forgot and reset", () => {
 
   it("explains a reset link without a token", async () => {
     serve();
-    await render(<LoginScreen start={{ step: "reset", token: null }} />);
+    await render(<LoginScreen start={{ step: "reset", token: null, server: LOCAL_SERVER_URL }} />);
     expect(await screen.findByText("This reset link isn't valid. Ask for a new one.")).toBeOnTheScreen();
   });
 });
@@ -340,16 +348,56 @@ describe("verifying an email", () => {
   it("checks the link and offers to sign in", async () => {
     serve({ routes: { "/api/auth/verify": { body: { ok: true } } } });
     const user = userEvent.setup();
-    await render(<LoginScreen start={{ step: "verify", token: "sbv_abc12345" }} />);
+    await render(<LoginScreen start={{ step: "verify", token: "sbv_abc12345", server: LOCAL_SERVER_URL }} />);
     expect(await screen.findByText("Your email is verified")).toBeOnTheScreen();
     expect(posted("/api/auth/verify")[0].body).toEqual({ token: "sbv_abc12345" });
     await user.press(screen.getByText("Sign in"));
     expect(screen.getByText("Sign in to SuperBot")).toBeOnTheScreen();
   });
 
+  it("sends the token only to the server the link came from", async () => {
+    serve({ routes: { "/api/auth/verify": { body: { ok: true } } } });
+    await render(<LoginScreen start={{ step: "verify", token: "sbv_abc12345", server: "https://bot.example.com" }} />);
+    expect(await screen.findByText("Your email is verified")).toBeOnTheScreen();
+    expect(posted("/api/auth/verify").map((c) => c.url)).toEqual(["https://bot.example.com/api/auth/verify"]);
+    expect(screen.getByText("bot.example.com")).toBeOnTheScreen();
+  });
+
+  it("asks which server a bare link is from, with the last one filled in, before sending the token", async () => {
+    mockStore.set(SERVER_KEY, "http://bot.lan:3000");
+    serve({ routes: { "/api/auth/verify": { body: { ok: true } } } });
+    const user = userEvent.setup();
+    await render(<LoginScreen start={{ step: "verify", token: "sbv_abc12345" }} />);
+    expect(await screen.findByText("Which SuperBot is this link from?")).toBeOnTheScreen();
+    expect(screen.getByLabelText("Server address")).toHaveDisplayValue("http://bot.lan:3000");
+    expect(screen.queryByText("Cancel")).not.toBeOnTheScreen();
+    expect(posted("/api/auth/verify")).toHaveLength(0);
+
+    await user.clear(screen.getByLabelText("Server address"));
+    await user.type(screen.getByLabelText("Server address"), "other.example.com");
+    await user.press(screen.getByText("Continue"));
+    expect(await screen.findByText("Your email is verified")).toBeOnTheScreen();
+    expect(posted("/api/auth/verify").map((c) => c.url)).toEqual(["https://other.example.com/api/auth/verify"]);
+  });
+
+  it("asks which server a bare reset link is from too", async () => {
+    serve();
+    await render(<LoginScreen start={{ step: "reset", token: "sbr_abc12345" }} />);
+    expect(await screen.findByText("Which SuperBot is this link from?")).toBeOnTheScreen();
+  });
+
+  it("trusts the page's own server on the web build it serves", async () => {
+    Platform.OS = "web";
+    (defaultServerUrl as jest.Mock).mockReturnValue("https://bot.semtex.example");
+    serve({ routes: { "/api/auth/verify": { body: { ok: true } } } });
+    await render(<LoginScreen start={{ step: "verify", token: "sbv_abc12345" }} />);
+    expect(await screen.findByText("Your email is verified")).toBeOnTheScreen();
+    expect(posted("/api/auth/verify")[0].url).toBe("https://bot.semtex.example/api/auth/verify");
+  });
+
   it("says when the link has expired", async () => {
     serve({ routes: { "/api/auth/verify": { status: 400, body: { error: "That link has expired. Sign in to get a new one." } } } });
-    await render(<LoginScreen start={{ step: "verify", token: "sbv_old12345" }} />);
+    await render(<LoginScreen start={{ step: "verify", token: "sbv_old12345", server: LOCAL_SERVER_URL }} />);
     expect(await screen.findByText("That link didn't work")).toBeOnTheScreen();
     expect(screen.getByRole("alert")).toHaveTextContent("That link has expired. Sign in to get a new one.");
   });
