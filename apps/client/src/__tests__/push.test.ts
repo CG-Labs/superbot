@@ -1,4 +1,4 @@
-import { BLOCKED, botParam, PLACEHOLDER_PROJECT_ID, projectProblem, pushLink, pushUnavailable } from "../push";
+import { BLOCKED, botParam, PLACEHOLDER_PROJECT_ID, projectProblem, pushLink, pushServer, pushUnavailable } from "../push";
 import { testSummary } from "../notifications";
 
 describe("pushLink", () => {
@@ -31,6 +31,16 @@ describe("pushLink", () => {
     expect(pushLink({ type: "other", url: "/settings" })).toBeNull();
     expect(pushLink(null)).toBeNull();
     expect(pushLink("approval")).toBeNull();
+  });
+});
+
+describe("pushServer", () => {
+  it("takes an http(s) server URL from the payload, and nothing else", () => {
+    expect(pushServer({ type: "approval", server: "https://bot.example.com" })).toBe("https://bot.example.com");
+    expect(pushServer({ type: "approval" })).toBeNull();
+    expect(pushServer({ server: "javascript:alert(1)" })).toBeNull();
+    expect(pushServer({ server: 42 })).toBeNull();
+    expect(pushServer(null)).toBeNull();
   });
 });
 

@@ -1,5 +1,5 @@
 import React from "react";
-import { Redirect } from "expo-router";
+import { Redirect, router } from "expo-router";
 import { StyleSheet, View } from "react-native";
 import { SettingsView } from "../components/SettingsView";
 import { RouteScreen, useGoBack } from "../components/Shell";
@@ -23,7 +23,7 @@ export default function SettingsScreen() {
   if (!api) return <Redirect href="/" />;
   return (
     <RouteScreen>
-      <SettingsView onBack={back} api={api} admin={can("admin")} />
+      <SettingsView onBack={back} api={api} admin={can("admin")} onOpenServers={() => router.push("/servers")} />
     </RouteScreen>
   );
 }

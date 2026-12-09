@@ -8,7 +8,7 @@ import { botParam } from "../src/push";
 import { useSuperBot } from "../src/SuperBotContext";
 
 export default function Index() {
-  const { ready, api, inviteCode, offerInviteCode } = useSuperBot();
+  const { ready, api, inviteCode, offerInviteCode, signingIn, cancelSignIn, servers, currentServer, defaultServerId, switchServer } = useSuperBot();
   // An invite link's `#code=` (ADR 0021): the router keeps the fragment as a param and
   // writes it back to the address bar, so it is taken here and the URL replaced without it.
   const params = useLocalSearchParams<{ "#"?: string; approval?: string; bot?: string }>();
@@ -25,8 +25,21 @@ export default function Index() {
 
   if (!ready) return <AppSkeleton />;
 
-  if (!api) {
-    return <LoginScreen key={inviteCode ?? ""} inviteCode={inviteCode} />;
+  if (!api || signingIn) {
+    // Adding a server, or signed out of this one with others saved: there's a server to go back to.
+    const others = servers.filter((s) => s.id !== currentServer?.id);
+    const fallback = !api && !signingIn ? (others.find((s) => s.id === defaultServerId) ?? others[0]) : undefined;
+    const onCancel = signingIn && api ? cancelSignIn : fallback ? () => void switchServer(fallback.id).catch(() => {}) : undefined;
+    const server = signingIn ? signingIn.url : currentServer?.url;
+    return (
+      <LoginScreen
+        key={`${inviteCode ?? ""}|${server ?? ""}`}
+        inviteCode={inviteCode}
+        initialServer={server}
+        onCancel={onCancel}
+        cancelLabel={fallback ? `Go to ${fallback.name}` : "Cancel"}
+      />
+    );
   }
 
   return <Redirect href={approval ? { pathname: "/home", params: { approval } } : bot ? { pathname: "/home", params: { bot } } : "/home"} />;

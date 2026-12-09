@@ -8,6 +8,7 @@ import { hairline, themedStyles, type, useTheme } from "../src/theme";
 import type { BotView } from "../src/types";
 import { BotAvatar } from "./BotAvatar";
 import { EmptyState } from "./EmptyState";
+import { ServerSwitcher } from "./ServerSwitcher";
 
 /** Glyph buttons keep their size at large text settings; their names are read out instead. */
 const GLYPH_SCALE = 1.3;
@@ -34,6 +35,8 @@ interface Props {
   onOpenTeam?: () => void;
   /** This device's settings, like App lock (ADR 0078). */
   onOpenSettings?: () => void;
+  /** Settings → Servers & keys, from the server switcher (ADR 0353). */
+  onOpenServers?: () => void;
   /** These three are shown to admins only; the server refuses the admin API and console to everyone else. */
   onOpenUsers?: () => void;
   onOpenAudit?: () => void;
@@ -49,7 +52,7 @@ interface Props {
   compact?: boolean;
 }
 
-export function Sidebar({ onSelectBot, onNewBot, onLogout, onOpenApprovals, onOpenPlan, onOpenSecrets, onOpenTeam, onOpenSettings, onOpenUsers, onOpenAudit, onOpenAccessReview, onOpenRoles, onOpenServiceAccounts, onOpenConsole, onOpenSetup, compact }: Props) {
+export function Sidebar({ onSelectBot, onNewBot, onLogout, onOpenApprovals, onOpenPlan, onOpenSecrets, onOpenTeam, onOpenSettings, onOpenServers, onOpenUsers, onOpenAudit, onOpenAccessReview, onOpenRoles, onOpenServiceAccounts, onOpenConsole, onOpenSetup, compact }: Props) {
   const {
     bots,
     activeId,
@@ -108,6 +111,7 @@ export function Sidebar({ onSelectBot, onNewBot, onLogout, onOpenApprovals, onOp
           </Text>
         </Pressable>
       </View>
+      {onOpenServers ? <ServerSwitcher onManage={onOpenServers} /> : null}
       <TextInput
         style={styles.search}
         placeholder="Search bots"

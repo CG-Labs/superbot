@@ -30,7 +30,7 @@ const SCREEN_PANEL_SHARE = 0.46;
 const CHAT_MIN = 360;
 
 export default function HomeScreen() {
-  const { api, me, bots, activeId, setActiveId, logout, handoffs, fetchScreenUrl, answerQuestion, sendText, connected } = useSuperBot();
+  const { api, me, bots, activeId, setActiveId, logout, handoffs, fetchScreenUrl, answerQuestion, sendText, connected, signingIn } = useSuperBot();
   const { width } = useWindowDimensions();
   const t = useTheme();
   const styles = useStyles();
@@ -86,7 +86,8 @@ export default function HomeScreen() {
     };
   }, [api]);
 
-  if (!api) {
+  // Adding a server, or signing back in to one, happens on the sign-in screen; a pushed item waits through it.
+  if (!api || signingIn) {
     return <Redirect href={linked ? { pathname: "/", params: { approval: linked } } : linkedBot ? { pathname: "/", params: { bot: linkedBot } } : "/"} />;
   }
 
@@ -153,6 +154,7 @@ export default function HomeScreen() {
             onOpenSecrets={() => router.push("/secrets")}
             onOpenTeam={teamLink ? () => router.push("/team") : undefined}
             onOpenSettings={() => router.push("/settings")}
+            onOpenServers={() => router.push("/servers")}
             onOpenUsers={() => router.push("/users")}
             onOpenAudit={() => router.push("/audit")}
             onOpenAccessReview={() => router.push("/access-review")}

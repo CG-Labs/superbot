@@ -58,8 +58,9 @@ let loginToken: string | null = null;
 let permissions: string[] | undefined;
 /** Bob's Bot ACL fields, as a server with ADR 0017 sends them. */
 let bobAcl: Record<string, unknown> = {};
-/** When set, the server never answers a logout. */
+/** When set, the server doesn't answer a logout until the test calls `releaseLogout`. */
 let stallLogout = false;
+let releaseLogout: () => void = () => {};
 /** Bob's access was revoked: gone from the state, and his history is a 404. */
 let bobHidden = false;
 /** Bob's history request fails with a 500. */
@@ -113,7 +114,7 @@ beforeEach(() => {
     }
     if (path === "/api/auth/me") return cookieMe ? respond(200, { session: { id: "s1" }, landing: "/app/" }) : respond(401, {});
     if (path === "/api/auth/logout") {
-      if (stallLogout) return new Promise(() => {});
+      if (stallLogout) return new Promise((resolve) => (releaseLogout = () => resolve(respond(200, { ok: true }))));
       if (failLogout) return respond(502, {});
       cookieMe = false;
       return respond(200, idpLogout ? { ok: true, logoutUrl: idpLogout } : { ok: true });
@@ -428,6 +429,7 @@ describe("SuperBotProvider", () => {
     await act(() => result.current.logout());
     expect(result.current.api).toBeNull();
     expect(clearCredentials).toHaveBeenCalled();
+    releaseLogout();
   });
 
   it("returns to sign-in when the session is revoked while the app is open", async () => {

@@ -1,6 +1,6 @@
 import * as SecureStore from "expo-secure-store";
 import { Platform } from "react-native";
-import { defaultServerUrl, LOCAL_SERVER_URL, loadSavedCredentials, saveCredentials } from "../auth";
+import { clearCredentials, defaultServerUrl, LOCAL_SERVER_URL, loadSavedCredentials, pageServer, saveCredentials } from "../auth";
 
 jest.mock("expo-secure-store", () => ({
   setItemAsync: jest.fn(),
@@ -31,9 +31,38 @@ describe("saved credentials", () => {
     Platform.OS = "web";
     store.set("superbot.password", "old");
     await saveCredentials({ baseUrl: BASE, token: "sbs_t" });
-    expect(store.get("superbot.token")).toBe("sbs_t");
+    const [server] = JSON.parse(store.get("superbot.servers") ?? "[]");
+    expect(store.get(`superbot.token.${server.id}`)).toBe("sbs_t");
     expect(store.has("superbot.password")).toBe(false);
     expect(await loadSavedCredentials()).toEqual({ baseUrl: BASE, token: "sbs_t" });
+  });
+
+  it("keeps the server in the list after signing out of it", async () => {
+    Platform.OS = "web";
+    await saveCredentials({ baseUrl: BASE, token: "sbs_t" });
+    await clearCredentials();
+    expect(await loadSavedCredentials()).toBeNull();
+    expect(JSON.parse(store.get("superbot.servers") ?? "[]")).toHaveLength(1);
+  });
+
+  it("never keeps another server's token on a page a server serves", async () => {
+    Platform.OS = "web";
+    const g = globalThis as { window?: unknown; __DEV__?: boolean };
+    const hadWindow = "window" in g;
+    const win = g.window;
+    g.window = { location: { protocol: "https:", origin: "https://home.example.com" } };
+    g.__DEV__ = false;
+    try {
+      await saveCredentials({ baseUrl: "https://home.example.com", token: "sbs_home" });
+      await saveCredentials({ baseUrl: BASE, token: "sbs_other" });
+      expect([...store.values()]).toContain("sbs_home");
+      expect([...store.values()]).not.toContain("sbs_other");
+      expect(JSON.parse(store.get("superbot.servers") ?? "[]")).toHaveLength(2);
+    } finally {
+      g.__DEV__ = true;
+      if (hadWindow) g.window = win;
+      else delete g.window;
+    }
   });
 
   it("never writes a password to browser storage", async () => {
@@ -48,7 +77,16 @@ describe("saved credentials", () => {
     Platform.OS = "ios";
     const password = crypto.randomUUID();
     await saveCredentials({ baseUrl: BASE, password });
-    expect(SecureStore.setItemAsync).toHaveBeenCalledWith("superbot.password", password);
+    expect(SecureStore.setItemAsync).toHaveBeenCalledWith(expect.stringMatching(/^superbot\.password\./), password);
+  });
+});
+
+describe("page server", () => {
+  it("is set only for a web page a server serves over http(s)", () => {
+    expect(pageServer("web", { protocol: "https:", origin: BASE }, false)).toBe(BASE);
+    expect(pageServer("web", { protocol: "https:", origin: BASE }, true)).toBeNull();
+    expect(pageServer("web", { protocol: "file:", origin: "null" }, false)).toBeNull();
+    expect(pageServer("ios", { protocol: "https:", origin: BASE }, false)).toBeNull();
   });
 });
 

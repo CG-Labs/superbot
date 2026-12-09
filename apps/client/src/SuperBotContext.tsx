@@ -13,10 +13,32 @@ import {
   cookieSignedOut,
   defaultServerUrl,
   loadSavedCredentials,
+  loadServers,
   LOCAL_SERVER_URL,
+  pageServer,
   saveCredentials,
+  serverStores,
   setCookieSignedOut,
+  storeServers,
 } from "./auth";
+import { checkServerHealth, checkServerReachable, HEALTH_POLL_MS, type ServerHealth } from "./serverHealth";
+import {
+  addServer as addToList,
+  clearServerCredentials,
+  EMPTY_LIST,
+  findByUrl,
+  loadServerCredentials,
+  normalizeServerUrl,
+  pickCurrent,
+  removeServer as removeFromList,
+  renameServer as renameInList,
+  sameServer,
+  setCurrentServer,
+  setDefaultServer as setDefaultInList,
+  updateServer,
+  type SavedServer,
+  type ServerList,
+} from "./servers";
 import { hasAccess } from "./access";
 import { rememberEmail } from "./accounts";
 import { ApiError, cookieSession, finishSignIn, MfaRequired, signIn, signInWithPassword, SuperBotApi } from "./api";
@@ -123,6 +145,32 @@ interface SuperBotContextValue {
   decideApproval: (id: string, approve: boolean, remember: boolean, scope?: ApprovalScope) => Promise<void>;
   setGlobalPolicy: (mode: PolicyMode) => Promise<void>;
   setBotPolicy: (botId: string, mode: PolicyMode | null) => Promise<void>;
+  /** The servers this device remembers (ADR 0353); one server is a list of one. */
+  servers: SavedServer[];
+  currentServer: SavedServer | null;
+  defaultServerId: string | null;
+  /** Each server's last known state, by id; missing while it's being checked. */
+  serverHealth: Record<string, ServerHealth>;
+  /** Set while the sign-in screen is shown for a server other than the one in use. */
+  signingIn: { url: string; email?: string } | null;
+  /** Closes the sign-in screen and goes back to the server in use. */
+  cancelSignIn: () => void;
+  /** Opens a saved server; one this device is signed out of goes to its sign-in. On web, another server opens on its own page. Throws when it can't be reached. */
+  switchServer: (id: string) => Promise<void>;
+  /** Switches to the saved server at `url`, if there is one. Unknown servers are never added this way. */
+  switchToServerUrl: (url: string) => Promise<boolean>;
+  /** Goes to a new server's sign-in, or opens it when it's already saved. */
+  addServer: (url?: string) => Promise<void>;
+  renameServer: (id: string, name: string) => Promise<void>;
+  setDefaultServer: (id: string) => Promise<void>;
+  /** Signs this device out of one server, keeping it in the list. */
+  signOutServer: (id: string) => Promise<void>;
+  /** Signs out of a server and forgets it. The current one moves to the default; the last one goes to first run. */
+  removeServer: (id: string) => Promise<void>;
+  /** Checks one server's health now, or all of them. */
+  checkServers: (id?: string) => Promise<void>;
+  /** True on a web page a server serves, for any other server: it opens on its own `/app/`, where you sign in to it. */
+  opensElsewhere: (url: string) => boolean;
 }
 
 const SuperBotContext = createContext<SuperBotContextValue | null>(null);
@@ -200,8 +248,21 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
   const [filter, setFilter] = useState("");
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [policy, setPolicy] = useState<Policy | null>(null);
+  const [serverList, setServerList] = useState<ServerList>(EMPTY_LIST);
+  const serverListRef = useRef(serverList);
+  serverListRef.current = serverList;
+  const [serverHealth, setServerHealth] = useState<Record<string, ServerHealth>>({});
+  const [signingIn, setSigningIn] = useState<{ url: string; email?: string } | null>(null);
   const sseRef = useRef<ReturnType<typeof connectSse> | null>(null);
   const clientRef = useRef<SuperBotApi | null>(null);
+  /** Whether `client` is still the server in use: a late answer from one switched away from is dropped. */
+  const isLive = (client: SuperBotApi) => clientRef.current === client;
+  /** Bumped by each switch and sign-out, so a switch still checking its session gives way to a later one. */
+  const openSeqRef = useRef(0);
+  /** Servers signed out of while the app runs (normalised URLs): never reopened from a session left behind. */
+  const signedOutRef = useRef(new Set<string>());
+  /** The server an open is waiting on, so signing out of it can cancel that open. */
+  const openingRef = useRef<string | null>(null);
   const openedRef = useRef(false);
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
@@ -221,8 +282,9 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
 
   const handleSse = useCallback(
     async (evt: SseEvent) => {
+      const client = clientRef.current;
       if (evt.type === "resync") {
-        if (api) void refreshInternal(api, true);
+        if (client) void refreshInternal(client, true);
         return;
       }
       if (evt.type === "message") {
@@ -242,7 +304,7 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
           });
         }
         if (evt.bot) setBots((bs) => upsertBot(bs, evt.bot as BotView));
-        if (evt.message.botId === activeId && api) markRead(api, evt.message.botId);
+        if (evt.message.botId === activeId && client) markRead(client, evt.message.botId);
       } else if (evt.type === "bot") {
         setBots((bs) => upsertBot(bs, evt.bot));
       } else if (evt.type === "botDeleted") {
@@ -274,7 +336,7 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
         }
       }
     },
-    [activeId, api, bots],
+    [activeId, bots],
   );
   const handleSseRef = useRef(handleSse);
   handleSseRef.current = handleSse;
@@ -295,7 +357,7 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
     await Promise.all(
       ids.map(async (id) => {
         const history = await fetchHistory(client, id).catch(() => null);
-        if (!history) return;
+        if (!history || !isLive(client)) return;
         setMessages((prev) => (prev[id] ? prev : { ...prev, [id]: history }));
         setHandoffs((h) => applyHandoffHistory(h, id, history));
       }),
@@ -304,6 +366,7 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
 
   const refreshInternal = async (client: SuperBotApi, reloadMessages?: boolean) => {
     const state = await client.verify();
+    if (!isLive(client)) return;
     applyState(state);
     // Drop what's cached for Bots this person can no longer see (access was revoked).
     const visible = new Set(state.bots.map((b) => b.id));
@@ -320,6 +383,7 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
         if (!visible.has(id)) continue;
         // One chat failing to load mustn't stop the rest from catching up.
         const list = await fetchHistory(client, id).catch(() => null);
+        if (!isLive(client)) return;
         if (!list) continue;
         setMessages((prev) => ({ ...prev, [id]: list }));
         setHandoffs((h) => applyHandoffHistory(h, id, list));
@@ -334,17 +398,23 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
       sseRef.current = connectSse(
         client.eventsUrl(),
         client.authHeaders(),
-        (ev) => void handleSseRef.current(ev),
+        (ev) => {
+          if (clientRef.current === client) void handleSseRef.current(ev);
+        },
         () => {
+          if (clientRef.current !== client) return;
           if (openedRef.current) void refreshInternal(client, true);
           openedRef.current = true;
         },
         () => {
+          if (clientRef.current !== client) return;
           setConnected(false);
           // A revoked session closes the stream; a quick request tells that apart from a network drop.
           if (client.hasSession) void client.verify().catch(() => {});
         },
-        () => setConnected(true),
+        () => {
+          if (clientRef.current === client) setConnected(true);
+        },
       );
       setConnected(true);
     },
@@ -352,6 +422,7 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
   );
 
   const reset = () => {
+    openSeqRef.current++;
     sseRef.current?.close();
     endUnsent(clientRef.current);
     clientRef.current = null;
@@ -362,21 +433,75 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
     setDrafts({});
     setHandoffs({});
     setApprovals([]);
+    setModelCache({});
+    setActiveId(null);
     setConnected(false);
   };
   const resetRef = useRef(reset);
   resetRef.current = reset;
 
+  const markHealth = useCallback((url: string, h: ServerHealth) => {
+    const s = findByUrl(serverListRef.current, url);
+    if (s) setServerHealth((m) => (m[s.id] === h ? m : { ...m, [s.id]: h }));
+  }, []);
+
+  /** Reads the list back after a change, keeping the last one if storage fails. */
+  const reloadServers = useCallback(async (): Promise<ServerList> => {
+    try {
+      const list = await loadServers();
+      serverListRef.current = list;
+      setServerList(list);
+      return list;
+    } catch {
+      return serverListRef.current;
+    }
+  }, []);
+
+  /** Shows the change at once and saves it; a save that fails puts the list back and throws. */
+  const writeServers = async (list: ServerList) => {
+    const before = serverListRef.current;
+    serverListRef.current = list;
+    setServerList(list);
+    try {
+      await storeServers(list);
+    } catch {
+      if (serverListRef.current === list) {
+        serverListRef.current = before;
+        setServerList(before);
+      }
+      throw new Error("Couldn't save your servers on this device. Try again.");
+    }
+  };
+
+  /** Notes who is signed in to the server at `url`, adding it to the list when this browser's cookie session is new to it. */
+  const noteServer = useCallback(
+    async (url: string, me: Me, current: boolean) => {
+      let list = await reloadServers();
+      let s = findByUrl(list, url);
+      if (!s) {
+        const added = addToList(list, url, { now: Date.now() });
+        list = added.list;
+        s = added.server;
+      }
+      if (current) list = setCurrentServer(list, s.id, Date.now());
+      if (me.email && s.email !== me.email) list = updateServer(list, s.id, { email: me.email });
+      if (list !== serverListRef.current) await writeServers(list);
+      setServerHealth((m) => ({ ...m, [s.id]: "ok" }));
+    },
+    [reloadServers],
+  );
+
   const bootstrap = useCallback(
-    async (client: SuperBotApi) => {
+    async (client: SuperBotApi, verified?: Awaited<ReturnType<SuperBotApi["verify"]>>) => {
       setError(null);
       client.onSessionEnded = () => {
         if (clientRef.current !== client) return;
         resetRef.current();
-        void clearCredentials();
+        void clearCredentials(client.baseUrl);
+        markHealth(client.baseUrl, "signed_out");
         setError("Your session ended. Sign in again.");
       };
-      const state = await client.verify();
+      const state = verified ?? (await client.verify());
       applyState(state);
       clientRef.current = client;
       setApi(client);
@@ -384,9 +509,31 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
       offerInviteCode(null);
       startSse(client);
       void prefetchUnread(client, state.bots);
+      return state;
     },
-    [applyState, startSse],
+    [applyState, startSse, markHealth],
   );
+
+  /**
+   * Opens a server in place of the one in use. Its session is checked first, so a
+   * failure leaves the server in use as it was; then the old event stream closes.
+   */
+  /** `saved`: a server from the list, which must still be there when its answer comes back. */
+  const openServer = async (client: SuperBotApi, saved: boolean) => {
+    const seq = ++openSeqRef.current;
+    const url = normalizeServerUrl(client.baseUrl);
+    openingRef.current = url;
+    try {
+      const state = await client.verify();
+      // A later switch, or signing out of or removing this server, came first: this one gives way.
+      if (seq !== openSeqRef.current || signedOutRef.current.has(url)) return null;
+      if (saved && !findByUrl(serverListRef.current, url)) return null;
+      if (clientRef.current) reset();
+      return bootstrap(client, state);
+    } finally {
+      if (openingRef.current === url && seq === openSeqRef.current) openingRef.current = null;
+    }
+  };
 
   useEffect(() => {
     void (async () => {
@@ -407,12 +554,15 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
           else saved = await cookieSession(origin);
         }
       }
+      await reloadServers();
       if (saved?.token || saved?.password || saved?.cookie) {
         try {
-          await bootstrap(new SuperBotApi(saved));
+          const state = await bootstrap(new SuperBotApi(saved));
+          void noteServer(saved.baseUrl, state.me, true).catch(() => {});
         } catch (err) {
           if (err instanceof ApiError && err.status === 401 && (saved.token || saved.cookie)) {
-            await clearCredentials();
+            await clearCredentials(saved.baseUrl);
+            markHealth(saved.baseUrl, "signed_out");
             setError("Your session ended. Sign in again.");
           } else {
             setError(err instanceof Error ? err.message : "Connection failed");
@@ -422,7 +572,7 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
       setReady(true);
     })();
     return () => sseRef.current?.close();
-  }, [bootstrap]);
+  }, [bootstrap, reloadServers, noteServer, markHealth]);
 
   useEffect(() => {
     const sub = RNAppState.addEventListener("change", (s) => {
@@ -432,17 +582,27 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
   }, [activeId, api]);
 
   const startSession = async (cfg: ServerConfig) => {
-    await bootstrap(new SuperBotApi(cfg));
+    // Another server's session never lives on this page; its own page signs in to it.
+    if (opensElsewhere(cfg.baseUrl)) return openElsewhere(cfg.baseUrl);
+    // Signing in again lifts this run's sign-out; signing out while this waits puts it back.
+    signedOutRef.current.delete(normalizeServerUrl(cfg.baseUrl));
+    const client = new SuperBotApi(cfg);
+    const state = await openServer(client, false);
+    if (!state || !isLive(client)) return;
     await saveCredentials(cfg);
     await setCookieSignedOut(false);
+    setSigningIn(null);
+    await noteServer(cfg.baseUrl, state.me, true).catch(() => {});
   };
 
   const login = async (baseUrl: string, secret: string) => {
+    if (opensElsewhere(baseUrl)) return openElsewhere(baseUrl);
     if (!secret.trim()) throw new Error("A sign-in code or password is required");
     await startSession(await signIn(baseUrl, secret.trim()));
   };
 
   const loginWithPassword = async (baseUrl: string, email: string, password: string) => {
+    if (opensElsewhere(baseUrl)) return openElsewhere(baseUrl);
     const address = email.trim();
     if (!address || !password) throw new Error("Enter your email and password.");
     let cfg: ServerConfig;
@@ -462,17 +622,18 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
   };
 
   const loginWithSso = async (baseUrl: string, providerId: string) => {
-    const cfg = await signInWithSso(baseUrl, providerId);
-    await bootstrap(new SuperBotApi(cfg));
-    await saveCredentials(cfg);
-    await setCookieSignedOut(false);
+    if (opensElsewhere(baseUrl)) return openElsewhere(baseUrl);
+    await startSession(await signInWithSso(baseUrl, providerId));
   };
 
   // Signs out on the device first, so a slow server can't keep anyone signed in.
   const logout = async () => {
     const client = api;
     reset();
-    await clearCredentials();
+    setSigningIn(null);
+    if (client) signedOutRef.current.add(normalizeServerUrl(client.baseUrl));
+    await clearCredentials(client?.baseUrl);
+    if (client) markHealth(client.baseUrl, "signed_out");
     if (client?.config.cookie) {
       await setCookieSignedOut(true);
       void endCookieSession(client);
@@ -480,6 +641,164 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
       void client?.logout().catch(() => {});
     }
   };
+
+  const isPageServer = (url: string) => {
+    const page = pageServer();
+    return !!page && sameServer(url, page);
+  };
+  const opensElsewhere = (url: string) => !!pageServer() && !isPageServer(url);
+
+  /** Saves a server to the list and opens its own web app in this tab; its session never comes to this page. */
+  const openElsewhere = async (url: string) => {
+    if (!findByUrl(serverListRef.current, url)) await writeServers(addToList(serverListRef.current, url, { now: Date.now() }).list);
+    window.location.assign(`${normalizeServerUrl(url)}/app/`);
+  };
+
+  /** A server's saved session; this web page's own server uses the browser's cookie. `probe` skips asking the server for the cookie. */
+  const credentialsFor = async (s: SavedServer, probe = false): Promise<ServerConfig | null> => {
+    if (signedOutRef.current.has(normalizeServerUrl(s.url))) return null;
+    const saved = await loadServerCredentials(serverStores(), s).catch(() => null);
+    if (saved || !isPageServer(s.url) || (await cookieSignedOut())) return saved;
+    return probe ? { baseUrl: s.url, cookie: true } : cookieSession(s.url);
+  };
+
+  const switchServer = async (id: string) => {
+    const target = serverListRef.current.servers.find((s) => s.id === id);
+    if (!target) return;
+    if (api && sameServer(api.baseUrl, target.url)) {
+      setSigningIn(null);
+      return;
+    }
+    if (opensElsewhere(target.url)) return openElsewhere(target.url);
+    const cfg = await credentialsFor(target);
+    if (!cfg) {
+      setServerHealth((m) => ({ ...m, [id]: "signed_out" }));
+      setSigningIn({ url: target.url, email: target.email });
+      return;
+    }
+    try {
+      const client = new SuperBotApi(cfg);
+      const state = await openServer(client, true);
+      if (!state || !isLive(client)) return;
+      setSigningIn(null);
+      await noteServer(target.url, state.me, true).catch(() => {});
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        // That server ended its session; the others are left alone.
+        await clearServerCredentials(serverStores(), target).catch(() => {});
+        setServerHealth((m) => ({ ...m, [id]: "signed_out" }));
+        setSigningIn({ url: target.url, email: target.email });
+        return;
+      }
+      if (!(err instanceof ApiError)) setServerHealth((m) => ({ ...m, [id]: "unreachable" }));
+      throw err;
+    }
+  };
+
+  const switchToServerUrl = async (url: string) => {
+    const target = findByUrl(serverListRef.current, url);
+    if (!target) return false;
+    await switchServer(target.id);
+    return true;
+  };
+
+  const addServer = async (url?: string) => {
+    const existing = url ? findByUrl(serverListRef.current, url) : undefined;
+    if (existing) return switchServer(existing.id);
+    if (url && opensElsewhere(url)) return openElsewhere(url);
+    setError(null);
+    setSigningIn({ url: url ? normalizeServerUrl(url) : "" });
+  };
+
+  const cancelSignIn = () => {
+    setSigningIn(null);
+    setError(null);
+  };
+
+  const renameServer = async (id: string, name: string) => {
+    await writeServers(renameInList(serverListRef.current, id, name));
+  };
+
+  const setDefaultServer = async (id: string) => {
+    await writeServers(setDefaultInList(serverListRef.current, id));
+  };
+
+  /** Ends a server's session on this device first, then on the server, which may not answer. */
+  const endServerSession = async (s: SavedServer) => {
+    const url = normalizeServerUrl(s.url);
+    signedOutRef.current.add(url);
+    if (openingRef.current === url) {
+      openSeqRef.current++;
+      openingRef.current = null;
+    }
+    const cfg = await loadServerCredentials(serverStores(), s).catch(() => null);
+    await clearServerCredentials(serverStores(), s).catch(() => {});
+    if (cfg?.token) void new SuperBotApi(cfg).logout().catch(() => {});
+    // This page's own server signs in with the browser's cookie: end that too.
+    if (isPageServer(s.url)) {
+      await setCookieSignedOut(true);
+      void endCookieSession(new SuperBotApi({ baseUrl: s.url, cookie: true }));
+    }
+  };
+
+  const isCurrent = (s: SavedServer) => !!api && sameServer(api.baseUrl, s.url);
+
+  const signOutServer = async (id: string) => {
+    const s = serverListRef.current.servers.find((x) => x.id === id);
+    if (!s) return;
+    if (isCurrent(s)) return logout();
+    await endServerSession(s);
+    setServerHealth((m) => ({ ...m, [id]: "signed_out" }));
+  };
+
+  const removeServer = async (id: string) => {
+    const s = serverListRef.current.servers.find((x) => x.id === id);
+    if (!s) return;
+    const wasCurrent = isCurrent(s) || (!api && pickCurrent(serverListRef.current)?.id === id);
+    if (isCurrent(s)) await logout();
+    else await endServerSession(s);
+    const next = removeFromList(serverListRef.current, id);
+    await writeServers(next);
+    setServerHealth((m) => {
+      const rest = { ...m };
+      delete rest[id];
+      return rest;
+    });
+    if (signingIn && sameServer(signingIn.url, s.url)) setSigningIn(null);
+    // The default takes over; with none left, the app is back at first run.
+    if (wasCurrent && next.currentId) await switchServer(next.currentId).catch((err) => setError(err instanceof Error ? err.message : "Connection failed"));
+  };
+
+  const checkServers = useCallback(async (id?: string) => {
+    const list = serverListRef.current.servers.filter((s) => !id || s.id === id);
+    await Promise.all(
+      list.map(async (s) => {
+        const h = opensElsewhereRef.current(s.url) ? await checkServerReachable(s.url) : await checkServerHealth(s.url, await credentialsForRef.current(s, true));
+        setServerHealth((m) => (m[s.id] === h ? m : { ...m, [s.id]: h }));
+      }),
+    );
+  }, []);
+  const credentialsForRef = useRef(credentialsFor);
+  credentialsForRef.current = credentialsFor;
+  const opensElsewhereRef = useRef(opensElsewhere);
+  opensElsewhereRef.current = opensElsewhere;
+
+  // Servers are checked gently: on start, when the app comes back, and every few minutes
+  // while there are others than the one on screen, whose live stream speaks for it.
+  const serverIds = serverList.servers.map((s) => s.id).join(",");
+  const several = serverList.servers.length > 1;
+  useEffect(() => {
+    if (!ready || !serverIds) return;
+    void checkServers();
+    const timer = several ? setInterval(() => void checkServers(), HEALTH_POLL_MS) : undefined;
+    const sub = RNAppState.addEventListener("change", (s) => {
+      if (s === "active") void checkServers();
+    });
+    return () => {
+      if (timer) clearInterval(timer);
+      sub.remove();
+    };
+  }, [ready, serverIds, several, checkServers]);
 
   const refresh = async (reloadMessages?: boolean) => {
     if (!api) return;
@@ -489,7 +808,9 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
   const loadMessages = async (botId: string) => {
     if (!api) return;
     if (!messagesRef.current[botId]) {
-      const list = await fetchHistory(api, botId);
+      const client = api;
+      const list = await fetchHistory(client, botId);
+      if (!isLive(client)) return;
       setMessages((m) => ({ ...m, [botId]: list }));
       setHandoffs((h) => applyHandoffHistory(h, botId, list));
       markRead(api, botId);
@@ -517,6 +838,7 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
     try {
       await api.sendMessage(message.botId, q.options[option], { messageId: message.id, option });
     } catch (err) {
+      if (!isLive(api)) throw err;
       setPicked(null);
       if (isHandoff(message)) setHandoffs((h) => (h[message.botId] ? h : { ...h, [message.botId]: message }));
       throw err;
@@ -525,21 +847,24 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
 
   const createBot = async (body: { name: string; color: string; shape: string; harness?: string }) => {
     if (!api) throw new Error("Not connected");
-    const b = await api.createBot(body);
-    setBots((bs) => upsertBot(bs, b));
+    const client = api;
+    const b = await client.createBot(body);
+    if (isLive(client)) setBots((bs) => upsertBot(bs, b));
     return b;
   };
 
   const patchBot = async (id: string, body: Record<string, unknown>) => {
     if (!api) return;
-    const b = await api.patchBot(id, body);
-    setBots((bs) => upsertBot(bs, b));
+    const client = api;
+    const b = await client.patchBot(id, body);
+    if (isLive(client)) setBots((bs) => upsertBot(bs, b));
   };
 
   const setBotVisibility = async (id: string, visibility: Visibility) => {
     if (!api) return;
-    const res = await api.patchBotAccess(id, { visibility });
-    setBots((bs) => bs.map((b) => (b.id === id ? { ...b, visibility: res.visibility, access: res.access } : b)));
+    const client = api;
+    const res = await client.patchBotAccess(id, { visibility });
+    if (isLive(client)) setBots((bs) => bs.map((b) => (b.id === id ? { ...b, visibility: res.visibility, access: res.access } : b)));
   };
 
   const deleteBot = async (id: string) => {
@@ -556,8 +881,9 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
     const key = tier ? `${harness}?tier=${tier}` : harness;
     if (modelCache[key]) return modelCache[key];
     if (!api) return [];
-    const list = await api.models(harness, tier);
-    setModelCache((c) => ({ ...c, [key]: list }));
+    const client = api;
+    const list = await client.models(harness, tier);
+    if (isLive(client)) setModelCache((c) => ({ ...c, [key]: list }));
     return list;
   };
 
@@ -596,13 +922,16 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
 
   const decideApproval = async (id: string, approve: boolean, remember: boolean, scope?: ApprovalScope) => {
     if (!api) return;
-    const a = await api.decideApproval(id, approve, remember, scope);
-    setApprovals((list) => upsertApproval(list, a));
+    const client = api;
+    const a = await client.decideApproval(id, approve, remember, scope);
+    if (isLive(client)) setApprovals((list) => upsertApproval(list, a));
   };
 
   const setGlobalPolicy = async (mode: PolicyMode) => {
     if (!api) return;
-    setPolicy(await api.setGlobalPolicy(mode));
+    const client = api;
+    const next = await client.setGlobalPolicy(mode);
+    if (isLive(client)) setPolicy(next);
   };
 
   const setBotPolicy = async (botId: string, mode: PolicyMode | null) => {
@@ -661,8 +990,26 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
       decideApproval,
       setGlobalPolicy,
       setBotPolicy,
+      servers: serverList.servers,
+      currentServer: pickCurrent(serverList),
+      defaultServerId: serverList.defaultId,
+      serverHealth,
+      signingIn,
+      cancelSignIn,
+      switchServer,
+      switchToServerUrl,
+      addServer,
+      renameServer,
+      setDefaultServer,
+      signOutServer,
+      removeServer,
+      checkServers,
+      opensElsewhere,
     }),
     [
+      serverList,
+      serverHealth,
+      signingIn,
       ready,
       connected,
       error,
