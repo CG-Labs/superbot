@@ -180,6 +180,9 @@ mod plans_http_tests;
 mod price_check;
 #[cfg(test)]
 mod price_check_http_tests;
+mod signin_admin;
+#[cfg(test)]
+mod signin_admin_http_tests;
 mod signin_watch;
 #[cfg(test)]
 mod signin_watch_http_tests;
@@ -1273,6 +1276,8 @@ fn router(app: AppState, auth_state: Arc<Auth>) -> Router {
         .route("/sso/{id}/saml/keys/{use}/previous", delete(sso::saml_key_retire))
         .route("/sso/role-mappings", get(sso::saml_roles::list).post(sso::saml_roles::create))
         .route("/sso/role-mappings/{id}", get(sso::saml_roles::get).delete(sso::saml_roles::delete))
+        .route("/admin/sign-in", get(signin_admin::get))
+        .route("/admin/sign-in/providers/{id}", put(signin_admin::set_provider))
         .route("/users", get(users::list_users).post(users::create_user))
         .route("/users/{key}", get(users::get_user).patch(users::update_user))
         .route("/users/{key}/login-codes", post(users::create_login_code))

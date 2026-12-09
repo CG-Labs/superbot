@@ -638,11 +638,15 @@ impl<'a> Delegate<'a> {
     }
 }
 
-pub async fn list_users(State(app): State<AppState>, Extension(a): Extension<Arc<Auth>>) -> Json<Value> {
+pub async fn list_users(State(app): State<AppState>, Extension(a): Extension<Arc<Auth>>, Query(q): Query<HashMap<String, String>>) -> Json<Value> {
     let ids = app.db.all_identities();
     let codes = app.db.pending_codes(db::now());
     let mfa = app.db.mfa_enabled();
-    let users = app.db.users();
+    let mut users = app.db.users();
+    if q.get("pending").is_some_and(|v| v == "1" || v == "true") {
+        let waiting = app.db.pending_accounts();
+        users.retain(|u| waiting.contains(&u.id));
+    }
     crate::storage::warm(&app, &users.iter().map(|u| u.id.clone()).collect::<Vec<_>>()).await;
     let list: Vec<Value> = users.iter().map(|u| admin_view(&a, u, ids.get(&u.id).map_or(&[], Vec::as_slice), codes.get(&u.id), mfa.get(&u.id).copied())).collect();
     Json(json!(list))

@@ -8,7 +8,7 @@ import { kit } from "../components/ui";
 import { useSuperBot } from "../src/SuperBotContext";
 import { themedStyles } from "../src/theme";
 
-/** Settings in sections (ADR 0353): account, sign-in methods, devices, security, notifications, data and appearance. */
+/** Settings in sections (ADR 0353): account, sign-in methods, devices, security, notifications, data, appearance and, for admins, the server's sign-in. */
 export default function SettingsScreen() {
   const styles = useStyles();
   const back = useGoBack();
@@ -23,7 +23,15 @@ export default function SettingsScreen() {
   if (!api) return <Redirect href="/" />;
   return (
     <RouteScreen>
-      <SettingsView onBack={back} api={api} admin={can("admin")} onSignOut={() => void logout()} onOpenServers={() => router.push("/servers")} />
+      <SettingsView
+        onBack={back}
+        api={api}
+        admin={can("admin")}
+        signIn={can("admin") ? api : undefined}
+        onOpenPending={() => router.push({ pathname: "/users", params: { filter: "pending" } })}
+        onSignOut={() => void logout()}
+        onOpenServers={() => router.push("/servers")}
+      />
     </RouteScreen>
   );
 }

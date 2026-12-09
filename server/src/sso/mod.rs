@@ -186,6 +186,9 @@ pub struct Sso {
     pub providers: Vec<Arc<Provider>>,
     /// Providers set up only partly, which stay off (ADR 0353), for the startup log.
     pub warnings: Vec<String>,
+    /// Each built-in provider that stays off, with the settings it lacks apart from its
+    /// secret, for the admin's Sign-in screen.
+    pub unset: Vec<(String, Vec<String>)>,
     /// SSO_PUBLIC_URL: where the IdP sends people back to.
     public_url: String,
     /// Its `host[:port]`, to compare with Host headers.
@@ -215,6 +218,7 @@ impl Default for Sso {
         Sso {
             providers: Vec::new(),
             warnings: Vec::new(),
+            unset: Vec::new(),
             public_url: String::new(),
             public_host: String::new(),
             app_redirects: Vec::new(),
@@ -324,6 +328,27 @@ impl Sso {
     /// its client id is set (ADR 0353), and one set up only partly stays off with a warning,
     /// so a half-done setup never stops a running server.
     pub fn from_vars(get: &dyn Fn(&str) -> Option<String>) -> Result<Sso, String> {
+        let mut sso = Sso::read_vars(get)?;
+        let var = |k: &str| get(k).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+        let listed: Vec<String> = var("SSO_PROVIDERS").map(|v| v.split(',').map(|s| s.trim().to_ascii_lowercase()).collect()).unwrap_or_default();
+        let off: Vec<&str> = BY_CREDENTIALS.into_iter().filter(|id| sso.provider(id).is_none()).collect();
+        for id in off {
+            let key = |k: &str| format!("SSO_{}_{k}", id.to_ascii_uppercase());
+            let mut lacks: Vec<String> = Vec::new();
+            if var("SSO_PROVIDERS").is_some() && !listed.iter().any(|l| l == id) {
+                lacks.push("SSO_PROVIDERS".into());
+            }
+            let own: &[&str] = if id == "apple" { &["CLIENT_ID", "TEAM_ID", "KEY_ID"] } else { &["CLIENT_ID"] };
+            lacks.extend(own.iter().map(|k| key(k)).filter(|k| var(k).is_none()));
+            if var("SSO_PUBLIC_URL").or_else(|| var("PUBLIC_URL")).is_none() {
+                lacks.push("SSO_PUBLIC_URL".into());
+            }
+            sso.unset.push((id.to_string(), lacks));
+        }
+        Ok(sso)
+    }
+
+    fn read_vars(get: &dyn Fn(&str) -> Option<String>) -> Result<Sso, String> {
         let var = |k: &str| get(k).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
         let list = |k: &str| var(k).map(|v| v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect::<Vec<_>>()).unwrap_or_default();
         let explicit = var("SSO_PROVIDERS").is_some();
@@ -405,6 +430,12 @@ impl Sso {
                 .build()
                 .expect("HTTP client")
         })
+    }
+
+    /// The secret a built-in provider `id` signs in with: Apple's key, others' client secret.
+    pub fn secret_var(id: &str) -> String {
+        let what = if id == "apple" { "PRIVATE_KEY" } else { "CLIENT_SECRET" };
+        format!("SSO_{}_{what}", id.to_ascii_uppercase())
     }
 
     fn redirect_uri(&self, id: &str) -> String {
@@ -1314,7 +1345,7 @@ fn signed_in(a: &Auth, user: &User, s: &db::Session, provider: &str, c: &Claims,
 
 /// `GET /api/auth/sso`: the providers the sign-in page offers.
 pub async fn list(Extension(a): Extension<Arc<Auth>>) -> Json<Value> {
-    let ready = a.sso.providers.iter().filter(|p| p.ready());
+    let ready = a.sso.providers.iter().filter(|p| crate::signin_admin::offered(&a, p));
     Json(json!({ "providers": ready.map(|p| json!({ "id": p.id, "label": p.label, "type": p.type_name() })).collect::<Vec<_>>() }))
 }
 
@@ -1344,7 +1375,7 @@ pub async fn start(
         }
         Some(_) => return bad("session must be \"cookie\" or \"token\"").into_response(),
     };
-    let Some(p) = sso.provider(&id).filter(|p| p.ready()) else { return no_store(ret.fail("sso_unavailable")) };
+    let Some(p) = sso.provider(&id).filter(|p| crate::signin_admin::offered(&a, p)) else { return no_store(ret.fail("sso_unavailable")) };
     // The binder cookie must be set on the host the IdP sends the browser back to.
     let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
     if matches!(ret, Return::Cookie { .. }) && !host.eq_ignore_ascii_case(&sso.public_host) {
@@ -1634,6 +1665,10 @@ async fn finish(a: &Auth, source: &Source, headers: &HeaderMap, id: &str, q: &Ha
         failed(a, source, id, "wrong_provider", None, json!({}));
         return ret.fail("sso_failed");
     }
+    if crate::signin_admin::hidden(a, id) {
+        failed(a, source, id, "provider_hidden", None, json!({}));
+        return ret.fail("sso_unavailable");
+    }
     if let Return::Cookie { binder } = ret
         && !read_cookie(headers, BINDER).is_some_and(|c| crate::same(hash(c).as_bytes(), binder.as_bytes()))
     {
@@ -1673,6 +1708,11 @@ async fn finish(a: &Auth, source: &Source, headers: &HeaderMap, id: &str, q: &Ha
 #[allow(clippy::too_many_arguments)]
 async fn complete(a: &Auth, app: &AppState, source: &Source, id: &str, p: &Provider, pending: &Pending, mut claims: Claims, saml: Option<db::SamlLogin>, groups: Option<&saml_sp::Groups>, lifetime: Lifetime, at: i64) -> Response {
     let (sso, ret) = (&a.sso, &pending.ret);
+    // Checked again here: the provider may have been hidden while its answer was awaited.
+    if crate::signin_admin::hidden(a, id) {
+        failed(a, source, id, "provider_hidden", Some(&claims), json!({}));
+        return ret.fail("sso_unavailable");
+    }
     if claims.name.is_none() {
         claims.name = pending.name.clone();
     }
@@ -1871,9 +1911,17 @@ async fn finish_saml(a: &Auth, source: &Source, headers: &HeaderMap, id: &str, f
     };
     // Only answers to a sign-in this server started; anything else is IdP-initiated or stale.
     let Some(pending) = f.get("RelayState").and_then(|s| sso.take(s, at)) else {
+        if crate::signin_admin::hidden(a, id) {
+            failed(a, source, id, "provider_hidden", None, json!({}));
+            return see("/login?error=sso_unavailable");
+        }
         return unsolicited(a, app, source, headers, id, f, at).await;
     };
     let ret = &pending.ret;
+    if crate::signin_admin::hidden(a, id) {
+        failed(a, source, id, "provider_hidden", None, json!({}));
+        return ret.fail("sso_unavailable");
+    }
     let Some(p) = sso.provider(id).filter(|p| p.saml_sp() && pending.provider == id) else {
         a.limiter.fail(&ip, at);
         failed(a, source, id, "wrong_provider", None, json!({}));
@@ -3043,9 +3091,9 @@ pub async fn my_identities(State(app): State<AppState>, Extension(a): Extension<
         .db
         .identities(&u.id)
         .iter()
-        .map(|i| json!({ "id": i.id, "provider": i.provider, "label": a.sso.provider(&i.provider).map(|p| p.label.clone()), "email": i.email, "createdAt": i.created_at, "lastLoginAt": i.last_login_at, "working": a.sso.provider(&i.provider).is_some_and(|p| p.ready()) }))
+        .map(|i| json!({ "id": i.id, "provider": i.provider, "label": a.sso.provider(&i.provider).map(|p| p.label.clone()), "email": i.email, "createdAt": i.created_at, "lastLoginAt": i.last_login_at, "working": a.sso.provider(&i.provider).is_some_and(|p| crate::signin_admin::offered(&a, p)) }))
         .collect();
-    let linkable: Vec<Value> = a.sso.providers.iter().filter(|p| p.ready() && !p.saml_sp()).map(|p| json!({ "id": p.id, "label": p.label, "type": p.type_name() })).collect();
+    let linkable: Vec<Value> = a.sso.providers.iter().filter(|p| crate::signin_admin::offered(&a, p) && !p.saml_sp()).map(|p| json!({ "id": p.id, "label": p.label, "type": p.type_name() })).collect();
     // The owner's AUTH_PASSWORD signs in too, while break-glass is on, so their last identity may go.
     let break_glass = u.id == users::OPERATOR && a.break_glass && !a.password.is_empty();
     Ok(Json(json!({ "identities": mine, "providers": linkable, "password": crate::passwords::summary(&app, &u.id)["set"], "breakGlass": break_glass })))
@@ -3063,7 +3111,7 @@ pub async fn link_ticket(Extension(a): Extension<Arc<Auth>>, Extension(c): Exten
         return Ok((StatusCode::FORBIDDEN, Json(body)).into_response());
     }
     let id = v["provider"].as_str().unwrap_or("");
-    let p = a.sso.provider(id).filter(|p| p.ready() && !p.saml_sp()).ok_or_else(|| not_found("Provider"))?;
+    let p = a.sso.provider(id).filter(|p| crate::signin_admin::offered(&a, p) && !p.saml_sp()).ok_or_else(|| not_found("Provider"))?;
     let ticket = a.sso.new_link(&u.id, &p.id, at);
     if let Some(app) = &a.app {
         app.db.record(&by.event("user.identity_link_started").target("user", &u.id).details(json!({ "provider": p.id })));
@@ -3077,7 +3125,7 @@ pub async fn unlink_own(State(app): State<AppState>, Extension(a): Extension<Arc
     let u = c.user.as_ref().filter(|u| !u.service && c.service.is_none()).ok_or_else(|| ApiError(StatusCode::FORBIDDEN, "Only people have sign-in methods.".into()))?;
     let password = app.db.password_account(&u.id).hash.is_some() && a.accounts.email_signin;
     let break_glass = u.id == users::OPERATOR && a.break_glass && !a.password.is_empty();
-    let working: Vec<&str> = a.sso.providers.iter().filter(|p| p.ready()).map(|p| p.id.as_str()).collect();
+    let working: Vec<&str> = a.sso.providers.iter().filter(|p| crate::signin_admin::offered(&a, p)).map(|p| p.id.as_str()).collect();
     let gone = app.db.unlink_identity_if(&u.id, &id, |rest| password || break_glass || rest.iter().any(|i| working.contains(&i.provider.as_str()))).map_err(|e| match e {
         db::Unlink::NotFound => not_found("Sign-in method"),
         db::Unlink::Last => ApiError(StatusCode::CONFLICT, "This is your only way to sign in. Add a password or another method first.".into()),
@@ -3105,6 +3153,9 @@ pub fn redeem(a: &Auth, source: Source, code: &str, verifier: &str, cookie: bool
     // Looked up again: an admin may have unlinked the identity or disabled the user since.
     let mut link_refused = None;
     let found = h.and_then(|h| {
+        if crate::signin_admin::hidden(a, &h.provider) {
+            return None;
+        }
         if let Some(started) = h.link {
             let p = a.sso.provider(&h.provider)?;
             return match link_own(a, app, &source, p, &h.user_id, started, &h.claims) {

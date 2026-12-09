@@ -260,6 +260,15 @@ impl Db {
         let _ = c.execute("DELETE FROM user_passwords WHERE user_id = ?", [user_id]);
     }
 
+    /// Accounts made by sign-up that wait for an admin to turn them on.
+    pub fn pending_accounts(&self) -> Vec<String> {
+        let c = self.c();
+        let Ok(mut s) = c.prepare("SELECT p.user_id FROM user_passwords p JOIN users u ON u.id = p.user_id WHERE p.pending = 1 AND u.erased_at IS NULL") else {
+            return Vec::new();
+        };
+        s.query_map([], |r| r.get::<_, String>(0)).map(|rows| rows.filter_map(Result::ok).collect()).unwrap_or_default()
+    }
+
     /// Active admins with an email, for "an account is waiting" notices.
     pub fn admin_emails(&self) -> Vec<String> {
         let c = self.c();

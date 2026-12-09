@@ -156,4 +156,25 @@ describe("SettingsView", () => {
     expect(jest.mocked(b.myIdentities)).toHaveBeenCalled();
     expect(jest.mocked(b.setPassword)).not.toHaveBeenCalled();
   });
+
+  it("shows admins the server's sign-in, and nobody else", async () => {
+    const auth = { probe: jest.fn(async () => PROBE), authenticate: jest.fn(async () => ({ success: true as const })) };
+    const signIn = {
+      signInSettings: jest.fn(async () => ({ providers: [], signup: { policy: "off" as const, role: "member" as const, domains: [] }, password: true, email: true, pending: 0 })),
+      setProviderHidden: jest.fn(),
+    };
+    const { rerender } = await render(
+      <AppLockProvider auth={auth} store={fakeStore()} os="ios">
+        <SettingsView onBack={jest.fn()} signIn={signIn} />
+      </AppLockProvider>,
+    );
+    expect(screen.queryByRole("heading", { name: "Server" })).toBeNull();
+    await rerender(
+      <AppLockProvider auth={auth} store={fakeStore()} os="ios">
+        <SettingsView onBack={jest.fn()} signIn={signIn} admin />
+      </AppLockProvider>,
+    );
+    expect(screen.getByRole("heading", { name: "Server" })).toBeOnTheScreen();
+    expect(await screen.findByText("Off: only admins add people.")).toBeOnTheScreen();
+  });
 });

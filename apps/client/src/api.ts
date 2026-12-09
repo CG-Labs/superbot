@@ -65,6 +65,8 @@ import type {
   MySession,
   PasswordChange,
   SetupStatus,
+  SignInProvider,
+  SignInSettings,
   SignupApproval,
   SignupRequest,
   Team,
@@ -481,6 +483,20 @@ export class SuperBotApi {
 
   async patchUser(id: string, body: { name?: string; role?: Role; status?: "active" | "disabled" }): Promise<AdminUser> {
     return this.request<AdminUser>("PATCH", `/api/users/${encodeURIComponent(id)}`, body);
+  }
+
+  /** Rejects an account waiting for approval by erasing it (ADR 0102); 409 once it is no longer waiting. */
+  async rejectPending(id: string): Promise<{ erased: boolean }> {
+    return this.request<{ erased: boolean }>("POST", `/api/users/${encodeURIComponent(id)}/erase`, { pendingOnly: true });
+  }
+
+  /** Settings → Sign-in (ADR 0353): providers, sign-up policy, and pending accounts. Admins only. */
+  async signInSettings(): Promise<SignInSettings> {
+    return this.request<SignInSettings>("GET", "/api/admin/sign-in");
+  }
+
+  async setProviderHidden(id: string, hidden: boolean): Promise<SignInProvider> {
+    return this.request<SignInProvider>("PUT", `/api/admin/sign-in/providers/${encodeURIComponent(id)}`, { hidden });
   }
 
   /** `replace` drops the user's unused codes first, so only the new one works. */

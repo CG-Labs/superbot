@@ -495,6 +495,37 @@ export interface AdminUser {
   customRole?: CustomRoleRef | null;
   /** What they can do across the server: their role's permissions and their custom role's (ADR 0132). */
   permissions?: string[];
+  /** Made by sign-up and waiting for an admin to turn it on (ADR 0353). */
+  pendingApproval?: boolean;
+  emailVerified?: boolean;
+}
+
+/** One sign-in provider on `GET /api/admin/sign-in` (ADR 0353). Never its secret. */
+export interface SignInProvider {
+  id: string;
+  label: string;
+  type: string;
+  /** Set up in full: people can sign in with it unless it's hidden. */
+  on: boolean;
+  /** Left off the sign-in screen by an admin. */
+  hidden: boolean;
+  /** The settings still to set, by name. */
+  missing: string[];
+  /** The redirect URI to register at the provider. */
+  redirectUri: string | null;
+  warning?: string | null;
+}
+
+/** `GET /api/admin/sign-in`: how people get into this server (ADR 0353). */
+export interface SignInSettings {
+  providers: SignInProvider[];
+  signup: { policy: "off" | "approval" | "domains" | "open"; role: Role; domains: string[] };
+  /** Email and password sign-in (PASSWORD_SIGNIN). */
+  password: boolean;
+  /** SMTP is set, so verify and reset links are mailed. */
+  email: boolean;
+  /** Accounts waiting for approval. */
+  pending: number;
 }
 
 /** A custom role, named (ADR 0123). */
