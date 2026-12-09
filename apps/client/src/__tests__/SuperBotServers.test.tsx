@@ -170,6 +170,12 @@ it("on a page A serves, opens B on its own page and never holds B's token", asyn
     await act(() => result.current.login(C, "sbc_good"));
     expect(assign).toHaveBeenLastCalledWith(`${C}/app/`);
     expect(servers().map((s) => s.url)).toEqual([A, B, C]);
+    // An email and password are never sent to another server from here either.
+    const D = "https://d.example.com";
+    await act(() => result.current.loginWithPassword(D, "ada@example.com", "a long passphrase here"));
+    expect(assign).toHaveBeenLastCalledWith(`${D}/app/`);
+    expect(calls.some((c) => c.url.startsWith(D) && !c.url.endsWith("/healthz"))).toBe(false);
+    expect(servers().map((s) => s.url)).toEqual([A, B, C, D]);
     expect(calls.some((c) => (c.url.startsWith(B) || c.url.startsWith(C)) && !c.url.endsWith("/healthz"))).toBe(false);
     expect([...store.keys()].some((k) => k.startsWith("superbot.token."))).toBe(false);
 

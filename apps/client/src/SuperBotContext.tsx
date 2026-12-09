@@ -582,6 +582,8 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
   }, [activeId, api]);
 
   const startSession = async (cfg: ServerConfig) => {
+    // Another server's session never lives on this page; its own page signs in to it.
+    if (opensElsewhere(cfg.baseUrl)) return openElsewhere(cfg.baseUrl);
     // Signing in again lifts this run's sign-out; signing out while this waits puts it back.
     signedOutRef.current.delete(normalizeServerUrl(cfg.baseUrl));
     const client = new SuperBotApi(cfg);
@@ -600,6 +602,7 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
   };
 
   const loginWithPassword = async (baseUrl: string, email: string, password: string) => {
+    if (opensElsewhere(baseUrl)) return openElsewhere(baseUrl);
     const address = email.trim();
     if (!address || !password) throw new Error("Enter your email and password.");
     let cfg: ServerConfig;
