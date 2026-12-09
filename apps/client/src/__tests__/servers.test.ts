@@ -121,15 +121,38 @@ describe("the server list", () => {
     expect(parseList(raw, "zzz", "a")).toEqual({ servers: [{ id: "a", url: "https://a", name: "A", addedAt: 1 }], defaultId: "a", currentId: "a" });
   });
 
-  it("keeps other servers' tokens in session storage on a served web page", () => {
+  it("keeps no other server's token on a web page a server serves", () => {
     expect(tokenBackend("https://home.example.com/", "web", "https://home.example.com")).toBe("device");
-    expect(tokenBackend("https://other.example.com", "web", "https://home.example.com")).toBe("session");
+    expect(tokenBackend("https://other.example.com", "web", "https://home.example.com")).toBe("none");
     expect(tokenBackend("https://other.example.com", "web", null)).toBe("device");
     expect(tokenBackend("https://other.example.com", "ios", "https://home.example.com")).toBe("device");
   });
 });
 
 describe("migration from one saved server", () => {
+  it("takes the server picked on the sign-in screen as the first one, with its email and no session", async () => {
+    const s = stores();
+    s.mem.map.set("superbot.signInServer", "https://bot.example.com");
+    s.mem.map.set("superbot.email.https___bot.example.com", "ada@example.com");
+    const list = await migrateLegacy(s, 10);
+    expect(list.servers).toEqual([expect.objectContaining({ url: "https://bot.example.com", email: "ada@example.com" })]);
+    expect(list.defaultId).toBe(list.servers[0].id);
+    expect(list.currentId).toBe(list.servers[0].id);
+    expect(s.mem.map.get("superbot.signInServer")).toBe("https://bot.example.com");
+    expect([...s.mem.map.keys()].some((k) => k.startsWith("superbot.token."))).toBe(false);
+  });
+
+  it("leaves the sign-in screen's server alone once there is a list or an older saved server", async () => {
+    const s = stores();
+    s.mem.map.set("superbot.signInServer", "https://picked.example.com");
+    s.mem.map.set("superbot.server", "https://bot.example.com");
+    expect((await migrateLegacy(s, 10)).servers.map((x) => x.url)).toEqual(["https://bot.example.com"]);
+    expect((await migrateLegacy(s, 11)).servers.map((x) => x.url)).toEqual(["https://bot.example.com"]);
+    const junk = stores();
+    junk.mem.map.set("superbot.signInServer", "not a url");
+    expect(await migrateLegacy(junk, 10)).toEqual(EMPTY_LIST);
+  });
+
   it("moves the server and its token into the list, then deletes the old keys", async () => {
     const s = stores();
     s.mem.map.set("superbot.server", "https://bot.example.com");

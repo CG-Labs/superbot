@@ -1,4 +1,4 @@
-import { checkServerHealth, classifyHealth, healthLabel } from "../serverHealth";
+import { checkServerHealth, checkServerReachable, classifyHealth, healthLabel } from "../serverHealth";
 
 const BASE = "https://bot.example.com";
 
@@ -68,5 +68,14 @@ describe("server health", () => {
       "Waiting for approval",
       "Checking",
     ]);
+  });
+});
+
+describe("checkServerReachable", () => {
+  it("only asks whether a server on its own page answers, without CORS or credentials", async () => {
+    const fn = jest.fn(async () => ({ status: 0 }) as Response);
+    expect(await checkServerReachable(BASE, fn)).toBe("ok");
+    expect(fn).toHaveBeenCalledWith(`${BASE}/healthz`, expect.objectContaining({ mode: "no-cors" }));
+    expect(await checkServerReachable(BASE, jest.fn(async () => Promise.reject(new TypeError("Failed to fetch"))))).toBe("unreachable");
   });
 });

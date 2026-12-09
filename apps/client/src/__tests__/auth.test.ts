@@ -1,6 +1,6 @@
 import * as SecureStore from "expo-secure-store";
 import { Platform } from "react-native";
-import { clearCredentials, defaultServerUrl, LOCAL_SERVER_URL, loadSavedCredentials, pageOrigin, saveCredentials } from "../auth";
+import { clearCredentials, defaultServerUrl, LOCAL_SERVER_URL, loadSavedCredentials, pageServer, saveCredentials } from "../auth";
 
 jest.mock("expo-secure-store", () => ({
   setItemAsync: jest.fn(),
@@ -45,28 +45,23 @@ describe("saved credentials", () => {
     expect(JSON.parse(store.get("superbot.servers") ?? "[]")).toHaveLength(1);
   });
 
-  it("keeps other servers' tokens out of a served page's long-lived storage", async () => {
+  it("never keeps another server's token on a page a server serves", async () => {
     Platform.OS = "web";
-    const session = new Map<string, string>();
-    (globalThis as { sessionStorage?: unknown }).sessionStorage = {
-      getItem: (k: string) => session.get(k) ?? null,
-      setItem: (k: string, v: string) => void session.set(k, v),
-      removeItem: (k: string) => void session.delete(k),
-    };
-    const g = globalThis as { window?: unknown };
+    const g = globalThis as { window?: unknown; __DEV__?: boolean };
     const hadWindow = "window" in g;
     const win = g.window;
     g.window = { location: { protocol: "https:", origin: "https://home.example.com" } };
+    g.__DEV__ = false;
     try {
       await saveCredentials({ baseUrl: "https://home.example.com", token: "sbs_home" });
       await saveCredentials({ baseUrl: BASE, token: "sbs_other" });
       expect([...store.values()]).toContain("sbs_home");
       expect([...store.values()]).not.toContain("sbs_other");
-      expect([...session.values()]).toEqual(["sbs_other"]);
+      expect(JSON.parse(store.get("superbot.servers") ?? "[]")).toHaveLength(2);
     } finally {
+      g.__DEV__ = true;
       if (hadWindow) g.window = win;
       else delete g.window;
-      delete (globalThis as { sessionStorage?: unknown }).sessionStorage;
     }
   });
 
@@ -86,11 +81,12 @@ describe("saved credentials", () => {
   });
 });
 
-describe("page origin", () => {
-  it("is set only for a web page served over http(s)", () => {
-    expect(pageOrigin("web", { protocol: "https:", origin: BASE })).toBe(BASE);
-    expect(pageOrigin("web", { protocol: "file:", origin: "null" })).toBeNull();
-    expect(pageOrigin("ios", { protocol: "https:", origin: BASE })).toBeNull();
+describe("page server", () => {
+  it("is set only for a web page a server serves over http(s)", () => {
+    expect(pageServer("web", { protocol: "https:", origin: BASE }, false)).toBe(BASE);
+    expect(pageServer("web", { protocol: "https:", origin: BASE }, true)).toBeNull();
+    expect(pageServer("web", { protocol: "file:", origin: "null" }, false)).toBeNull();
+    expect(pageServer("ios", { protocol: "https:", origin: BASE }, false)).toBeNull();
   });
 });
 

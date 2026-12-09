@@ -80,3 +80,20 @@ export async function checkServerHealth(
   const me = signedIn ? await get("/api/auth/me", auth ? { Authorization: auth } : undefined, !!cfg?.cookie) : null;
   return classifyHealth({ healthz: healthz.status, me: me?.status ?? null, meBody: me?.body, signedIn });
 }
+
+/**
+ * For a server that opens on its own page (web, ADR 0353): only whether it answers. Its
+ * session lives on its own origin, and an opaque answer needs no CORS from it.
+ */
+export async function checkServerReachable(baseUrl: string, fetchFn: Fetch = (u, i) => fetch(u, i), timeoutMs = 8000): Promise<ServerHealth> {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), timeoutMs);
+  try {
+    await fetchFn(`${normalizeBaseUrl(baseUrl)}/healthz`, { mode: "no-cors", signal: ctl.signal });
+    return "ok";
+  } catch {
+    return "unreachable";
+  } finally {
+    clearTimeout(timer);
+  }
+}

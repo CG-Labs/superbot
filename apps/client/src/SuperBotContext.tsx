@@ -15,13 +15,13 @@ import {
   loadSavedCredentials,
   loadServers,
   LOCAL_SERVER_URL,
-  pageOrigin,
+  pageServer,
   saveCredentials,
   serverStores,
   setCookieSignedOut,
   storeServers,
 } from "./auth";
-import { checkServerHealth, HEALTH_POLL_MS, type ServerHealth } from "./serverHealth";
+import { checkServerHealth, checkServerReachable, HEALTH_POLL_MS, type ServerHealth } from "./serverHealth";
 import {
   addServer as addToList,
   clearServerCredentials,
@@ -155,7 +155,7 @@ interface SuperBotContextValue {
   signingIn: { url: string; email?: string } | null;
   /** Closes the sign-in screen and goes back to the server in use. */
   cancelSignIn: () => void;
-  /** Opens a saved server; one this device is signed out of goes to its sign-in. Throws when it can't be reached. */
+  /** Opens a saved server; one this device is signed out of goes to its sign-in. On web, another server opens on its own page. Throws when it can't be reached. */
   switchServer: (id: string) => Promise<void>;
   /** Switches to the saved server at `url`, if there is one. Unknown servers are never added this way. */
   switchToServerUrl: (url: string) => Promise<boolean>;
@@ -169,6 +169,8 @@ interface SuperBotContextValue {
   removeServer: (id: string) => Promise<void>;
   /** Checks one server's health now, or all of them. */
   checkServers: (id?: string) => Promise<void>;
+  /** True on a web page a server serves, for any other server: it opens on its own `/app/`, where you sign in to it. */
+  opensElsewhere: (url: string) => boolean;
 }
 
 const SuperBotContext = createContext<SuperBotContextValue | null>(null);
@@ -580,6 +582,7 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
   };
 
   const login = async (baseUrl: string, secret: string) => {
+    if (opensElsewhere(baseUrl)) return openElsewhere(baseUrl);
     if (!secret.trim()) throw new Error("A sign-in code or password is required");
     await startSession(await signIn(baseUrl, secret.trim()));
   };
@@ -604,6 +607,7 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
   };
 
   const loginWithSso = async (baseUrl: string, providerId: string) => {
+    if (opensElsewhere(baseUrl)) return openElsewhere(baseUrl);
     await startSession(await signInWithSso(baseUrl, providerId));
   };
 
@@ -624,8 +628,15 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
   };
 
   const isPageServer = (url: string) => {
-    const origin = pageOrigin();
-    return Platform.OS === "web" && !!origin && sameServer(url, origin);
+    const page = pageServer();
+    return !!page && sameServer(url, page);
+  };
+  const opensElsewhere = (url: string) => !!pageServer() && !isPageServer(url);
+
+  /** Saves a server to the list and opens its own web app in this tab; its session never comes to this page. */
+  const openElsewhere = async (url: string) => {
+    if (!findByUrl(serverListRef.current, url)) await writeServers(addToList(serverListRef.current, url, { now: Date.now() }).list);
+    window.location.assign(`${normalizeServerUrl(url)}/app/`);
   };
 
   /** A server's saved session; this web page's own server uses the browser's cookie. `probe` skips asking the server for the cookie. */
@@ -643,6 +654,7 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
       setSigningIn(null);
       return;
     }
+    if (opensElsewhere(target.url)) return openElsewhere(target.url);
     const cfg = await credentialsFor(target);
     if (!cfg) {
       setServerHealth((m) => ({ ...m, [id]: "signed_out" }));
@@ -677,6 +689,7 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
   const addServer = async (url?: string) => {
     const existing = url ? findByUrl(serverListRef.current, url) : undefined;
     if (existing) return switchServer(existing.id);
+    if (url && opensElsewhere(url)) return openElsewhere(url);
     setError(null);
     setSigningIn({ url: url ? normalizeServerUrl(url) : "" });
   };
@@ -739,13 +752,15 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
     const list = serverListRef.current.servers.filter((s) => !id || s.id === id);
     await Promise.all(
       list.map(async (s) => {
-        const h = await checkServerHealth(s.url, await credentialsForRef.current(s, true));
+        const h = opensElsewhereRef.current(s.url) ? await checkServerReachable(s.url) : await checkServerHealth(s.url, await credentialsForRef.current(s, true));
         setServerHealth((m) => (m[s.id] === h ? m : { ...m, [s.id]: h }));
       }),
     );
   }, []);
   const credentialsForRef = useRef(credentialsFor);
   credentialsForRef.current = credentialsFor;
+  const opensElsewhereRef = useRef(opensElsewhere);
+  opensElsewhereRef.current = opensElsewhere;
 
   // Servers are checked gently: on start, when the app comes back, and every few minutes
   // while there are others than the one on screen, whose live stream speaks for it.
@@ -968,6 +983,7 @@ export function SuperBotProvider({ children }: { children: React.ReactNode }) {
       signOutServer,
       removeServer,
       checkServers,
+      opensElsewhere,
     }),
     [
       serverList,

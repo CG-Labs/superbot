@@ -26,6 +26,7 @@ function setup(servers: SavedServer[] = [work, personal, test]) {
     setDefaultServer: jest.fn(async () => {}),
     signOutServer: jest.fn(async () => {}),
     removeServer: jest.fn(async () => {}),
+    opensElsewhere: () => false,
   });
 }
 
@@ -96,5 +97,18 @@ describe("ServersView", () => {
     expect(screen.getByText("No servers yet")).toBeOnTheScreen();
     await user.press(screen.getByRole("button", { name: "Add a server" }));
     expect(mockCtx.addServer).toHaveBeenCalled();
+  });
+
+  it("opens a server that lives on its own page instead of signing in or out of it here", async () => {
+    setup();
+    mockCtx.opensElsewhere = (url: string) => url === personal.url;
+    const user = userEvent.setup();
+    await render(<ServersView onBack={jest.fn()} onOpenProviderKeys={jest.fn()} />);
+    const p = within(card("Personal"));
+    expect(p.getByText("Opens on bots.ada.dev's own page, where you sign in to it.")).toBeOnTheScreen();
+    expect(p.queryByRole("button", { name: "Sign in" })).toBeNull();
+    expect(p.queryByRole("button", { name: "Sign out" })).toBeNull();
+    await user.press(p.getByRole("button", { name: "Open" }));
+    expect(mockCtx.switchServer).toHaveBeenCalledWith("p");
   });
 });

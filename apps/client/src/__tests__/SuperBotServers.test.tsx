@@ -71,22 +71,19 @@ afterEach(() => {
   Platform.OS = os;
 });
 
-function setSession(on: boolean) {
-  const session = new Map<string, string>();
-  const g = globalThis as { sessionStorage?: unknown; window?: { location?: unknown } };
+/** Serves this page from A, as a real server does; returns the tab's navigations. */
+function servePageFromA(on: boolean) {
+  const g = globalThis as { window?: { location?: unknown }; __DEV__?: boolean };
+  const assign = jest.fn();
   if (!on) {
-    delete g.sessionStorage;
+    g.__DEV__ = true;
     if (g.window) delete g.window.location;
-    return session;
+    return assign;
   }
-  g.sessionStorage = {
-    getItem: (k: string) => session.get(k) ?? null,
-    setItem: (k: string, v: string) => void session.set(k, v),
-    removeItem: (k: string) => void session.delete(k),
-  };
+  g.__DEV__ = false;
   g.window = g.window ?? {};
-  g.window.location = { protocol: "https:", origin: A };
-  return session;
+  g.window.location = { protocol: "https:", origin: A, assign };
+  return assign;
 }
 
 const servers = () => JSON.parse(store.get("superbot.servers") ?? "[]") as { id: string; url: string }[];
@@ -145,49 +142,70 @@ it("moves the saved server into the list, adds and switches servers, and signs o
   await unmount();
 });
 
-it("never brings back a session for a server signed out of after switching away", async () => {
-  // This page is A's: A signs in with the browser's cookie, and B's token stays in the tab.
-  const session = setSession(true);
+it("on a page A serves, opens B on its own page and never holds B's token", async () => {
+  const assign = servePageFromA(true);
   try {
-    store.set("superbot.servers", JSON.stringify([{ id: "b", url: B, name: "B", addedAt: 1 }, { id: "a", url: A, name: "A", addedAt: 2 }]));
-    store.set("superbot.defaultServer", "b");
-    session.set("superbot.token.b", "sbs_b");
-    valid[B].add("sbs_b");
+    store.set("superbot.servers", JSON.stringify([{ id: "a", url: A, name: "A", addedAt: 1 }, { id: "b", url: B, name: "B", addedAt: 2 }]));
+    store.set("superbot.defaultServer", "a");
     cookieA = true;
     const { result, unmount } = await renderHook(() => useSuperBot(), { wrapper: SuperBotProvider });
-    await waitFor(() => expect(result.current.api?.baseUrl).toBe(B));
-    await act(() => result.current.switchServer("a"));
-    expect(result.current.api?.config.cookie).toBe(true);
-    await act(() => result.current.switchServer("b"));
-    expect(result.current.api?.baseUrl).toBe(B);
+    await waitFor(() => expect(result.current.api?.config.cookie).toBe(true));
+    expect(result.current.opensElsewhere(B)).toBe(true);
+    expect(result.current.opensElsewhere(A)).toBe(false);
 
-    await act(() => result.current.signOutServer("a"));
-    expect(calls.some((c) => c.method === "POST" && c.url === `${A}/api/auth/logout`)).toBe(true);
-    expect(store.get("superbot.signedOut")).toBe("1");
-    // Even with the cookie still alive and a token written back behind the app's back, A stays signed out.
-    store.set("superbot.signedOut", "");
-    store.set("superbot.token.a", "sbs_a");
-    await act(() => result.current.switchServer("a"));
-    expect(result.current.api?.baseUrl).toBe(B);
-    expect(result.current.signingIn?.url).toBe(A);
-    expect(result.current.serverHealth.a).toBe("signed_out");
+    await act(() => result.current.switchServer("b"));
+    expect(assign).toHaveBeenLastCalledWith(`${B}/app/`);
+    expect(result.current.api?.baseUrl).toBe(A);
+
+    // Signing in to a new server happens on its own page, not here.
+    const C = "https://c.example.com";
+    await act(() => result.current.login(C, "sbc_good"));
+    expect(assign).toHaveBeenLastCalledWith(`${C}/app/`);
+    expect(servers().map((s) => s.url)).toEqual([A, B, C]);
+    expect(calls.some((c) => (c.url.startsWith(B) || c.url.startsWith(C)) && !c.url.endsWith("/healthz"))).toBe(false);
+    expect([...store.keys()].some((k) => k.startsWith("superbot.token."))).toBe(false);
+
+    // Other servers are only checked for an answer, without CORS or credentials.
+    await act(() => result.current.checkServers("b"));
+    expect((globalThis.fetch as jest.Mock).mock.calls.find(([u]) => u === `${B}/healthz`)?.[1]).toMatchObject({ mode: "no-cors" });
+    expect(result.current.serverHealth.b).toBe("ok");
     await unmount();
   } finally {
-    setSession(false);
+    servePageFromA(false);
+  }
+});
+
+it("signing out of the page's own server ends its cookie and keeps it signed out", async () => {
+  servePageFromA(true);
+  try {
+    store.set("superbot.servers", JSON.stringify([{ id: "a", url: A, name: "A", addedAt: 1 }]));
+    store.set("superbot.defaultServer", "a");
+    cookieA = true;
+    const { result, unmount } = await renderHook(() => useSuperBot(), { wrapper: SuperBotProvider });
+    await waitFor(() => expect(result.current.api?.config.cookie).toBe(true));
+    await act(() => result.current.logout());
+    expect(calls.some((c) => c.method === "POST" && c.url === `${A}/api/auth/logout`)).toBe(true);
+    // A failed to end the cookie: the mark stays, and even without it A isn't taken up again in this run.
+    expect(store.get("superbot.signedOut")).toBe("1");
+    store.delete("superbot.signedOut");
+    await act(() => result.current.switchServer("a"));
+    expect(result.current.api).toBeNull();
+    expect(result.current.signingIn?.url).toBe(A);
+    await unmount();
+  } finally {
+    servePageFromA(false);
   }
 });
 
 it("clears a signed-out server's token from every store", async () => {
   store.set("superbot.server", A);
   store.set("superbot.token", "sbs_a");
-  const session = setSession(false);
   const { result, unmount } = await renderHook(() => useSuperBot(), { wrapper: SuperBotProvider });
   await waitFor(() => expect(result.current.api?.baseUrl).toBe(A));
   const a = result.current.servers[0];
   await act(() => result.current.login(B, "sbc_good"));
   await act(() => result.current.signOutServer(a.id));
   expect(store.has(`superbot.token.${a.id}`)).toBe(false);
-  expect(session.size).toBe(0);
   expect(calls.some((c) => c.method === "POST" && c.url === `${A}/api/auth/logout`)).toBe(true);
   await act(() => result.current.switchServer(a.id));
   expect(result.current.api?.baseUrl).toBe(B);

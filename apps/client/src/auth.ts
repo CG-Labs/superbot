@@ -49,32 +49,25 @@ export async function storeDelete(key: string): Promise<void> {
 
 const deviceStore: KeyValueStore = { get: storeGet, set: storeSet, delete: storeDelete };
 
-/** The tab's own storage, gone when the tab closes; nothing when there is none. */
-const sessionStore: KeyValueStore = {
-  get: async (k) => (typeof sessionStorage === "undefined" ? null : sessionStorage.getItem(k)),
-  set: async (k, v) => {
-    if (typeof sessionStorage !== "undefined") sessionStorage.setItem(k, v);
-  },
-  delete: async (k) => {
-    if (typeof sessionStorage !== "undefined") sessionStorage.removeItem(k);
-  },
-};
+/** Keeps nothing: where another server's token would go on a page a server serves. */
+const noStore: KeyValueStore = { get: async () => null, set: async () => {}, delete: async () => {} };
 
-/** The origin of a web page a server serves (or the dev server); null in Electron and native. */
-export function pageOrigin(
+/** The server that serves this web page; null in dev, Electron and native, where any server opens in place. */
+export function pageServer(
   os: string = Platform.OS,
   location: { protocol?: string; origin?: string } | undefined = typeof window === "undefined" ? undefined : window.location,
+  dev: boolean = __DEV__,
 ): string | null {
-  return os === "web" && location?.origin && /^https?:$/.test(location.protocol ?? "") ? location.origin : null;
+  return os === "web" && !dev && location?.origin && /^https?:$/.test(location.protocol ?? "") ? location.origin : null;
 }
 
 /** Where this device keeps the server list and each server's session (ADR 0353). */
 export function serverStores(): ServerStores {
-  const origin = pageOrigin();
+  const page = pageServer();
   return {
     list: deviceStore,
-    tokenFor: (url) => (tokenBackend(url, Platform.OS, origin) === "session" ? sessionStore : deviceStore),
-    everyTokenStore: Platform.OS === "web" ? [deviceStore, sessionStore] : [deviceStore],
+    tokenFor: (url) => (tokenBackend(url, Platform.OS, page) === "none" ? noStore : deviceStore),
+    everyTokenStore: [deviceStore],
     keepsPasswords: Platform.OS !== "web",
   };
 }
@@ -99,10 +92,7 @@ export function defaultServerUrl(
   location: { protocol?: string; origin?: string } | undefined = typeof window === "undefined" ? undefined : window.location,
   dev: boolean = __DEV__,
 ): string {
-  if (os === "web" && !dev && location?.origin && /^https?:$/.test(location.protocol ?? "")) {
-    return location.origin;
-  }
-  return LOCAL_SERVER_URL;
+  return pageServer(os, location, dev) ?? LOCAL_SERVER_URL;
 }
 
 export function basicAuthHeader(password: string, username = "superbot"): string {

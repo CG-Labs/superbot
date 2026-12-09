@@ -35,6 +35,9 @@ export const passwordKey = (id: string) => `superbot.password.${id}`;
 export const LEGACY_SERVER_KEY = "superbot.server";
 export const LEGACY_TOKEN_KEY = "superbot.token";
 export const LEGACY_PASSWORD_KEY = "superbot.password";
+/** The server picked on first run's sign-in screen, and the last email used there (no secrets); the sign-in screen keeps them. */
+export const SIGN_IN_SERVER_KEY = "superbot.signInServer";
+export const signInEmailKey = (url: string) => `superbot.email.${url.replace(/[^A-Za-z0-9._-]/g, "_")}`;
 
 export function normalizeBaseUrl(input: string): string {
   const trimmed = input.trim().replace(/\/+$/, "");
@@ -177,13 +180,12 @@ export interface ServerStores {
 }
 
 /**
- * Where a server's token is kept. On a web page a server serves, only that server's
- * token goes in long-lived storage; others stay in session storage, so a script on the
- * page can't read another server's long-lived token later.
+ * Where a server's token is kept. A web page a server serves keeps only that server's
+ * session; every other server opens on its own origin, so this page never holds its token.
  */
-export function tokenBackend(url: string, os: string, pageOrigin: string | null): "device" | "session" {
-  if (os !== "web" || !pageOrigin) return "device";
-  return sameServer(url, pageOrigin) ? "device" : "session";
+export function tokenBackend(url: string, os: string, pageServer: string | null): "device" | "none" {
+  if (os !== "web" || !pageServer) return "device";
+  return sameServer(url, pageServer) ? "device" : "none";
 }
 
 export async function loadServerList(store: KeyValueStore): Promise<ServerList> {
@@ -202,11 +204,12 @@ export async function saveServerList(store: KeyValueStore, list: ServerList): Pr
 /**
  * Moves the single saved server of earlier versions into the list, as the default and
  * current server, keeping its session. Old keys go only once the new ones are written.
+ * With neither, the server picked on the sign-in screen becomes the first one.
  */
 export async function migrateLegacy(stores: ServerStores, now: number = Date.now()): Promise<ServerList> {
   const list = await loadServerList(stores.list);
   const url = await stores.list.get(LEGACY_SERVER_KEY);
-  if (!url) return list;
+  if (!url) return list.servers.length ? list : adoptSignInServer(stores, now);
   if (list.servers.length) {
     // An earlier start wrote the list but stopped before cleaning up.
     if (findByUrl(list, url)) await deleteLegacy(stores);
@@ -220,6 +223,16 @@ export async function migrateLegacy(stores: ServerStores, now: number = Date.now
   if (password != null && stores.keepsPasswords) await stores.list.set(passwordKey(added.server.id), password);
   await saveServerList(stores.list, next);
   await deleteLegacy(stores);
+  return next;
+}
+
+async function adoptSignInServer(stores: ServerStores, now: number): Promise<ServerList> {
+  const picked = (await stores.list.get(SIGN_IN_SERVER_KEY))?.trim();
+  if (!picked || !/^https?:\/\/[^/\s]+/i.test(picked)) return EMPTY_LIST;
+  const email = (await stores.list.get(signInEmailKey(picked))) || (await stores.list.get(signInEmailKey(normalizeServerUrl(picked)))) || undefined;
+  const added = addServer(EMPTY_LIST, picked, { now, email });
+  const next = setCurrentServer(setDefaultServer(added.list, added.server.id), added.server.id, now);
+  await saveServerList(stores.list, next);
   return next;
 }
 

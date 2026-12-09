@@ -12,7 +12,8 @@ import { HealthDot } from "./ServerSwitcher";
 import { Card, kit, PageHeader, PillButton, usePlaceholder } from "./ui";
 
 /** What a server's row says beyond its state, and what to do about it. */
-function stateLine(s: SavedServer, h: ServerHealth | undefined): string | null {
+function stateLine(s: SavedServer, h: ServerHealth | undefined, elsewhere: boolean): string | null {
+  if (elsewhere && h !== "unreachable") return `Opens on ${hostOf(s.url)}'s own page, where you sign in to it.`;
   switch (h) {
     case "unreachable":
       return `Can't reach ${hostOf(s.url)}. Check your connection, or that the server is running.`;
@@ -76,14 +77,15 @@ interface CardProps {
 }
 
 function ServerCard({ server: s, health, current, isDefault, onSignIn, onRetry, onOpenProviderKeys }: CardProps) {
-  const { renameServer, setDefaultServer, signOutServer, removeServer } = useSuperBot();
+  const { renameServer, setDefaultServer, signOutServer, removeServer, opensElsewhere } = useSuperBot();
   const styles = useStyles();
   const placeholder = usePlaceholder();
   const [renaming, setRenaming] = useState(false);
   const [name, setName] = useState(s.name);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const line = stateLine(s, health);
+  const elsewhere = !current && opensElsewhere(s.url);
+  const line = stateLine(s, health, elsewhere);
 
   const run = async (fn: () => Promise<void>) => {
     setBusy(true);
@@ -141,11 +143,12 @@ function ServerCard({ server: s, health, current, isDefault, onSignIn, onRetry, 
         </View>
       ) : (
         <View style={styles.actions}>
-          {health === "signed_out" ? <PillButton small tone="primary" label="Sign in" hint={`Sign in to ${s.name}`} onPress={onSignIn} /> : null}
+          {elsewhere ? <PillButton small tone="primary" label="Open" hint={`Open ${s.name} on its own page`} onPress={onSignIn} /> : null}
+          {health === "signed_out" && !elsewhere ? <PillButton small tone="primary" label="Sign in" hint={`Sign in to ${s.name}`} onPress={onSignIn} /> : null}
           {health === "unreachable" ? <PillButton small tone="primary" label="Try again" hint={`Check ${s.name} again`} onPress={() => void run(onRetry)} /> : null}
           <PillButton small label="Rename" hint={`Rename ${s.name}`} disabled={busy} onPress={() => (setName(s.name), setRenaming(true))} />
           {!isDefault ? <PillButton small label="Make default" hint={`Open ${s.name} when the app starts`} disabled={busy} onPress={() => void run(() => setDefaultServer(s.id))} /> : null}
-          {health !== "signed_out" ? <PillButton small label="Sign out" hint={`Sign out of ${s.name}`} disabled={busy} onPress={() => void run(() => signOutServer(s.id))} /> : null}
+          {health !== "signed_out" && !elsewhere ? <PillButton small label="Sign out" hint={`Sign out of ${s.name}`} disabled={busy} onPress={() => void run(() => signOutServer(s.id))} /> : null}
           <PillButton small label="Remove" hint={`Sign out of ${s.name} and forget it`} disabled={busy} onPress={() => void onRemove()} />
         </View>
       )}
