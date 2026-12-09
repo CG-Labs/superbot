@@ -3010,19 +3010,19 @@ pub async fn link_ticket(Extension(a): Extension<Arc<Auth>>, Extension(c): Exten
     Ok(Json(json!({ "ticket": ticket, "provider": p.id, "expiresAt": at + LINK_TTL_MS })).into_response())
 }
 
-/// `DELETE /api/me/identities/{id}`: removes one of your sign-in methods, never the last.
+/// `DELETE /api/me/identities/{id}`: removes one of your sign-in methods, never your last
+/// working way in: a password, or an identity at a provider this server offers now.
 pub async fn unlink_own(State(app): State<AppState>, Extension(a): Extension<Arc<Auth>>, Extension(c): Extension<users::Caller>, Extension(by): Extension<Who>, Path(id): Path<String>) -> Res {
     let u = c.user.as_ref().filter(|u| !u.service && c.service.is_none()).ok_or_else(|| ApiError(StatusCode::FORBIDDEN, "Only people have sign-in methods.".into()))?;
-    let all = app.db.identities(&u.id);
-    if !all.iter().any(|i| i.id == id) {
-        return Err(not_found("Sign-in method"));
-    }
-    let own_login = crate::passwords::summary(&app, &u.id)["set"] == json!(true) && a.accounts.email_signin;
-    if all.len() < 2 && !own_login && u.id != users::OPERATOR {
-        return Err(ApiError(StatusCode::CONFLICT, "This is your only way to sign in. Add a password or another method first.".into()));
-    }
-    let gone = app.db.unlink_identity(&u.id, &id).ok_or_else(|| not_found("Sign-in method"))?;
+    let password = app.db.password_account(&u.id).hash.is_some() && a.accounts.email_signin;
+    let break_glass = u.id == users::OPERATOR && a.break_glass && !a.password.is_empty();
+    let working: Vec<&str> = a.sso.providers.iter().filter(|p| p.ready()).map(|p| p.id.as_str()).collect();
+    let gone = app.db.unlink_identity_if(&u.id, &id, |rest| password || break_glass || rest.iter().any(|i| working.contains(&i.provider.as_str()))).map_err(|e| match e {
+        db::Unlink::NotFound => not_found("Sign-in method"),
+        db::Unlink::Last => ApiError(StatusCode::CONFLICT, "This is your only way to sign in. Add a password or another method first.".into()),
+    })?;
     app.db.record(&by.event("user.identity_unlinked").target("user", &u.id).details(json!({ "provider": gone.provider, "identity": gone.id, "self": true })));
+    saml_roles::unlinked(&app, &a, &by, &u.id, &gone.provider).await;
     Ok(Json(json!({ "ok": true })))
 }
 
