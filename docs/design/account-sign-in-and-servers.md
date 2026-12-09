@@ -34,7 +34,7 @@ So the first thing anyone has to understand is infrastructure (a URL) and a cred
 
 | Term | Meaning |
 |------|---------|
-| Server | One SuperBot install (botd), at one URL, like `https://bot.semtex.com`. |
+| Server | One SuperBot install (botd), at one URL, like `https://bot.example.com`. |
 | Account | A user row on one server: email, name, role, status. |
 | Sign-in method | A password, or a linked SSO identity (provider + subject). |
 | Session | A server-side sign-in (`sbs_` token or `__Host-` cookie), as today (ADR 0012). |
@@ -50,7 +50,7 @@ So the first thing anyone has to understand is infrastructure (a URL) and a cred
 ┌──────────────────────────────────────────┐
 │              (SuperBot mark)             │
 │            Sign in to SuperBot           │
-│     bot.semtex.com  ·  Change server     │
+│     bot.example.com  ·  Change server     │
 │                                          │
 │  [  Continue with Microsoft           ]  │
 │  [  Continue with Google              ]  │
@@ -67,7 +67,7 @@ So the first thing anyone has to understand is infrastructure (a URL) and a cred
 └──────────────────────────────────────────┘
 ```
 
-- **The server line.** On the web build served by a server, it is that server's host and can't be wrong, so it is text with "Change server". In the native and desktop apps the first run has no server yet, so the card starts with one step before it: "Where is your SuperBot?" with one URL field, a "Continue" button, and the hint "The address your admin gave you, like bot.example.com". Typing `bot.semtex.com` is enough: `https://` is added, and the app checks `GET /api/auth/options` before moving on, so a wrong address is caught on that step with "Can't find a SuperBot server at bot.semtex.com" instead of on the password.
+- **The server line.** On the web build served by a server, it is that server's host and can't be wrong, so it is text with "Change server". In the native and desktop apps the first run has no server yet, so the card starts with one step before it: "Where is your SuperBot?" with one URL field, a "Continue" button, and the hint "The address your admin gave you, like bot.example.com". Typing `bot.example.com` is enough: `https://` is added, and the app checks `GET /api/auth/options` before moving on, so a wrong address is caught on that step with "Can't find a SuperBot server at bot.example.com" instead of on the password.
 - **Provider buttons** come from `GET /api/auth/options`, in a fixed order: Microsoft, Google, GitHub, Apple, then other OIDC and SAML providers. A provider without credentials isn't in the list, so no button. With no providers, the divider goes too.
 - **Create an account** shows only when the server's `ACCOUNT_SIGNUP` isn't `off`.
 - **Link a device with a code** opens the old code field on its own small screen, explained: "An admin can make a one-time code to sign in a device or the CLI. Codes start with sbc_." The owner's break-glass password is accepted there too, under "Owner recovery".
@@ -77,7 +77,7 @@ So the first thing anyone has to understand is infrastructure (a URL) and a cred
 ```
 ┌──────────────────────────────────────────┐
 │           Create your account            │
-│            on bot.semtex.com             │
+│            on bot.example.com             │
 │  [  Continue with Microsoft           ]  │
 │  ...                                     │
 │  ──────────────── or ────────────────    │
@@ -125,7 +125,7 @@ An admin invites by email (Users → Invite). With SMTP the person gets "Ada inv
 | `open` | Anyone with a verified email. | Active with `ACCOUNT_SIGNUP_ROLE` once the email is verified. |
 
 - `ACCOUNT_SIGNUP_ROLE` is `member` by default; `admin` is refused.
-- `ACCOUNT_SIGNUP=open` logs a warning at every start and in the onboarding check, because every account gets Bots with a real computer. The recommended setting for a team server, and for `bot.semtex.com`, is `approval`.
+- `ACCOUNT_SIGNUP=open` logs a warning at every start and in the onboarding check, because every account gets Bots with a real computer. The recommended setting for a team server, and for our own team server, is `approval`.
 - `ACCOUNT_SIGNUP_DOMAINS` is checked on the verified email, as SSO's `ALLOWED_DOMAINS` are.
 - A `pending` account can't sign in. It sees "Your account is waiting for an admin" and nothing else. Seats (licences) are taken on approval, not on sign-up.
 - The existing get-started request form on the landing page (`SIGNUPS`, ADR 0022) stays for servers with `ACCOUNT_SIGNUP=off`: it asks; it doesn't create anything. The two names differ on purpose: `SIGNUPS` is the form, `ACCOUNT_SIGNUP` is accounts.
@@ -171,7 +171,8 @@ Unchanged in its safety, and already built (ADR 0014, 0018): the app opens `GET 
 New: the callback can end in three more ways, each a plain page in the app:
 
 - `sso_signup_pending`: the account was made and waits for an admin.
-- `sso_signup_closed`: nobody has linked this identity and `ACCOUNT_SIGNUP=off`. "Your account isn't set up on this server yet. Ask an admin to invite you."
+- `sso_not_linked` (as before, so older apps understand it): nobody has linked this identity and `ACCOUNT_SIGNUP=off`. "Your account isn't set up on this server yet. Ask an admin to invite you."
+- `sso_wrong_account`: `ACCOUNT_SIGNUP=domains` and the provider gave no verified email at those domains.
 - `sso_email_in_use`: the provider's verified email is already an account's email. "There's already an account for ada@example.com. Sign in with your password or the method you used before, then link Google in Settings → Sign-in methods." Nothing is merged.
 
 ### Linking more sign-in methods
@@ -186,7 +187,7 @@ Unlinking needs another way in left: the last method can't be removed. Admins ke
 
 ### Sessions and refresh
 
-Sessions stay server-side and sliding (ADR 0012): every request moves the idle timer (`SESSION_IDLE_TIMEOUT`, 7 days), up to `SESSION_MAX_AGE` (30 days). There is no separate refresh token: a long-lived refresh token in the keychain would be the same secret with more steps. The app keeps the session token in the keychain (Expo SecureStore) per server; web uses the cookie. When a session ends (401), the app goes to that server's sign-in with the email filled in, keeps the other servers signed in, and says "Your session on bot.semtex.com ended. Sign in again." Settings → Devices lists sessions with their device label, place and last use, and ends any of them.
+Sessions stay server-side and sliding (ADR 0012): every request moves the idle timer (`SESSION_IDLE_TIMEOUT`, 7 days), up to `SESSION_MAX_AGE` (30 days). There is no separate refresh token: a long-lived refresh token in the keychain would be the same secret with more steps. The app keeps the session token in the keychain (Expo SecureStore) per server; web uses the cookie. When a session ends (401), the app goes to that server's sign-in with the email filled in, keeps the other servers signed in, and says "Your session on bot.example.com ended. Sign in again." Settings → Devices lists sessions with their device label, place and last use, and ends any of them.
 
 ### Admin controls
 
@@ -218,7 +219,7 @@ interface SavedServer {
 ```
 
 - The current single-server keys (`superbot.server`, `superbot.token`) are moved into the list as the first, default server on first start of the new version, so nobody is signed out by the upgrade.
-- On web served by a server, that server is always in the list and current; others may be added but sign in with tokens (not cookies) held in memory and session storage only, so a page script can't read another server's long-lived token later.
+- On web served by a server, that server is always in the list and current. Others may be added, but switching to one opens that server's own `/app/` in the tab, on its own origin with its own HttpOnly cookie. A page never holds another server's token, so a server that is compromised can't take sessions for the others.
 - One server is the **default**: the app opens on it. The **current** server is the one on screen.
 
 ### Switching
@@ -227,7 +228,7 @@ The sidebar's top shows the current server's name and a health dot. Tapping it o
 
 ```
 ┌─ Servers ───────────────────────────┐
-│ ● Work            bot.semtex.com  ✓ │  current, default
+│ ● Work            bot.example.com  ✓ │  current, default
 │ ● Personal        bots.ada.dev      │
 │ ○ Test            10.0.0.5:3000  !  │  can't reach
 │ ─────────────────────────────────── │
@@ -291,7 +292,7 @@ The settings screen becomes one list in sections. On wide windows the list is a 
 - No provider keys: "Your Bots use your server's models. Add a key to use your own account at OpenRouter, Anthropic and others." with "Add a key".
 - No API keys: "Use an API key to sign in botctl or a script without a code." with "Create an API key".
 - One server: the switcher still shows, with "+ Add a server", so the feature is findable.
-- Server can't be reached: the server's row shows "Can't reach bot.semtex.com. Check your connection, or that the server is running." with Try again; other servers keep working.
+- Server can't be reached: the server's row shows "Can't reach bot.example.com. Check your connection, or that the server is running." with Try again; other servers keep working.
 - Signed out of a server: its row shows "Signed out" with "Sign in".
 - Every list loads with a skeleton and says what failed with Try again (ADR 0345).
 
@@ -299,7 +300,7 @@ The settings screen becomes one list in sections. On wide windows the list is a 
 
 ### Brand-new person, team server with `ACCOUNT_SIGNUP=approval`
 
-1. Ada opens `https://bot.semtex.com/app/`. She sees "Sign in to SuperBot · bot.semtex.com", Microsoft and Google buttons (the server has those two set up), and email and password.
+1. Ada opens `https://bot.example.com/app/`. She sees "Sign in to SuperBot · bot.example.com", Microsoft and Google buttons (the server has those two set up), and email and password.
 2. She taps "Create an account", then "Continue with Google". Google returns her verified email.
 3. botd makes a pending account linked to her Google identity, audits `user.signed_up`, and tells admins.
 4. The app shows "An admin will review your account." An admin taps Approve in Users → Pending; Ada gets an email (with SMTP) and signs in with Google: home, with her main Bot.
@@ -325,6 +326,7 @@ Opens the app: the default server's session is still good, so it goes straight t
 ## Migration
 
 - **The owner (`operator`).** Keeps its id, role and sessions. `AUTH_PASSWORD` keeps working as break-glass (unless `AUTH_BREAK_GLASS=off`), now only in Owner recovery. The owner sets an email and password with the first-day card or `botctl user password operator`.
+- **Just-in-time SSO sign-up.** A provider with `JIT_ROLE` keeps making accounts on first sign-in under its allow-list (tenant, Workspace domains, GitHub orgs), whatever `ACCOUNT_SIGNUP` says. `ACCOUNT_SIGNUP` only decides for providers without `JIT_ROLE`, so servers that onboard people that way keep doing so.
 - **People who sign in with codes or SSO.** Nothing changes; they may add a password from Settings → Sign-in methods (with a recent sign-in).
 - **Existing sessions and paired devices** stay valid: same tokens, same table. The app moves the saved token into the server list without asking the server anything.
 - **`botctl`** already signs in with a code (`botctl login`); it also accepts an API key (`SUPERBOT_API_KEY` or `botctl login --key`).
@@ -344,7 +346,7 @@ Nothing here has been created; these are the steps for whoever owns each account
 ### Microsoft (Entra ID app registration)
 
 1. [Entra admin center](https://entra.microsoft.com) → App registrations → New registration. Name `SuperBot`. Supported account types: **Accounts in any organizational directory and personal Microsoft accounts** (multi-tenant and personal).
-2. Redirect URI, platform **Web**: `https://bot.semtex.com/api/auth/sso/entra/callback`.
+2. Redirect URI, platform **Web**: `https://bot.example.com/api/auth/sso/entra/callback`.
 3. Certificates & secrets → New client secret. Copy its **Value**.
 4. Token configuration → Add optional claim → ID → `email` and `xms_edov`. API permissions: `openid`, `profile`, `email` (Microsoft Graph, delegated; no admin consent needed).
 5. Set:
@@ -357,8 +359,8 @@ botctl secret set SSO_ENTRA_CLIENT_SECRET < entra-secret.txt
 
 ### Google (OAuth client)
 
-1. [Google Cloud console](https://console.cloud.google.com) → Google Auth Platform. Branding: `SuperBot`, support email, authorised domain `semtex.com`. Audience: **External**, then Publish (in Testing, only listed test users can sign in). Data access: `openid`, `email`, `profile`.
-2. Clients → Create client → **Web application**. Authorised redirect URI: `https://bot.semtex.com/api/auth/sso/google/callback`.
+1. [Google Cloud console](https://console.cloud.google.com) → Google Auth Platform. Branding: `SuperBot`, support email, authorised domain `example.com`. Audience: **External**, then Publish (in Testing, only listed test users can sign in). Data access: `openid`, `email`, `profile`.
+2. Clients → Create client → **Web application**. Authorised redirect URI: `https://bot.example.com/api/auth/sso/google/callback`.
 3. Set:
 
 ```bash
@@ -370,13 +372,13 @@ botctl secret set SSO_GOOGLE_CLIENT_SECRET < google-secret.txt
 
 Needs a paid Apple Developer account.
 
-1. Certificates, Identifiers & Profiles → Identifiers → **App ID** (e.g. `com.semtex.superbot`) with Sign in with Apple on. (The iOS app's own bundle id works.)
-2. Identifiers → **Services ID**, e.g. `com.semtex.superbot.web`. Configure Sign in with Apple: primary App ID from step 1, domain `bot.semtex.com`, return URL `https://bot.semtex.com/api/auth/sso/apple/callback`.
+1. Certificates, Identifiers & Profiles → Identifiers → **App ID** (e.g. `com.example.superbot`) with Sign in with Apple on. (The iOS app's own bundle id works.)
+2. Identifiers → **Services ID**, e.g. `com.example.superbot.web`. Configure Sign in with Apple: primary App ID from step 1, domain `bot.example.com`, return URL `https://bot.example.com/api/auth/sso/apple/callback`.
 3. Keys → new key with **Sign in with Apple**, same primary App ID. Download `AuthKey_<KEYID>.p8` (only once). Note the Key ID and your Team ID.
 4. Set:
 
 ```bash
-SSO_APPLE_CLIENT_ID=com.semtex.superbot.web   # the Services ID
+SSO_APPLE_CLIENT_ID=com.example.superbot.web   # the Services ID
 SSO_APPLE_TEAM_ID=<team id>
 SSO_APPLE_KEY_ID=<key id>
 botctl secret set SSO_APPLE_PRIVATE_KEY < AuthKey_<KEYID>.p8
@@ -384,7 +386,7 @@ botctl secret set SSO_APPLE_PRIVATE_KEY < AuthKey_<KEYID>.p8
 
 ### GitHub (OAuth app)
 
-1. GitHub → Settings → Developer settings → **OAuth Apps** → New OAuth App (under the CG-Labs organisation if it should show that name). Homepage `https://bot.semtex.com`. Authorization callback URL: `https://bot.semtex.com/api/auth/sso/github/callback`.
+1. GitHub → Settings → Developer settings → **OAuth Apps** → New OAuth App (under the CG-Labs organisation if it should show that name). Homepage `https://bot.example.com`. Authorization callback URL: `https://bot.example.com/api/auth/sso/github/callback`.
 2. Generate a client secret.
 3. Set:
 
@@ -393,15 +395,18 @@ SSO_GITHUB_CLIENT_ID=<client id>
 botctl secret set SSO_GITHUB_CLIENT_SECRET < github-secret.txt
 ```
 
-### Shared settings for bot.semtex.com
+### Shared settings for a team server
 
 ```bash
-SSO_PUBLIC_URL=https://bot.semtex.com          # or rely on PUBLIC_URL
-SSO_APP_REDIRECTS=superbot://auth,https://bot.semtex.com/app/auth
+SSO_PUBLIC_URL=https://bot.example.com          # or rely on PUBLIC_URL
+SSO_APP_REDIRECTS=superbot://auth,https://bot.example.com/app/auth
 ACCOUNT_SIGNUP=approval
 # Email for verification, reset and invites (optional but recommended):
-SMTP_URL=smtps://<user>:<password>@<smtp-host>:465
+SMTP_HOST=<smtp-host>
+SMTP_TLS=starttls                              # or tls (port 465)
+SMTP_USERNAME=<smtp-user>
 SMTP_FROM=SuperBot <no-reply@<your-domain>>
+# and the password as a secret: botctl secret set SMTP_PASSWORD
 ```
 
 Leave `SSO_PROVIDERS` unset to have each provider turn on as soon as its credentials are in place.
