@@ -159,6 +159,18 @@ describe("the first run", () => {
     expect(screen.queryByText("Continue with Okta")).not.toBeOnTheScreen();
   });
 
+  it("doesn't carry a typed password over to another server", async () => {
+    serve();
+    const user = userEvent.setup();
+    await render(<LoginScreen />);
+    await user.type(await screen.findByLabelText("Password"), "typed-for-the-first-server");
+    await user.press(screen.getByRole("button", { name: "Change server" }));
+    await user.clear(screen.getByLabelText("Server address"));
+    await user.type(screen.getByLabelText("Server address"), "bot.example.com");
+    await user.press(screen.getByText("Continue"));
+    expect(await screen.findByLabelText("Password")).toHaveDisplayValue("");
+  });
+
   it("says plainly when there's no server at the address", async () => {
     mockStore.clear();
     globalThis.fetch = jest.fn(async () => Promise.reject(new TypeError("Network request failed"))) as unknown as typeof fetch;

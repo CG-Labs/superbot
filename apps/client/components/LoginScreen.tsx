@@ -237,7 +237,11 @@ export function LoginScreen({ inviteCode = null, start, onSignedIn }: { inviteCo
       run(async () => {
         const found = await findServer(address);
         await rememberServer(found.url);
-        if (found.url !== server) setEmail("");
+        if (found.url !== server) {
+          setEmail("");
+          setPassword("");
+          setAgain("");
+        }
         setServer(found.url);
         setAttempt((a) => a + 1);
         setConfirmed(true);
