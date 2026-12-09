@@ -559,17 +559,20 @@ pub async fn reset(Extension(a): Extension<Arc<Auth>>, Extension(source): Extens
     }
     let password = v["password"].as_str().map(str::to_owned).unwrap_or_default();
     check_password(&password).map_err(bad)?;
-    let token = v["token"].as_str().unwrap_or("").trim();
-    let Some((user, email)) = app.db.take_account_token(&users::hash(token), TokenPurpose::Reset, at) else {
+    let token_hash = users::hash(v["token"].as_str().unwrap_or("").trim());
+    // The link is spent only once the new hash is ready, so a busy server doesn't waste it.
+    let Some((user, email)) = app.db.peek_account_token(&token_hash, TokenPurpose::Reset, at) else {
         a.limiter.fail(&ip, at);
         return Err(bad(BAD_LINK));
     };
     if email.is_some() && email != user.email {
+        app.db.take_account_token(&token_hash, TokenPurpose::Reset, at);
         return Err(bad(BAD_LINK));
     }
     let h = hash_blocking(password).await?;
-    app.db.set_password(&user.id, &h);
-    app.db.forget_account_tokens(&user.id);
+    if !app.db.use_reset_token(&token_hash, &user.id, &h, db::now()) {
+        return Err(bad(BAD_LINK));
+    }
     // Opening the mailed link proves the email, too.
     if email.is_some() {
         confirmed(&a, &user);
@@ -722,6 +725,7 @@ mod tests {
         assert!(!Accounts::from_env(&env(&[("PASSWORD_SIGNIN", "0")])).unwrap().email_signin);
         assert!(Accounts::from_env(&env(&[("PASSWORD_SIGNIN", "sometimes")])).is_err());
     }
+
     #[test]
     fn mail_needs_an_address_for_its_links() {
         let mailer = || Some(Arc::new(crate::billing_mail::fake::Mailer::default()) as Arc<dyn Mailer>);

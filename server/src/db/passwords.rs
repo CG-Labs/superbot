@@ -79,19 +79,6 @@ impl Db {
             .unwrap_or_default()
     }
 
-    /// Sets (or replaces) the account's password hash.
-    pub fn set_password(&self, user_id: &str, hash: &str) -> bool {
-        let at = now();
-        self.c()
-            .execute(
-                "INSERT INTO user_passwords (user_id, hash, set_at)
-                 SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM users WHERE id = ?1 AND erased_at IS NULL)
-                 ON CONFLICT(user_id) DO UPDATE SET hash = ?2, set_at = ?3",
-                params![user_id, hash, at],
-            )
-            .is_ok()
-    }
-
     /// Replaces the hash only if it is still `old`: false if the password changed meanwhile.
     pub fn replace_password(&self, user_id: &str, old: &str, hash: &str) -> bool {
         self.c().execute("UPDATE user_passwords SET hash = ?3, set_at = ?4 WHERE user_id = ?1 AND hash = ?2", params![user_id, old, hash, now()]).is_ok_and(|n| n == 1)
@@ -190,28 +177,54 @@ impl Db {
     /// Takes a live token: it is gone after this, used or not. The user it was for, and the
     /// email it was sent to.
     pub fn take_account_token(&self, token_hash: &str, purpose: TokenPurpose, at: i64) -> Option<(User, Option<String>)> {
+        self.account_token(token_hash, purpose, at, true)
+    }
+
+    /// Like `take_account_token`, but leaves the token in place.
+    pub fn peek_account_token(&self, token_hash: &str, purpose: TokenPurpose, at: i64) -> Option<(User, Option<String>)> {
+        self.account_token(token_hash, purpose, at, false)
+    }
+
+    fn account_token(&self, token_hash: &str, purpose: TokenPurpose, at: i64, take: bool) -> Option<(User, Option<String>)> {
         let c = self.c();
-        let row: Option<(String, Option<String>, i64)> = c
-            .query_row(
-                "DELETE FROM account_tokens WHERE token_hash = ? AND purpose = ? RETURNING user_id, email, expires_at",
-                params![token_hash, purpose.as_str()],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()
-            .ok()
-            .flatten();
+        let sql = if take {
+            "DELETE FROM account_tokens WHERE token_hash = ? AND purpose = ? RETURNING user_id, email, expires_at"
+        } else {
+            "SELECT user_id, email, expires_at FROM account_tokens WHERE token_hash = ? AND purpose = ?"
+        };
+        let row: Option<(String, Option<String>, i64)> =
+            c.query_row(sql, params![token_hash, purpose.as_str()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional().ok().flatten();
         let (user_id, email, _) = row.filter(|(_, _, e)| *e > at)?;
         let u = c.query_row("SELECT * FROM users WHERE id = ?", [&user_id], user_row).optional().ok().flatten()?;
         (!u.service && u.erased_at.is_none()).then_some((u, email))
     }
 
-    /// Drops every token of the account: on erasure, and once a reset is used.
-    pub fn forget_account_tokens_for(&self, user_id: &str, purpose: TokenPurpose) {
-        let _ = self.c().execute("DELETE FROM account_tokens WHERE user_id = ? AND purpose = ?", params![user_id, purpose.as_str()]);
+    /// Uses a live reset token of `user_id` and sets `hash`, in one go, ending the account's
+    /// other tokens: false if the token was used, replaced or expired meanwhile.
+    pub fn use_reset_token(&self, token_hash: &str, user_id: &str, hash: &str, at: i64) -> bool {
+        let c = self.c();
+        let Ok(tx) = c.unchecked_transaction() else { return false };
+        let used = tx
+            .execute("DELETE FROM account_tokens WHERE token_hash = ? AND purpose = 'reset' AND user_id = ? AND expires_at > ?", params![token_hash, user_id, at])
+            .is_ok_and(|n| n == 1);
+        if !used {
+            return false;
+        }
+        let res = (|| {
+            tx.execute(
+                "INSERT INTO user_passwords (user_id, hash, set_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(user_id) DO UPDATE SET hash = ?2, set_at = ?3",
+                params![user_id, hash, now()],
+            )?;
+            tx.execute("DELETE FROM account_tokens WHERE user_id = ?", [user_id])?;
+            tx.commit()
+        })();
+        res.is_ok()
     }
 
-    pub fn forget_account_tokens(&self, user_id: &str) {
-        let _ = self.c().execute("DELETE FROM account_tokens WHERE user_id = ?", [user_id]);
+    /// Drops the account's tokens for `purpose`: once its password changes.
+    pub fn forget_account_tokens_for(&self, user_id: &str, purpose: TokenPurpose) {
+        let _ = self.c().execute("DELETE FROM account_tokens WHERE user_id = ? AND purpose = ?", params![user_id, purpose.as_str()]);
     }
 
     /// Ends the account's password, tokens and sign-up state: for erasure (ADR 0102).
@@ -249,6 +262,23 @@ mod tests {
         assert!(db.replace_password(&u.id, "h1", "h3"));
         assert!(!db.replace_password(&u.id, "h1", "h4"), "a change checked against the old hash loses");
         assert_eq!(db.password_account(&u.id).hash.as_deref(), Some("h3"));
+    }
+
+    #[test]
+    fn a_reset_token_is_spent_only_with_the_new_password_and_once() {
+        let db = db("pw-reset");
+        let u = db.create_user(None, Some("ada@example.com"), "Ada", Role::Member).unwrap();
+        db.add_account_token("t", &u.id, TokenPurpose::Reset, None, None, 60_000);
+        let at = now();
+        assert!(db.peek_account_token("t", TokenPurpose::Reset, at).is_some());
+        assert!(db.peek_account_token("t", TokenPurpose::Reset, at).is_some(), "looking doesn't spend it");
+        assert!(!db.use_reset_token("t", "someone-else", "h0", at));
+        assert!(db.use_reset_token("t", &u.id, "h1", at));
+        assert!(!db.use_reset_token("t", &u.id, "h2", at), "once");
+        assert!(db.peek_account_token("t", TokenPurpose::Reset, at).is_none());
+        assert_eq!(db.password_account(&u.id).hash.as_deref(), Some("h1"));
+        db.add_account_token("late", &u.id, TokenPurpose::Reset, None, None, 60_000);
+        assert!(!db.use_reset_token("late", &u.id, "h3", at + 120_000), "expired");
     }
 
     #[test]
