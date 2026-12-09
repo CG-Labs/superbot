@@ -14,10 +14,10 @@ installWebA11y();
 
 const openLink = (l: PushLink) => router.push(l);
 
-/** Push taps, inside the provider so a push from another saved server switches to it first. */
+/** Push taps, inside the provider so a push from another saved server switches to it first; a tap that launched the app waits for the saved servers. */
 function PushTaps() {
-  const { switchToServerUrl } = useSuperBot();
-  usePushTaps(pushDevice, openLink, switchToServerUrl);
+  const { switchToServerUrl, ready } = useSuperBot();
+  usePushTaps(pushDevice, openLink, switchToServerUrl, ready);
   return null;
 }
 

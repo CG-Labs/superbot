@@ -76,3 +76,28 @@ it("opens a push without a server field on the server in use, never switching", 
   expect(switchTo).not.toHaveBeenCalled();
   expect(go.mock.calls).toEqual([[{ pathname: "/home", params: { approval: "ap1" } }], [{ pathname: "/home", params: { bot: "b1" } }]]);
 });
+
+it("keeps a tap that launched the app until the saved servers are loaded, then opens it once", async () => {
+  let tap: (data: unknown) => void = () => {};
+  const device = { onTap: jest.fn((cb: (data: unknown) => void) => ((tap = cb), () => {})) } as unknown as PushDevice;
+  const go = jest.fn();
+  let loaded = false;
+  const switchTo = jest.fn(async () => loaded);
+  const { rerender } = await renderHook(({ ready }: { ready: boolean }) => usePushTaps(device, go, switchTo, ready), { initialProps: { ready: false } });
+
+  tap({ type: "approval", approvalId: "ap1", server: "https://work.example.com" });
+  await new Promise((r) => setTimeout(r, 0));
+  expect(switchTo).not.toHaveBeenCalled();
+  expect(go).not.toHaveBeenCalled();
+
+  loaded = true;
+  await rerender({ ready: true });
+  await new Promise((r) => setTimeout(r, 0));
+  expect(switchTo).toHaveBeenCalledTimes(1);
+  expect(go).toHaveBeenCalledTimes(1);
+  expect(go).toHaveBeenCalledWith({ pathname: "/home", params: { approval: "ap1" } });
+
+  await rerender({ ready: true });
+  await new Promise((r) => setTimeout(r, 0));
+  expect(go).toHaveBeenCalledTimes(1);
+});
