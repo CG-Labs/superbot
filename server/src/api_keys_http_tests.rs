@@ -214,7 +214,6 @@ async fn a_key_cant_mint_credentials_or_change_anyones_sign_in() {
         ("POST", "/api/scim/tokens/t1/rotate".into(), "{}"),
         ("PUT", "/api/auth/mfa/policy".into(), "{}"),
         ("POST", "/api/auth/logout".into(), ""),
-        ("POST", "/api/USERS/x/Login-Codes".into(), "{}"),
     ];
     for (m, path, body) in routes {
         let (code, res) = call(port, m, &path, &key, body).await;
@@ -222,6 +221,12 @@ async fn a_key_cant_mint_credentials_or_change_anyones_sign_in() {
         assert!(res.contains("sign in to the app"), "{m} {path}: {res}");
     }
     assert_eq!(call(port, "GET", &format!("/api/users/{uid}"), &key, "").await.0, 200, "the rest of what its owner may do");
+    for name in ["PASSWORD", "AUTH", "TOKENS"] {
+        let (code, res) = call(port, "PUT", &format!("/api/me/secrets/{name}"), &key, &json!({ "value": "v" }).to_string()).await;
+        assert!(code < 300, "a secret named {name}: {code} {res}");
+        let (code, res) = call(port, "DELETE", &format!("/api/me/secrets/{name}"), &key, "").await;
+        assert!(code < 300, "a secret named {name}: {code} {res}");
+    }
 }
 
 #[tokio::test]

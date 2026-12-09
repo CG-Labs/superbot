@@ -117,9 +117,40 @@ fn caller(app: &crate::App, k: ApiKey, at: i64) -> Result<Caller, &'static str> 
     Ok(c)
 }
 
-/// Path segments that name a credential or a way to sign in, wherever they appear: a key
-/// never reaches a route with one, so new routes about them are refused too.
-const SIGN_IN_SEGMENTS: [&str; 12] = ["auth", "password", "password-reset", "identities", "login-codes", "mfa", "sessions", "tokens", "api-keys", "enrollment", "certificates", "recovery-codes"];
+/// The routes about credentials and sign-in, anyone's, under /api: `_` is any one segment,
+/// a trailing `**` any rest. A test keeps every route naming one in here.
+const SIGN_IN_ROUTES: [&[&str]; 23] = [
+    &["auth", "**"],
+    &["me", "password"],
+    &["me", "identities"],
+    &["me", "identities", "_"],
+    &["me", "api-keys"],
+    &["me", "api-keys", "_"],
+    &["me", "api-keys", "_", "rotate"],
+    &["users", "_", "login-codes"],
+    &["users", "_", "password-reset"],
+    &["users", "_", "sessions"],
+    &["users", "_", "mfa"],
+    &["users", "_", "identities"],
+    &["users", "_", "identities", "_"],
+    &["users", "_", "machine", "enrollment"],
+    &["users", "_", "machine", "certificates"],
+    &["sessions"],
+    &["sessions", "_"],
+    &["service-accounts", "_", "tokens"],
+    &["service-accounts", "_", "tokens", "_"],
+    &["service-accounts", "_", "tokens", "_", "rotate"],
+    &["scim", "tokens"],
+    &["scim", "tokens", "_"],
+    &["scim", "tokens", "_", "rotate"],
+];
+
+fn matches(pattern: &[&str], s: &[&str]) -> bool {
+    match pattern.split_last() {
+        Some((&"**", head)) => s.len() >= head.len() && matches(head, &s[..head.len()]),
+        _ => pattern.len() == s.len() && pattern.iter().zip(s).all(|(p, seg)| *p == "_" || p == seg),
+    }
+}
 
 /// What a key may not do whatever its owner may: anything about keys, passwords, sign-in
 /// methods, sessions or tokens, anyone's, which need a session; and, for a read-only key,
@@ -127,12 +158,16 @@ const SIGN_IN_SEGMENTS: [&str; 12] = ["auth", "password", "password-reset", "ide
 pub fn refused(c: &Caller, method: &Method, path: &str) -> Option<&'static str> {
     let k = c.api_key.as_ref()?;
     let m = if method == Method::HEAD { "GET" } else { method.as_str() };
-    let s: Vec<&str> = path.strip_prefix("/api/").unwrap_or("").split('/').collect();
-    let who_am_i = m == "GET" && s == ["auth", "me"];
-    if !who_am_i && s.iter().any(|seg| SIGN_IN_SEGMENTS.iter().any(|n| seg.eq_ignore_ascii_case(n))) {
+    if sign_in_route(m, path) {
         return Some("An API key can't do this: sign in to the app for it.");
     }
     (k.read_only && !matches!(m, "GET" | "OPTIONS")).then_some("This API key is read-only.")
+}
+
+fn sign_in_route(m: &str, path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("/api/") else { return false };
+    let s: Vec<&str> = rest.split('/').collect();
+    !(m == "GET" && s == ["auth", "me"]) && SIGN_IN_ROUTES.iter().any(|p| matches(p, &s))
 }
 
 // Your own keys.
@@ -232,7 +267,7 @@ pub async fn create(State(app): State<AppState>, Extension(a): Extension<Arc<Aut
     let tail = last4(&key);
     let k = app
         .db
-        .create_api_key(&NewApiKey { user_id: &u.id, label: &label, key_hash: &hash, last4: &tail, read_only, expires_at })
+        .create_api_key(&NewApiKey { user_id: &u.id, label: &label, key_hash: &hash, last4: &tail, read_only, created_at: at, expires_at })
         .ok_or_else(|| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "The key wasn't saved.".into()))?;
     app.db.record(&by.event("api_key.created").target("api_key", &k.id).details(json!({ "label": k.label, "last4": k.last4, "readOnly": k.read_only, "expiresAt": k.expires_at })));
     let mut body = view(&k);
@@ -264,7 +299,7 @@ pub async fn rotate(State(app): State<AppState>, Extension(a): Extension<Arc<Aut
     let hash = users::hash(&key);
     let tail = last4(&key);
     let ends_at = at + grace * MINUTE;
-    let new = NewApiKey { user_id: &u.id, label: &old.label, key_hash: &hash, last4: &tail, read_only: old.read_only, expires_at };
+    let new = NewApiKey { user_id: &u.id, label: &old.label, key_hash: &hash, last4: &tail, read_only: old.read_only, created_at: at, expires_at };
     let k = app.db.rotate_api_key(&old.id, &new, ends_at).ok_or_else(|| ApiError(StatusCode::CONFLICT, "This key was revoked, expired or rotated meanwhile.".into()))?;
     app.db.record(&by.event("api_key.rotated").target("api_key", &old.id).details(json!({
         "label": old.label, "last4": old.last4, "endsAt": ends_at, "graceMinutes": grace, "newId": k.id, "newLast4": k.last4, "expiresAt": k.expires_at,
@@ -301,6 +336,30 @@ mod tests {
         assert_eq!(Settings::from_env(&env(&[("API_KEY_MAX_DAYS", "None")])).unwrap().max_days, None);
         for bad in ["7", "0", "-1", "forever", "4000"] {
             assert!(Settings::from_env(&env(&[("API_KEY_MAX_DAYS", bad)])).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn every_route_about_sign_in_is_refused_and_nothing_named_like_one() {
+        const WORDS: [&str; 11] = ["auth", "password", "identities", "login-codes", "mfa", "sessions", "tokens", "api-keys", "enrollment", "certificates", "recovery-codes"];
+        let routes = crate::auth_review_http_tests::routes();
+        assert!(routes.len() >= 60, "{} routes", routes.len());
+        let mut seen = 0;
+        for (m, p) in &routes {
+            let fixed = p.split('/').filter(|s| !s.starts_with('{'));
+            if !fixed.into_iter().any(|s| WORDS.iter().any(|w| s.contains(w))) || (m == "GET" && p == "/api/auth/me") {
+                continue;
+            }
+            seen += 1;
+            let path: Vec<&str> = p.split('/').map(|s| if s.starts_with('{') { "x1" } else { s }).collect();
+            assert!(sign_in_route(m, &path.join("/")), "{m} {p} is about sign-in but an API key may use it: add it to SIGN_IN_ROUTES");
+        }
+        assert!(seen >= 40, "only {seen} sign-in routes found");
+        assert!(!sign_in_route("GET", "/api/auth/me"));
+        for name in ["PASSWORD", "AUTH", "auth", "TOKENS", "sessions", "api-keys", "MFA"] {
+            for p in [format!("/api/me/secrets/{name}"), format!("/api/bots/b1/secrets/{name}"), format!("/api/users/u1/secrets/{name}")] {
+                assert!(!sign_in_route("PUT", &p) && !sign_in_route("DELETE", &p), "{p}");
+            }
         }
     }
 

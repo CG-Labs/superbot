@@ -72,21 +72,22 @@ pub struct NewApiKey<'a> {
     pub key_hash: &'a str,
     pub last4: &'a str,
     pub read_only: bool,
+    pub created_at: i64,
     pub expires_at: Option<i64>,
 }
 
-fn insert(c: &Connection, k: &NewApiKey, at: i64) -> rusqlite::Result<String> {
+fn insert(c: &Connection, k: &NewApiKey) -> rusqlite::Result<String> {
     let id = format!("ak{}", crate::short_id());
     c.execute(
         "INSERT INTO api_keys (id, user_id, label, key_hash, last4, read_only, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        params![id, k.user_id, k.label, k.key_hash, k.last4, k.read_only, at, k.expires_at],
+        params![id, k.user_id, k.label, k.key_hash, k.last4, k.read_only, k.created_at, k.expires_at],
     )?;
     Ok(id)
 }
 
 impl Db {
     pub fn create_api_key(&self, k: &NewApiKey) -> Option<ApiKey> {
-        let id = insert(&self.c(), k, now()).ok()?;
+        let id = insert(&self.c(), k).ok()?;
         self.api_key(&id)
     }
 
@@ -108,7 +109,7 @@ impl Db {
     /// Makes the new key and ends `old` at `ends_at` (now: at once), together. None when
     /// `old` was revoked, expired or rotated meanwhile.
     pub fn rotate_api_key(&self, old: &str, new: &NewApiKey, ends_at: i64) -> Option<ApiKey> {
-        let at = now();
+        let at = new.created_at;
         let id = {
             let c = self.c();
             let tx = c.unchecked_transaction().ok()?;
@@ -121,7 +122,7 @@ impl Db {
             if n == 0 {
                 return None;
             }
-            let id = insert(&tx, new, at).ok()?;
+            let id = insert(&tx, new).ok()?;
             tx.commit().ok()?;
             id
         };
