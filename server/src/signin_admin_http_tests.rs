@@ -80,7 +80,7 @@ async fn a_hidden_provider_is_off_for_new_sign_ins_and_links() {
     for action in ["sso.provider_hidden", "sso.provider_shown"] {
         let audit = audit_list(&call(port, "GET", &format!("/api/audit?action={action}"), &admin, "").await.1);
         assert_eq!(audit.len(), 1, "{action}: {audit:?}");
-        assert_eq!(audit[0]["target"]["id"], json!(id), "{audit:?}");
+        assert_eq!((audit[0]["targetType"].as_str(), audit[0]["targetId"].as_str()), (Some("sso_provider"), Some(id.as_str())), "{audit:?}");
     }
 }
 
