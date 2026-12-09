@@ -924,6 +924,13 @@ export interface AuthMe {
   emailVerified?: boolean;
 }
 
+/** `GET /api/auth/options`: what this server's sign-in offers. */
+export interface AuthOptions {
+  /** Email and password sign-in; off with `PASSWORD_SIGNIN=0`. */
+  password: boolean;
+  passwordMinLength?: number;
+}
+
 /** `PUT /api/me/password`. */
 export interface PasswordChange {
   ok: boolean;

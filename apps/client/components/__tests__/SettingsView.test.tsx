@@ -65,6 +65,7 @@ describe("SettingsView", () => {
       baseUrl: "https://bot.example.com",
       config: { baseUrl: "https://bot.example.com", token: "sbs_x" },
       authMe: jest.fn(async () => ({ user: { id: "u1", name: "Ada Lovelace", email: "ada@example.com", role: "member" as const }, role: "member" as const, password: { set: true }, emailVerified: false })),
+      authOptions: jest.fn(async () => ({ password: true })),
       myIdentities: jest.fn(async () => ({ identities: [], providers: [], password: true })),
       mySessions: jest.fn(async () => []),
       mfaStatus: jest.fn(never),
@@ -96,6 +97,7 @@ describe("SettingsView", () => {
       baseUrl: "https://bot.example.com",
       config: { baseUrl: "https://bot.example.com", token: "sbs_x" },
       authMe: jest.fn(async () => ({ user: { id: "u1", name: "Ada", email, role: "member" as const }, role: "member" as const, password: { set: !!email } })),
+      authOptions: jest.fn(async () => ({ password: true })),
       myIdentities: jest.fn(async () => ({ identities: [], providers: [], password: !!email })),
       setPassword: jest.fn(async (b: { email?: string }) => {
         email = b.email ?? email;

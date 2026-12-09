@@ -24,6 +24,7 @@ function fakeApi(over: { me?: AuthMe; ids?: MyIdentities } = {}): jest.Mocked<Si
     baseUrl: "https://bot.example.com",
     config: { baseUrl: "https://bot.example.com", token: "sbs_x" },
     authMe: jest.fn(async () => me),
+    authOptions: jest.fn(async () => ({ password: true, passwordMinLength: 12 })),
     myIdentities: jest.fn(async () => ids),
     setPassword: jest.fn(async () => {
       me = { ...me, password: { set: true, setAt: Date.now() } };
@@ -55,6 +56,28 @@ describe("SignInMethodsCard", () => {
     expect(await screen.findByRole("button", { name: "Remove Google" })).toBeDisabled();
     expect(screen.getByText(/This is your only way to sign in/)).toBeOnTheScreen();
     expect(screen.getByTestId("password-state")).toHaveTextContent(/^Not set\./);
+  });
+
+  it("offers no password when the server has password sign-in off, and still shows one that's set", async () => {
+    const api = fakeApi();
+    api.authOptions.mockResolvedValue({ password: false });
+    await render(<SignInMethodsCard api={api} link={jest.fn()} />);
+    expect(await screen.findByTestId("password-state")).toHaveTextContent("Set just now. This server doesn't use passwords for sign-in.");
+    expect(screen.queryByRole("button", { name: "Change password" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Remove Google" })).toBeDisabled();
+
+    const none = fakeApi({ me: { user: { id: "u1", email: "ada@example.com" }, password: { set: false } }, ids: { identities: [google], providers, password: false } });
+    none.authOptions.mockResolvedValue({ password: false });
+    await render(<SignInMethodsCard api={none} link={jest.fn()} />);
+    expect(await screen.findByText("This server doesn't use passwords for sign-in.")).toBeOnTheScreen();
+    expect(screen.queryByRole("button", { name: "Add a password" })).toBeNull();
+  });
+
+  it("offers a password when the server is too old to say", async () => {
+    const api = fakeApi();
+    api.authOptions.mockRejectedValue(new Error("HTTP 404"));
+    await render(<SignInMethodsCard api={api} link={jest.fn()} />);
+    expect(await screen.findByRole("button", { name: "Change password" })).toBeOnTheScreen();
   });
 
   it("changes the password with the current one, and says which sessions ended", async () => {

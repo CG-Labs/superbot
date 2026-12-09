@@ -29,6 +29,7 @@ describe("account helpers", () => {
   it("keeps the last way in", () => {
     expect(isLastWayIn(ids(false, ["google"]))).toBe(true);
     expect(isLastWayIn(ids(true, ["google"]))).toBe(false);
+    expect(isLastWayIn(ids(true, ["google"]), false)).toBe(true);
     expect(isLastWayIn(ids(false, ["google", "github"]))).toBe(false);
   });
 

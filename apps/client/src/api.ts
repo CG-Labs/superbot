@@ -59,6 +59,7 @@ import type {
   MintedServiceToken,
   SessionView,
   AuthMe,
+  AuthOptions,
   LinkTicket,
   MyIdentities,
   MySession,
@@ -505,6 +506,11 @@ export class SuperBotApi {
   /** Who you are, this session, and whether you have a password. */
   async authMe(): Promise<AuthMe> {
     return this.request<AuthMe>("GET", "/api/auth/me");
+  }
+
+  /** What sign-in offers here, such as whether passwords sign in at all. */
+  async authOptions(): Promise<AuthOptions> {
+    return this.request<AuthOptions>("GET", "/api/auth/options");
   }
 
   /**

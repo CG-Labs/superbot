@@ -7,12 +7,12 @@ import { errorText, friendlyError } from "../src/errors";
 import { relativeTime } from "../src/invite";
 import { linkWithSso, primeSso, ssoLinkPageUrl, ssoSupported } from "../src/sso";
 import { themedStyles } from "../src/theme";
-import type { AuthMe, MyIdentities, ServerConfig } from "../src/types";
+import type { AuthMe, AuthOptions, MyIdentities, ServerConfig } from "../src/types";
 import { InlineError } from "./ErrorState";
 import { ListSkeleton } from "./Skeleton";
 import { kit, PillButton, usePlaceholder } from "./ui";
 
-export type SignInMethodsApi = Pick<SuperBotApi, "authMe" | "setPassword" | "myIdentities" | "linkTicket" | "unlinkMyIdentity"> & {
+export type SignInMethodsApi = Pick<SuperBotApi, "authMe" | "authOptions" | "setPassword" | "myIdentities" | "linkTicket" | "unlinkMyIdentity"> & {
   readonly baseUrl: string;
   readonly config: ServerConfig;
 };
@@ -56,6 +56,7 @@ export function SignInMethodsCard({ api, onSignInAgain, link, twoStep = Platform
   const placeholder = usePlaceholder();
   const [me, setMe] = useState<AuthMe | null>(null);
   const [data, setData] = useState<MyIdentities | null>(null);
+  const [options, setOptions] = useState<AuthOptions | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [current, setCurrent] = useState("");
@@ -69,9 +70,11 @@ export function SignInMethodsCard({ api, onSignInAgain, link, twoStep = Platform
 
   const load = useCallback(async () => {
     try {
-      const [m, d] = await Promise.all([api.authMe(), api.myIdentities()]);
+      // Older servers have no options; their passwords sign in.
+      const [m, d, o] = await Promise.all([api.authMe(), api.myIdentities(), api.authOptions().catch(() => null)]);
       setMe(m);
       setData(d);
+      setOptions(o);
       setLoadError(null);
     } catch (e) {
       setLoadError(errorText(e, "Couldn't load your sign-in methods"));
@@ -99,6 +102,7 @@ export function SignInMethodsCard({ api, onSignInAgain, link, twoStep = Platform
   };
 
   const hasPassword = !!(me?.password?.set ?? data?.password);
+  const passwordsOn = options?.password !== false;
   const needsEmail = !me?.user?.email;
   const closeForm = () => {
     setEditing(false);
@@ -153,7 +157,7 @@ export function SignInMethodsCard({ api, onSignInAgain, link, twoStep = Platform
     void run(`link:${provider}`, () => finishLink(provider, label, ticket));
   };
 
-  const lastWayIn = data ? isLastWayIn(data) : false;
+  const lastWayIn = data ? isLastWayIn(data, passwordsOn) : false;
   const toLink = data ? linkable(data) : [];
   const canLink = ssoSupported();
 
@@ -190,9 +194,10 @@ export function SignInMethodsCard({ api, onSignInAgain, link, twoStep = Platform
           <View style={styles.field} accessibilityLabel="Password">
             <Text style={styles.label}>Password</Text>
             <Text style={styles.text} testID="password-state">
-              {hasPassword ? `Set${me.password?.setAt ? ` ${relativeTime(me.password.setAt).toLowerCase()}` : ""}.` : "Not set. Add one to sign in with your email and a password."}
+              {hasPassword ? `Set${me.password?.setAt ? ` ${relativeTime(me.password.setAt).toLowerCase()}` : ""}.` : passwordsOn ? "Not set. Add one to sign in with your email and a password." : ""}
+              {passwordsOn ? "" : `${hasPassword ? " " : ""}This server doesn't use passwords for sign-in.`}
             </Text>
-            {editing ? (
+            {!passwordsOn ? null : editing ? (
               <>
                 {hasPassword ? (
                   <TextInput
@@ -229,7 +234,7 @@ export function SignInMethodsCard({ api, onSignInAgain, link, twoStep = Platform
                   onChangeText={setNext}
                   accessibilityLabel="New password"
                 />
-                <Text style={styles.faint}>At least 12 characters. Common passwords are refused.{hasPassword ? " Your other sessions are signed out." : ""}</Text>
+                <Text style={styles.faint}>At least {options?.passwordMinLength ?? 12} characters. Common passwords are refused.{hasPassword ? " Your other sessions are signed out." : ""}</Text>
                 <View style={styles.actions}>
                   <PillButton
                     label={hasPassword ? "Change password" : "Add password"}

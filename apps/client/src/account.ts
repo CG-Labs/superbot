@@ -19,9 +19,13 @@ export function linkable(data: MyIdentities): MyIdentities["providers"] {
   return data.providers.filter((p) => !linked.has(p.id));
 }
 
-/** Whether removing this identity would leave no way in: no password and no other identity. The server has the last word (409). */
-export function isLastWayIn(data: MyIdentities): boolean {
-  return !data.password && data.identities.length < 2;
+/**
+ * Whether removing this identity would leave no way in: no other identity, and no password
+ * that signs in (`passwordsOn` false when the server has password sign-in off). The server
+ * has the last word (409).
+ */
+export function isLastWayIn(data: MyIdentities, passwordsOn = true): boolean {
+  return !(data.password && passwordsOn) && data.identities.length < 2;
 }
 
 /** This device first, then the most recently used. */
