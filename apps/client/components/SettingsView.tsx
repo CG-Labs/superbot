@@ -38,6 +38,8 @@ interface Props {
 /** Settings in sections (ADR 0353). Without a server, only what this device keeps: App lock and appearance. */
 export function SettingsView({ onBack, api, admin = false, onSignOut, onOpenServers }: Props) {
   const styles = useStyles();
+  const [changed, setChanged] = useState(0);
+  const bump = useCallback(() => setChanged((n) => n + 1), []);
   return (
     <View style={styles.root}>
       <PageHeader title="Settings" onBack={onBack} />
@@ -45,12 +47,12 @@ export function SettingsView({ onBack, api, admin = false, onSignOut, onOpenServ
         {api ? (
           <>
             <Section title="Account" />
-            <AccountCard api={api} onSignOut={onSignOut} />
+            <AccountCard api={api} onSignOut={onSignOut} refreshKey={changed} />
             {!admin ? <RoleRequestsCard api={api} /> : null}
             <Section title="Sign-in methods" />
-            <SignInMethodsCard api={api} onSignInAgain={onSignOut} />
+            <SignInMethodsCard api={api} onSignInAgain={onSignOut} onChanged={bump} />
             <Section title="Devices" />
-            <DevicesCard api={api} onSignOut={onSignOut} />
+            <DevicesCard api={api} onSignOut={onSignOut} refreshKey={changed} />
           </>
         ) : null}
         {onOpenServers ? (
@@ -94,7 +96,7 @@ function Section({ title }: { title: string }) {
 const roleLabel = (role: AuthMe["role"]) => ROLES.find((r) => r.role === role)?.label ?? (role === "bot" ? "Bot" : role ?? "");
 
 /** Who you are on this server: name, email and whether it's verified, and role. */
-export function AccountCard({ api, onSignOut }: { api: Pick<SettingsApi, "authMe">; onSignOut?: () => void }) {
+export function AccountCard({ api, onSignOut, refreshKey }: { api: Pick<SettingsApi, "authMe">; onSignOut?: () => void; refreshKey?: unknown }) {
   const styles = useStyles();
   const [me, setMe] = useState<AuthMe | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -108,7 +110,7 @@ export function AccountCard({ api, onSignOut }: { api: Pick<SettingsApi, "authMe
   }, [api]);
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, refreshKey]);
 
   const u = me?.user;
   return (

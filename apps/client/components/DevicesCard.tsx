@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import { sessionName, sortSessions } from "../src/account";
-import type { SuperBotApi } from "../src/api";
+import { ApiError, type SuperBotApi } from "../src/api";
 import { confirmAsync } from "../src/dialogs";
 import { errorText, friendlyError } from "../src/errors";
 import { relativeTime, signInMethod } from "../src/invite";
@@ -17,10 +17,12 @@ interface Props {
   api: DevicesApi;
   /** Signs this device out, as Sign out does everywhere else in the app. */
   onSignOut?: () => void;
+  /** Changes when another card may have ended sessions, to load them again. */
+  refreshKey?: unknown;
 }
 
 /** Your sessions on this server (ADR 0353): this device first, each with Sign out. */
-export function DevicesCard({ api, onSignOut }: Props) {
+export function DevicesCard({ api, onSignOut, refreshKey }: Props) {
   const styles = useStyles();
   const [list, setList] = useState<MySession[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -38,21 +40,26 @@ export function DevicesCard({ api, onSignOut }: Props) {
   }, [api]);
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, refreshKey]);
 
   const end = async (ids: string[], done: string) => {
     setBusy(ids.length > 1 ? "others" : ids[0]);
     setError(null);
     setNotice(null);
-    try {
-      for (const id of ids) await api.revokeMySession(id);
-      setNotice(done);
-    } catch (e) {
-      setError(friendlyError(e));
-    } finally {
-      setBusy(null);
-      await load();
+    const failed: unknown[] = [];
+    for (const id of ids) {
+      try {
+        await api.revokeMySession(id);
+      } catch (e) {
+        // Already ended (expired, or signed out elsewhere) is what was asked for.
+        if (!(e instanceof ApiError && e.status === 404)) failed.push(e);
+      }
     }
+    if (!failed.length) setNotice(done);
+    else if (ids.length === 1) setError(friendlyError(failed[0]));
+    else setError(`Couldn't sign out ${failed.length} of ${ids.length} sessions. ${friendlyError(failed[0])}`);
+    setBusy(null);
+    await load();
   };
 
   const signOut = async (s: MySession) => {

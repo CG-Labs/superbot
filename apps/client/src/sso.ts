@@ -130,6 +130,14 @@ export function prepareSso(): void {
   if (!prepared) void newPkce().then((p) => (prepared = prepared ?? p));
 }
 
+/** Resolves once the next sign-in's PKCE pair is ready, so its popup can open straight from a click. */
+export async function primeSso(): Promise<void> {
+  if (!prepared) {
+    const p = await newPkce();
+    prepared = prepared ?? p;
+  }
+}
+
 /**
  * Where the server sends the one-time code: `superbot://auth` in the native app, the
  * `auth` route on the web, under the build's base path (`/app/auth` when botd's

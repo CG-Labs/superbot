@@ -5,7 +5,7 @@ import type { SuperBotApi } from "../src/api";
 import { confirmAsync } from "../src/dialogs";
 import { errorText, friendlyError } from "../src/errors";
 import { relativeTime } from "../src/invite";
-import { linkWithSso, ssoLinkPageUrl, ssoSupported } from "../src/sso";
+import { linkWithSso, primeSso, ssoLinkPageUrl, ssoSupported } from "../src/sso";
 import { themedStyles } from "../src/theme";
 import type { AuthMe, MyIdentities, ServerConfig } from "../src/types";
 import { InlineError } from "./ErrorState";
@@ -41,10 +41,17 @@ interface Props {
   /** Signs out, so the person can sign in again for a change that needs a recent sign-in. */
   onSignInAgain?: () => void;
   link?: LinkFn;
+  /**
+   * Gets the ticket first and opens the provider from a second click. Browsers block a popup
+   * that isn't opened straight from a click, so this is on for web pages with a token session.
+   */
+  twoStep?: boolean;
+  /** After a change other cards show: a new password (and maybe email) ends other sessions. */
+  onChanged?: () => void;
 }
 
 /** Your password and linked providers (ADR 0353): set or change the password, link and remove providers. */
-export function SignInMethodsCard({ api, onSignInAgain, link }: Props) {
+export function SignInMethodsCard({ api, onSignInAgain, link, twoStep = Platform.OS === "web" && !api.config.cookie, onChanged }: Props) {
   const styles = useStyles();
   const placeholder = usePlaceholder();
   const [me, setMe] = useState<AuthMe | null>(null);
@@ -58,6 +65,7 @@ export function SignInMethodsCard({ api, onSignInAgain, link }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [reauth, setReauth] = useState(false);
+  const [ready, setReady] = useState<{ provider: string; label: string; ticket: string } | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -78,6 +86,7 @@ export function SignInMethodsCard({ api, onSignInAgain, link }: Props) {
     setError(null);
     setNotice(null);
     setReauth(false);
+    setReady(null);
     try {
       const done = await fn();
       if (done) setNotice(done);
@@ -104,6 +113,7 @@ export function SignInMethodsCard({ api, onSignInAgain, link }: Props) {
       async () => {
         const r = await api.setPassword({ password: next, ...(hasPassword ? { current } : {}), ...(needsEmail && email.trim() ? { email: email.trim() } : {}) });
         closeForm();
+        onChanged?.();
         await load();
         const others = r.sessionsRevoked ? ` Signed out ${r.sessionsRevoked} other session${r.sessionsRevoked === 1 ? "" : "s"}.` : "";
         return `${hasPassword ? "Password changed." : "Password added."}${others}`;
@@ -120,14 +130,28 @@ export function SignInMethodsCard({ api, onSignInAgain, link }: Props) {
     });
   };
 
+  const finishLink = async (provider: string, label: string, ticket: string) => {
+    const outcome = await (link ?? defaultLink(api))(provider, ticket);
+    if (outcome === "away") return null;
+    onChanged?.();
+    await load();
+    return `${label} linked. You can sign in with it now.`;
+  };
+
   const linkProvider = (provider: string, label: string) =>
     run(`link:${provider}`, async () => {
       const { ticket } = await api.linkTicket(provider);
-      const outcome = await (link ?? defaultLink(api))(provider, ticket);
-      if (outcome === "away") return null;
-      await load();
-      return `${label} linked. You can sign in with it now.`;
+      if (!twoStep) return finishLink(provider, label, ticket);
+      await primeSso();
+      setReady({ provider, label, ticket });
+      return null;
     });
+
+  const continueLink = () => {
+    if (!ready) return;
+    const { provider, label, ticket } = ready;
+    void run(`link:${provider}`, () => finishLink(provider, label, ticket));
+  };
 
   const lastWayIn = data ? isLastWayIn(data) : false;
   const toLink = data ? linkable(data) : [];
@@ -254,7 +278,12 @@ export function SignInMethodsCard({ api, onSignInAgain, link }: Props) {
           {toLink.length ? (
             <View style={styles.field} accessibilityLabel="Link a provider">
               <Text style={styles.label}>Link another way to sign in</Text>
-              {canLink ? (
+              {canLink && ready ? (
+                <View style={styles.actions} testID="link-continue">
+                  <PillButton label={`Continue to ${ready.label}`} tone="primary" onPress={continueLink} small />
+                  <PillButton label="Cancel" onPress={() => setReady(null)} small />
+                </View>
+              ) : canLink ? (
                 <View style={styles.actions}>
                   {toLink.map((p) => (
                     <PillButton

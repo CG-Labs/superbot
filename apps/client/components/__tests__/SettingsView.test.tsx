@@ -87,4 +87,37 @@ describe("SettingsView", () => {
     await user.press(screen.getByRole("button", { name: "Sign out" }));
     expect(onSignOut).toHaveBeenCalled();
   });
+
+  it("refreshes the account and devices after a new password", async () => {
+    const auth = { probe: jest.fn(async () => PROBE), authenticate: jest.fn(async () => ({ success: true as const })) };
+    const never = () => new Promise<never>(() => {});
+    let email: string | null = null;
+    const api = {
+      baseUrl: "https://bot.example.com",
+      config: { baseUrl: "https://bot.example.com", token: "sbs_x" },
+      authMe: jest.fn(async () => ({ user: { id: "u1", name: "Ada", email, role: "member" as const }, role: "member" as const, password: { set: !!email } })),
+      myIdentities: jest.fn(async () => ({ identities: [], providers: [], password: !!email })),
+      setPassword: jest.fn(async (b: { email?: string }) => {
+        email = b.email ?? email;
+        return { ok: true, email, sessionsRevoked: 1 };
+      }),
+      mySessions: jest.fn(async () => []),
+      mfaStatus: jest.fn(never),
+      pushDevice: jest.fn(never),
+      myResidency: jest.fn(never),
+      myRoleRequests: jest.fn(never),
+    } as unknown as SettingsApi;
+    const user = userEvent.setup();
+    await render(
+      <AppLockProvider auth={auth} store={fakeStore()} os="ios">
+        <SettingsView onBack={jest.fn()} api={api} admin />
+      </AppLockProvider>,
+    );
+    await user.press(await screen.findByRole("button", { name: "Add a password" }));
+    await user.type(screen.getByLabelText("Email"), "ada@example.com");
+    await user.type(screen.getByLabelText("New password"), "a much longer passphrase");
+    await user.press(screen.getByRole("button", { name: "Add password" }));
+    expect(await within(screen.getByLabelText("Account")).findByText("ada@example.com")).toBeOnTheScreen();
+    expect(jest.mocked(api.mySessions)).toHaveBeenCalledTimes(2);
+  });
 });

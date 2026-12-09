@@ -3,12 +3,13 @@ import { render, screen, userEvent, within } from "@testing-library/react-native
 import { SignInMethodsCard, type SignInMethodsApi } from "../SignInMethods";
 import { ApiError } from "../../src/api";
 import { confirmAsync } from "../../src/dialogs";
-import { SSO_ERRORS } from "../../src/sso";
+import { primeSso, SSO_ERRORS } from "../../src/sso";
 import type { AuthMe, MyIdentities } from "../../src/types";
 
 jest.setTimeout(20_000);
 jest.mock("../../src/dialogs", () => ({ confirmAsync: jest.fn(async () => true) }));
 jest.mock("expo-web-browser", () => ({ openAuthSessionAsync: jest.fn(), maybeCompleteAuthSession: jest.fn() }));
+jest.mock("../../src/sso", () => ({ ...jest.requireActual("../../src/sso"), primeSso: jest.fn(async () => {}) }));
 
 const google = { id: "g1", provider: "google", label: "Google", email: "ada@example.com", createdAt: 1, lastLoginAt: null };
 const providers = [
@@ -60,7 +61,8 @@ describe("SignInMethodsCard", () => {
     const api = fakeApi();
     api.setPassword.mockRejectedValueOnce(new ApiError("Your current password is wrong.", 403, "wrong_password"));
     const user = userEvent.setup();
-    await render(<SignInMethodsCard api={api} link={jest.fn()} />);
+    const onChanged = jest.fn();
+    await render(<SignInMethodsCard api={api} link={jest.fn()} onChanged={onChanged} />);
     await user.press(await screen.findByRole("button", { name: "Change password" }));
     await user.type(screen.getByLabelText("Current password"), "old one");
     await user.type(screen.getByLabelText("New password"), "a much longer passphrase");
@@ -70,6 +72,7 @@ describe("SignInMethodsCard", () => {
 
     await user.press(screen.getByRole("button", { name: "Change password" }));
     expect(await screen.findByText("Password changed. Signed out 2 other sessions.")).toBeOnTheScreen();
+    expect(onChanged).toHaveBeenCalledTimes(1);
     expect(screen.queryByLabelText("Current password")).toBeNull();
   });
 
@@ -100,6 +103,21 @@ describe("SignInMethodsCard", () => {
     expect(link).toHaveBeenCalledWith("github", "sbl_t");
     expect(await screen.findByText("GitHub linked. You can sign in with it now.")).toBeOnTheScreen();
     expect(screen.getByRole("button", { name: "Remove GitHub" })).toBeOnTheScreen();
+  });
+
+  it("on web, gets the ticket first and opens the provider from a second click, so the popup isn't blocked", async () => {
+    const api = fakeApi();
+    const link = jest.fn(async () => "linked" as const);
+    const user = userEvent.setup();
+    await render(<SignInMethodsCard api={api} link={link} twoStep />);
+    await user.press(await screen.findByRole("button", { name: "Link GitHub" }));
+    expect(api.linkTicket).toHaveBeenCalledWith("github");
+    expect(primeSso).toHaveBeenCalled();
+    expect(link).not.toHaveBeenCalled();
+    await user.press(within(screen.getByTestId("link-continue")).getByRole("button", { name: "Continue to GitHub" }));
+    expect(link).toHaveBeenCalledWith("github", "sbl_t");
+    expect(await screen.findByText("GitHub linked. You can sign in with it now.")).toBeOnTheScreen();
+    expect(screen.queryByTestId("link-continue")).toBeNull();
   });
 
   it("asks to sign in again for a link, and says when the account is someone else's", async () => {

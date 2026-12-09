@@ -1,6 +1,7 @@
 import React from "react";
 import { render, screen, userEvent } from "@testing-library/react-native";
 import { DevicesCard, type DevicesApi } from "../DevicesCard";
+import { ApiError } from "../../src/api";
 import { confirmAsync } from "../../src/dialogs";
 import type { MySession } from "../../src/types";
 
@@ -71,6 +72,32 @@ describe("DevicesCard", () => {
     expect(api.revokeMySession.mock.calls.map((c) => c[0])).toEqual(["s1", "s3"]);
     expect(await screen.findByText("Signed out everywhere else.")).toBeOnTheScreen();
     expect(screen.getAllByTestId("device")).toHaveLength(1);
+  });
+
+  it("signs out the rest even when some fail, counts already-ended ones as done, and says what failed", async () => {
+    const list = [...sessions, session("s4", { label: "Old tablet" }), session("s5", { label: "Work PC" })];
+    const api = fakeApi(list);
+    const user = userEvent.setup();
+    await render(<DevicesCard api={api} onSignOut={jest.fn()} />);
+    await screen.findAllByTestId("device");
+    const revoke = api.revokeMySession.getMockImplementation()!;
+    api.revokeMySession.mockImplementation(async (id: string) => {
+      if (id === "s1") throw new ApiError("Session not found", 404);
+      if (id === "s3") throw new ApiError("The server had a problem.", 500);
+      return revoke(id);
+    });
+    await user.press(screen.getByRole("button", { name: "Sign out everywhere else" }));
+    expect(api.revokeMySession.mock.calls.map((c) => c[0])).toEqual(["s1", "s3", "s4", "s5"]);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't sign out 1 of 4 sessions. The server had a problem.");
+    expect(screen.queryByText("Signed out everywhere else.")).toBeNull();
+  });
+
+  it("loads again when another card says sessions may have changed", async () => {
+    const api = fakeApi(sessions);
+    const view = await render(<DevicesCard api={api} refreshKey={0} />);
+    await screen.findAllByTestId("device");
+    await view.rerender(<DevicesCard api={api} refreshKey={1} />);
+    expect(api.mySessions).toHaveBeenCalledTimes(2);
   });
 
   it("says what failed and offers to try again", async () => {
