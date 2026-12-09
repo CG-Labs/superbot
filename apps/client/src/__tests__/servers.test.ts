@@ -153,6 +153,13 @@ describe("migration from one saved server", () => {
     expect(await migrateLegacy(junk, 10)).toEqual(EMPTY_LIST);
   });
 
+  it("keeps a list emptied on purpose empty", async () => {
+    const s = stores();
+    s.mem.map.set("superbot.signInServer", "https://bot.example.com");
+    s.mem.map.set("superbot.servers", "[]");
+    expect(await migrateLegacy(s, 10)).toEqual(EMPTY_LIST);
+  });
+
   it("moves the server and its token into the list, then deletes the old keys", async () => {
     const s = stores();
     s.mem.map.set("superbot.server", "https://bot.example.com");

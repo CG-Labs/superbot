@@ -204,12 +204,13 @@ export async function saveServerList(store: KeyValueStore, list: ServerList): Pr
 /**
  * Moves the single saved server of earlier versions into the list, as the default and
  * current server, keeping its session. Old keys go only once the new ones are written.
- * With neither, the server picked on the sign-in screen becomes the first one.
+ * With neither, the server picked on the sign-in screen becomes the first one, unless the
+ * list was saved empty on purpose (its last server removed).
  */
 export async function migrateLegacy(stores: ServerStores, now: number = Date.now()): Promise<ServerList> {
   const list = await loadServerList(stores.list);
   const url = await stores.list.get(LEGACY_SERVER_KEY);
-  if (!url) return list.servers.length ? list : adoptSignInServer(stores, now);
+  if (!url) return list.servers.length || (await stores.list.get(SERVERS_KEY)) != null ? list : adoptSignInServer(stores, now);
   if (list.servers.length) {
     // An earlier start wrote the list but stopped before cleaning up.
     if (findByUrl(list, url)) await deleteLegacy(stores);

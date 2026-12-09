@@ -86,12 +86,10 @@ export default function HomeScreen() {
     };
   }, [api]);
 
-  if (!api) {
+  // Adding a server, or signing back in to one, happens on the sign-in screen; a pushed item waits through it.
+  if (!api || signingIn) {
     return <Redirect href={linked ? { pathname: "/", params: { approval: linked } } : linkedBot ? { pathname: "/", params: { bot: linkedBot } } : "/"} />;
   }
-
-  // Adding a server, or signing back in to one, happens on the sign-in screen.
-  if (signingIn) return <Redirect href="/" />;
 
   const bot = bots.find((b) => b.id === activeId);
   const handoff = bot ? handoffs[bot.id] : undefined;
