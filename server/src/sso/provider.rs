@@ -1387,7 +1387,14 @@ impl Provider {
         match &self.kind {
             Kind::Entra { authority, tenant, allowed } => {
                 let tid = t.str("tid").and_then(guid).ok_or(Invalid("wrong_tenant"))?;
-                let ok = guid(tenant).map_or_else(|| allowed.contains(&tid), |own| own == tid);
+                // An allow-list, else (no just in time, ADR 0353) any tenant the endpoint serves.
+                let ok = match (guid(tenant), tenant.as_str()) {
+                    (Some(own), _) => own == tid,
+                    _ if !allowed.is_empty() => allowed.contains(&tid),
+                    (None, "consumers") => tid == super::CONSUMERS_TENANT,
+                    (None, "organizations") => tid != super::CONSUMERS_TENANT,
+                    _ => true,
+                };
                 if !ok {
                     return Err(Invalid("wrong_tenant"));
                 }

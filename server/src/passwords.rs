@@ -305,7 +305,7 @@ fn send_verify(a: &Auth, u: &User) {
     a.accounts.send(email, "Confirm your email for SuperBot", body);
 }
 
-fn tell_admins(a: &Auth, u: &User) {
+pub(crate) fn tell_admins(a: &Auth, u: &User) {
     let Some(app) = &a.app else { return };
     for to in app.db.admin_emails() {
         let body = format!(
@@ -319,6 +319,11 @@ fn tell_admins(a: &Auth, u: &User) {
 }
 
 /// An admin turned a waiting account on: tell its owner.
+/// Sends an account email when SMTP is set; nothing otherwise.
+pub(crate) fn mail(a: &Auth, to: &str, subject: &str, body: String) {
+    a.accounts.send(to, subject, body);
+}
+
 pub fn approved(a: &Auth, u: &User) {
     let Some(email) = &u.email else { return };
     let body = format!("Hi {},\n\nAn admin turned your SuperBot account on. Sign in here: {}/app/\n", u.name, a.accounts.base.as_deref().unwrap_or(""));

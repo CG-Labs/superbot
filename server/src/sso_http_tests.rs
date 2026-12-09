@@ -22,7 +22,7 @@ pub(super) struct Idp {
     pub(super) authority: String,
     pub(super) secret: String,
     /// Claims to change in the next ID token (and the key to sign it with).
-    next: Mutex<(Value, usize)>,
+    pub(super) next: Mutex<(Value, usize)>,
     /// The next authorize answers with this error instead of a code.
     error: Mutex<Option<String>>,
     /// code -> (PKCE challenge, nonce, redirect_uri)
