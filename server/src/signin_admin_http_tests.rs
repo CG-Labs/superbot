@@ -111,6 +111,8 @@ async fn an_identity_at_a_hidden_provider_isnt_a_way_in_to_keep() {
     let (one, two) = (link("s1"), link("s2"));
     assert_eq!(call(port, "PUT", &format!("/api/admin/sign-in/providers/{id}"), &admin, r#"{"hidden":true}"#).await.0, 200);
     assert_eq!(call(port, "DELETE", &format!("/api/me/identities/{one}"), &auth, "").await.0, 409, "the other one signs nobody in while hidden");
+    let ids = parse(&call(port, "GET", "/api/me/identities", &auth, "").await.1);
+    assert!(ids["identities"].as_array().unwrap().iter().all(|i| i["working"] == false), "{ids}");
     assert_eq!(call(port, "PUT", &format!("/api/admin/sign-in/providers/{id}"), &admin, r#"{"hidden":false}"#).await.0, 200);
     assert_eq!(call(port, "DELETE", &format!("/api/me/identities/{one}"), &auth, "").await.0, 200);
     assert_eq!(app.db.identities(&uid).iter().map(|i| i.id.clone()).collect::<Vec<_>>(), vec![two]);

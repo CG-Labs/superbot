@@ -3091,7 +3091,7 @@ pub async fn my_identities(State(app): State<AppState>, Extension(a): Extension<
         .db
         .identities(&u.id)
         .iter()
-        .map(|i| json!({ "id": i.id, "provider": i.provider, "label": a.sso.provider(&i.provider).map(|p| p.label.clone()), "email": i.email, "createdAt": i.created_at, "lastLoginAt": i.last_login_at, "working": a.sso.provider(&i.provider).is_some_and(|p| p.ready()) }))
+        .map(|i| json!({ "id": i.id, "provider": i.provider, "label": a.sso.provider(&i.provider).map(|p| p.label.clone()), "email": i.email, "createdAt": i.created_at, "lastLoginAt": i.last_login_at, "working": a.sso.provider(&i.provider).is_some_and(|p| crate::signin_admin::offered(&a, p)) }))
         .collect();
     let linkable: Vec<Value> = a.sso.providers.iter().filter(|p| crate::signin_admin::offered(&a, p) && !p.saml_sp()).map(|p| json!({ "id": p.id, "label": p.label, "type": p.type_name() })).collect();
     // The owner's AUTH_PASSWORD signs in too, while break-glass is on, so their last identity may go.
