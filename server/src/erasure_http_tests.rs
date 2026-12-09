@@ -363,13 +363,14 @@ async fn their_answer_to_a_handoff_in_someone_elses_bot_is_erased() {
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
-    let answer = json!({ "text": "Done, my code was 314159", "answer": { "messageId": card, "option": 0 } }).to_string();
+    // Not hex, so no hash in the audit chain can contain it by chance.
+    let answer = json!({ "text": "Done, my code was zq314159", "answer": { "messageId": card, "option": 0 } }).to_string();
     assert_eq!(call(port, "POST", &format!("/api/bots/{}/messages", bot.id), &ada_auth, &answer).await.0, 202);
-    assert_eq!(waiting.await.unwrap().as_deref(), Some("Done, my code was 314159"));
+    assert_eq!(waiting.await.unwrap().as_deref(), Some("Done, my code was zq314159"));
     let (code, v) = erase(port, &admin, &ada, "").await;
     assert_eq!(code, 200, "{v}");
     for (table, row) in app.db.all_rows() {
-        assert!(!row.contains("314159"), "in {table}: {row}");
+        assert!(!row.contains("zq314159"), "in {table}: {row}");
     }
 }
 
