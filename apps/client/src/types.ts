@@ -941,7 +941,8 @@ export interface PasswordChange {
 
 /** `GET /api/me/identities`. */
 export interface MyIdentities {
-  identities: { id: string; provider: string; label?: string | null; email?: string | null; createdAt: number; lastLoginAt?: number | null }[];
+  /** `working` is false for an identity at a provider no longer set up; it signs no one in. */
+  identities: { id: string; provider: string; label?: string | null; email?: string | null; createdAt: number; lastLoginAt?: number | null; working?: boolean }[];
   /** Providers you could link: on, and not SAML. */
   providers: { id: string; label: string; type: string }[];
   password: boolean;

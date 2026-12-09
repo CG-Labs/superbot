@@ -27,11 +27,18 @@ describe("account helpers", () => {
   });
 
   it("keeps the last way in", () => {
-    expect(isLastWayIn(ids(false, ["google"]))).toBe(true);
-    expect(isLastWayIn(ids(true, ["google"]))).toBe(false);
-    expect(isLastWayIn(ids(true, ["google"]), false)).toBe(true);
-    expect(isLastWayIn(ids(false, ["google", "github"]))).toBe(false);
-    expect(isLastWayIn({ ...ids(false, ["google"]), breakGlass: true })).toBe(false);
+    expect(isLastWayIn(ids(false, ["google"]), "i0")).toBe(true);
+    expect(isLastWayIn(ids(true, ["google"]), "i0")).toBe(false);
+    expect(isLastWayIn(ids(true, ["google"]), "i0", false)).toBe(true);
+    expect(isLastWayIn(ids(false, ["google", "github"]), "i0")).toBe(false);
+    expect(isLastWayIn({ ...ids(false, ["google"]), breakGlass: true }, "i0")).toBe(false);
+  });
+
+  it("doesn't count an identity at a provider that no longer works", () => {
+    const data = ids(false, ["google", "removed"]);
+    data.identities[1].working = false;
+    expect(isLastWayIn(data, "i0")).toBe(true);
+    expect(isLastWayIn(data, "i1")).toBe(false);
   });
 
   it("puts this device first, then the most recent", () => {

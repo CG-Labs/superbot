@@ -157,7 +157,6 @@ export function SignInMethodsCard({ api, onSignInAgain, link, twoStep = Platform
     void run(`link:${provider}`, () => finishLink(provider, label, ticket));
   };
 
-  const lastWayIn = data ? isLastWayIn(data, passwordsOn) : false;
   const toLink = data ? linkable(data) : [];
   const canLink = ssoSupported();
 
@@ -256,6 +255,7 @@ export function SignInMethodsCard({ api, onSignInAgain, link, twoStep = Platform
 
           {data.identities.map((i) => {
             const label = i.label || i.provider;
+            const lastWayIn = isLastWayIn(data, i.id, passwordsOn);
             return (
               <View key={i.id} style={styles.field} accessibilityLabel={label}>
                 <View style={styles.rowLine}>

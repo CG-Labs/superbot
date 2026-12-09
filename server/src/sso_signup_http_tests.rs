@@ -231,6 +231,8 @@ async fn the_last_working_way_in_stays() {
     };
     let (here, gone) = (link(&uid, &id, "s1"), link(&uid, "removed", "s2"));
     let unlink = |auth: String, identity: String| async move { call(port, "DELETE", &format!("/api/me/identities/{identity}"), &auth, "").await.0 };
+    let working: Vec<_> = parse(&call(port, "GET", "/api/me/identities", &auth, "").await.1)["identities"].as_array().unwrap().iter().map(|i| (i["id"].as_str().unwrap().to_string(), i["working"].as_bool())).collect();
+    assert!(working.contains(&(here.clone(), Some(true))) && working.contains(&(gone.clone(), Some(false))), "{working:?}");
     assert_eq!(unlink(auth.clone(), here.clone()).await, 409, "an identity at a provider no longer set up doesn't sign anyone in");
     assert_eq!(unlink(auth.clone(), gone).await, 200);
     assert_eq!(unlink(auth.clone(), here.clone()).await, 409);
