@@ -204,6 +204,19 @@ describe("the first run", () => {
     expect(screen.queryByText("Where is your SuperBot?")).not.toBeOnTheScreen();
     expect(calls[0].url).toBe("https://bot.example.com/api/auth/options");
   });
+
+  it("opens on a server being added or signed back in to, with a way back to the others", async () => {
+    mockStore.clear();
+    serve();
+    const onCancel = jest.fn();
+    const user = userEvent.setup();
+    await render(<LoginScreen initialServer="https://bot.example.com" onCancel={onCancel} cancelLabel="Go to Home" />);
+    expect(await screen.findByLabelText("Email")).toBeOnTheScreen();
+    expect(screen.getByText("bot.example.com")).toBeOnTheScreen();
+    expect(calls[0].url).toBe("https://bot.example.com/api/auth/options");
+    await user.press(screen.getByText("Go to Home"));
+    expect(onCancel).toHaveBeenCalled();
+  });
 });
 
 describe("signing in", () => {
