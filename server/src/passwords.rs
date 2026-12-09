@@ -398,7 +398,7 @@ pub async fn login(a: &Arc<Auth>, source: Source, v: &Value, cookie: bool, label
 /// `GET /api/auth/options` (no auth): how this server lets people in, for the sign-in screen.
 pub async fn options(Extension(a): Extension<Arc<Auth>>) -> Response {
     let acc = &a.accounts;
-    let providers: Vec<Value> = a.sso.providers.iter().filter(|p| p.ready()).map(|p| json!({ "id": p.id, "label": p.label, "type": p.type_name() })).collect();
+    let providers: Vec<Value> = a.sso.providers.iter().filter(|p| crate::signin_admin::offered(&a, p)).map(|p| json!({ "id": p.id, "label": p.label, "type": p.type_name() })).collect();
     let mut v = json!({
         "password": acc.email_signin,
         "signup": if acc.email_signin || !providers.is_empty() { acc.signup.as_str() } else { "off" },

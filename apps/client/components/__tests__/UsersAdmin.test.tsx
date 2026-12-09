@@ -89,8 +89,15 @@ function fakeApi(list: AdminUser[], requests: SignupRequest[] = [], roles: Custo
     }),
     patchUser: jest.fn(async (id: string, b: Partial<AdminUser>) => {
       const u = users.find((x) => x.id === id)!;
-      Object.assign(u, b, b.role ? { roleId: null, customRole: null } : {});
+      Object.assign(u, b, b.role ? { roleId: null, customRole: null } : {}, b.status === "active" ? { pendingApproval: false } : {});
       return u;
+    }),
+    rejectPending: jest.fn(async (id: string) => {
+      users.splice(
+        users.findIndex((x) => x.id === id),
+        1,
+      );
+      return { erased: true };
     }),
     createLoginCode: jest.fn(async () => ({ code: CODE, expiresAt: Date.now() + 24 * 3600_000 })),
     userSessions: jest.fn(async () => [{ id: "s1", kind: "token", method: "code", label: "Phone", createdAt: 1, lastSeenAt: Date.now(), endsAt: 2 }]),
@@ -586,6 +593,45 @@ describe("UsersAdmin", () => {
     expect(await screen.findByLabelText("Request from Ada Lovelace")).toBeOnTheScreen();
     expect(screen.getByRole("heading", { name: "Requests · 1" })).toBeOnTheScreen();
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("lists accounts waiting for approval under Pending, and approves and rejects them", async () => {
+    const grace: AdminUser = { ...alex, id: "u7", name: "Grace", email: "grace@example.com", status: "disabled", identities: [], pendingCodes: null, pendingApproval: true, emailVerified: true };
+    const bo: AdminUser = { ...grace, id: "u8", name: "Bo", email: "bo@example.com" };
+    const { api, user } = await open([owner, alex, grace, bo]);
+    expect(within(screen.getByLabelText("User Grace")).getByText("Waiting for approval")).toBeOnTheScreen();
+    await user.press(screen.getByRole("radio", { name: "Pending (2)" }));
+    expect(screen.queryByLabelText("User Alex")).toBeNull();
+    expect(screen.queryByRole("heading", { name: /Requests/ })).toBeNull();
+
+    await user.press(within(screen.getByLabelText("Approve or reject Grace")).getByRole("button", { name: "Approve" }));
+    expect(api.patchUser).toHaveBeenCalledWith("u7", { status: "active" });
+    await waitFor(() => expect(screen.getByRole("radio", { name: "Pending (1)" })).toBeOnTheScreen());
+
+    await user.press(within(screen.getByLabelText("Approve or reject Bo")).getByRole("button", { name: "Reject" }));
+    expect(mockConfirm).toHaveBeenCalledWith("Reject Bo's account?", expect.stringContaining("erased"), "Reject");
+    expect(api.rejectPending).toHaveBeenCalledWith("u8");
+    expect(await screen.findByText("Nobody is waiting")).toBeOnTheScreen();
+  });
+
+  it("reloads instead of erasing when someone else approved the account first", async () => {
+    const grace: AdminUser = { ...alex, id: "u7", name: "Grace", email: "grace@example.com", status: "disabled", identities: [], pendingCodes: null, pendingApproval: true, emailVerified: true };
+    const { api, user } = await open([owner, alex, grace]);
+    await user.press(screen.getByRole("radio", { name: "Pending (1)" }));
+    await api.patchUser("u7", { status: "active" });
+    api.rejectPending.mockRejectedValueOnce(new ApiError("This account isn't waiting for approval any more.", 409));
+    await user.press(within(screen.getByLabelText("Approve or reject Grace")).getByRole("button", { name: "Reject" }));
+    expect(await screen.findByText("Nobody is waiting")).toBeOnTheScreen();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("opens on Pending when asked, and hides the filter when nobody waits", async () => {
+    const api = fakeApi([owner, alex]);
+    await render(<UsersAdmin api={api as unknown as SuperBotApi} meId="operator" onBack={jest.fn()} initialFilter="pending" />);
+    expect(await screen.findByText("Nobody is waiting")).toBeOnTheScreen();
+    await userEvent.setup().press(screen.getByRole("radio", { name: "Everyone" }));
+    expect(await screen.findByLabelText("User Alex")).toBeOnTheScreen();
+    expect(screen.queryByRole("radio", { name: /Pending/ })).toBeNull();
   });
 
   it("searches by name, email, role, and provider", () => {

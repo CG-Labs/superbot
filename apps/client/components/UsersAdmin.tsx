@@ -9,8 +9,10 @@ import {
   useWindowDimensions,
   View,
 } from "react-native";
-import type { SuperBotApi } from "../src/api";
-import { errorText } from "../src/errors";
+import { ApiError, type SuperBotApi } from "../src/api";
+import { confirmAsync } from "../src/dialogs";
+import { errorText, friendlyError } from "../src/errors";
+import { Chips } from "./Chips";
 import { EmptyState } from "./EmptyState";
 import { InlineError } from "./ErrorState";
 import { ListSkeleton } from "./Skeleton";
@@ -23,12 +25,16 @@ import { InviteUserForm } from "./InviteUserForm";
 import { SignupRequests } from "./SignupRequests";
 import { UserDetail } from "./UserDetail";
 import { DetailSheet, PaneTransition, useModalAnimation } from "./Shell";
-import { kit, PageHeader } from "./ui";
+import { kit, PageHeader, PillButton } from "./ui";
+
+export type UsersFilter = "all" | "pending";
 
 interface Props {
   api: SuperBotApi;
   meId?: string | null;
   onBack: () => void;
+  /** "pending": accounts made by sign-up that wait for an admin (ADR 0353). */
+  initialFilter?: UsersFilter;
 }
 
 const ROLE_LABEL = Object.fromEntries(ROLES.map((r) => [r.role, r.label]));
@@ -65,7 +71,12 @@ function UserRow({ u, providers, selected, onPress }: { u: AdminUser; providers:
               {u.customRole.expiresAt ? ` · ${endsLabel(u.customRole.expiresAt, Date.now())}` : ""}
             </Text>
           ) : null}
-          {u.status === "disabled" ? <Text style={[styles.tag, styles.disabledTag]}>Disabled</Text> : null}
+          {u.pendingApproval ? (
+            <Text style={[styles.tag, styles.codeTag]}>Waiting for approval</Text>
+          ) : u.status === "disabled" ? (
+            <Text style={[styles.tag, styles.disabledTag]}>Disabled</Text>
+          ) : null}
+          {u.emailVerified === false ? <Text style={styles.tag}>Email not confirmed</Text> : null}
           {(u.identities ?? []).map((i) => (
             <Text key={i.id} style={styles.tag}>
               {label(i.provider)}
@@ -84,8 +95,41 @@ function UserRow({ u, providers, selected, onPress }: { u: AdminUser; providers:
   );
 }
 
+/** Approve turns the account on and, with SMTP, emails them; Reject erases it, which frees the email. */
+function PendingActions({ api, u, onDone }: { api: SuperBotApi; u: AdminUser; onDone: (approved: boolean) => void }) {
+  const styles = useStyles();
+  const [busy, setBusy] = useState<"approve" | "reject" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const run = async (what: "approve" | "reject", f: () => Promise<unknown>) => {
+    setBusy(what);
+    setError(null);
+    try {
+      await f();
+      onDone(what === "approve");
+    } catch (e) {
+      setBusy(null);
+      // Approved or erased by someone else meanwhile: the list shows where it is now.
+      if (what === "reject" && e instanceof ApiError && e.status === 409) return onDone(false);
+      setError(friendlyError(e));
+    }
+  };
+  const reject = async () => {
+    if (!(await confirmAsync(`Reject ${u.name}'s account?`, "Their account and what they entered are erased. They can sign up again.", "Reject"))) return;
+    void run("reject", () => api.rejectPending(u.id));
+  };
+  return (
+    <View style={styles.pendingActions} accessibilityLabel={`Approve or reject ${u.name}`}>
+      {error ? <InlineError message={error} /> : null}
+      <View style={styles.actions}>
+        <PillButton small tone="primary" label="Approve" busy={busy === "approve"} busyLabel="Approving…" disabled={!!busy} onPress={() => void run("approve", () => api.patchUser(u.id, { status: "active" }))} />
+        <PillButton small label="Reject" busy={busy === "reject"} busyLabel="Rejecting…" disabled={!!busy} onPress={() => void reject()} />
+      </View>
+    </View>
+  );
+}
+
 /** The admin portal: requests for access, people, their roles, sign-in codes, sessions, SSO links, and Bot access (ADR 0021, 0022). */
-export function UsersAdmin({ api, meId, onBack }: Props) {
+export function UsersAdmin({ api, meId, onBack, initialFilter = "all" }: Props) {
   const styles = useStyles();
   const t = useTheme();
   const { width } = useWindowDimensions();
@@ -94,6 +138,7 @@ export function UsersAdmin({ api, meId, onBack }: Props) {
   const [users, setUsers] = useState<AdminUser[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<UsersFilter>(initialFilter);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [inviting, setInviting] = useState(false);
   // Selected once the invite closes, so the user's panel never covers the one-time code.
@@ -132,7 +177,8 @@ export function UsersAdmin({ api, meId, onBack }: Props) {
   }, [api, load]);
 
   const selected = users?.find((u) => u.id === selectedId) ?? null;
-  const list = (users ?? []).filter((u) => matchesUser(u, query));
+  const waiting = (users ?? []).filter((u) => u.pendingApproval);
+  const list = (filter === "pending" ? waiting : (users ?? [])).filter((u) => matchesUser(u, query));
   const detail = selected ? (
     <UserDetail key={selected.id} api={api} user={selected} meId={meId} providers={providers} roles={roles} onChanged={load} />
   ) : null;
@@ -158,21 +204,52 @@ export function UsersAdmin({ api, meId, onBack }: Props) {
             onChangeText={setQuery}
             accessibilityLabel="Search people"
           />
+          {waiting.length || filter === "pending" ? (
+            <View style={styles.filter} accessibilityLabel="Show">
+              <Chips
+                options={[
+                  { value: "all", label: "Everyone" },
+                  { value: "pending", label: `Pending (${waiting.length})` },
+                ]}
+                value={filter}
+                onChange={setFilter}
+              />
+            </View>
+          ) : null}
           {error ? <InlineError message={error} onRetry={load} /> : null}
           {users == null && !error ? <ListSkeleton label="Loading users" rows={4} /> : null}
           <ScrollView contentContainerStyle={styles.list}>
-            <SignupRequests
-              api={api}
-              onApproved={(id) => {
-                setSelectedId(id);
-                void load();
-              }}
-            />
-            {list.map((u) => (
-              <UserRow key={u.id} u={u} providers={providers} selected={u.id === selectedId} onPress={() => setSelectedId(u.id)} />
-            ))}
+            {filter === "all" ? (
+              <SignupRequests
+                api={api}
+                onApproved={(id) => {
+                  setSelectedId(id);
+                  void load();
+                }}
+              />
+            ) : null}
+            {list.map((u) =>
+              filter === "pending" ? (
+                <View key={u.id}>
+                  <UserRow u={u} providers={providers} selected={u.id === selectedId} onPress={() => setSelectedId(u.id)} />
+                  <PendingActions
+                    api={api}
+                    u={u}
+                    onDone={(approved) => {
+                      if (approved) setSelectedId(u.id);
+                      else if (selectedId === u.id) setSelectedId(null);
+                      void load();
+                    }}
+                  />
+                </View>
+              ) : (
+                <UserRow key={u.id} u={u} providers={providers} selected={u.id === selectedId} onPress={() => setSelectedId(u.id)} />
+              ),
+            )}
             {users && !list.length ? (
-              query ? (
+              filter === "pending" && !query ? (
+                <EmptyState compact glyph="✓" title="Nobody is waiting" message="Accounts people make wait here when ACCOUNT_SIGNUP is approval, or when no seat or email is free." />
+              ) : query ? (
                 <EmptyState compact glyph="⌕" title="Nobody matches" message="Try a name, email, role, or sign-in provider." />
               ) : (
                 <EmptyState compact glyph="+" title="No users yet" message="Add someone with Add user, or approve a request above." />
@@ -238,6 +315,9 @@ const useStyles = themedStyles((t) => {
     detailBody: { padding: t.space.xl, width: "100%", maxWidth: 760, alignSelf: "center" },
     list: { gap: t.space.xxs, paddingBottom: t.space.xl },
     search: { ...k.search, marginBottom: t.space.sm },
+    filter: { marginBottom: t.space.sm },
+    pendingActions: { gap: t.space.xs, paddingHorizontal: t.space.md, paddingBottom: t.space.md },
+    actions: k.actions,
     row: { flexDirection: "row", gap: t.space.md, padding: t.space.md, borderRadius: t.radius.md },
     selected: { backgroundColor: t.c.selected },
     rowMain: { flex: 1, minWidth: 0, gap: t.space.xxs },

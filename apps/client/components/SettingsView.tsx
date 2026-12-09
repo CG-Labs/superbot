@@ -13,6 +13,7 @@ import { PushCard, type PushApi } from "./PushCard";
 import { ResidencyCard, type ResidencyApi } from "./ResidencyCard";
 import { RoleRequestsCard, type RoleRequestsApi } from "./RoleRequestsCard";
 import { SignInMethodsCard, type SignInMethodsApi } from "./SignInMethods";
+import { SignInSettingsCard, type SignInApi } from "./SignInSettingsCard";
 import { ListSkeleton } from "./Skeleton";
 import { TwoFactorCard, type MfaApi } from "./TwoFactor";
 import { kit, PageHeader, PillButton } from "./ui";
@@ -31,12 +32,16 @@ interface Props {
   admin?: boolean;
   /** Signs out of this server on this device. */
   onSignOut?: () => void;
+  /** Admins: the server's sign-in providers and sign-up policy (ADR 0353). */
+  signIn?: SignInApi;
+  /** Opens Users → Pending. */
+  onOpenPending?: () => void;
   /** Servers & keys (ADR 0353): the servers this device remembers, and the current one's provider keys. */
   onOpenServers?: () => void;
 }
 
 /** Settings in sections (ADR 0353). Without a server, only what this device keeps: App lock and appearance. */
-export function SettingsView({ onBack, api, admin = false, onSignOut, onOpenServers }: Props) {
+export function SettingsView({ onBack, api, admin = false, onSignOut, signIn, onOpenPending, onOpenServers }: Props) {
   const styles = useStyles();
   const [changed, setChanged] = useState(0);
   const bump = useCallback(() => setChanged((n) => n + 1), []);
@@ -79,6 +84,12 @@ export function SettingsView({ onBack, api, admin = false, onSignOut, onOpenServ
         ) : null}
         <Section title="Appearance" />
         <AppearanceCard />
+        {admin && signIn ? (
+          <>
+            <Section title="Server" />
+            <SignInSettingsCard api={signIn} onOpenPending={onOpenPending} />
+          </>
+        ) : null}
       </ScrollView>
     </View>
   );
