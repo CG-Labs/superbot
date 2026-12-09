@@ -347,7 +347,8 @@ pub async fn login(a: &Arc<Auth>, source: Source, v: &Value, cookie: bool, label
     if let Some(retry) = a.accounts.per_account.blocked(&email, at) {
         return users::too_many(retry);
     }
-    let user = app.db.find_user(&email);
+    // Only an email: `find_user` also takes ids, which would dodge the per-email limit.
+    let user = app.db.find_user(&email).filter(|_| email.contains('@'));
     let phc = user.as_ref().and_then(|u| app.db.password_account(&u.id).hash);
     let (ok, stale) = match verify_blocking(password.clone(), phc.clone()).await {
         Ok(r) => r,

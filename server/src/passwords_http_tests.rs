@@ -311,3 +311,17 @@ async fn smtp_without_a_public_url_mails_no_account_links() {
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     assert!(outbox.0.lock().unwrap().iter().all(|m| !m.body.contains("#token=")), "no relative links go out");
 }
+
+#[tokio::test]
+async fn ids_dont_dodge_the_per_email_limit() {
+    let (port, _, basic, _) = serve_app_with(|a| a.accounts = Accounts { per_account: users::Limiter::new(2, 60_000), ..Accounts::default() }).await;
+    let (id, member) = user_with(port, &basic, "ada@example.com", "member").await;
+    assert_eq!(call(port, "PUT", "/api/me/password", &member, &json!({ "password": pw(0) }).to_string()).await.0, 200);
+    assert_eq!(sign_in(port, &id, &pw(0)).await.0, 401, "an id isn't an email");
+    for _ in 0..2 {
+        assert_eq!(sign_in(port, "ada@example.com", &pw(1)).await.0, 401);
+    }
+    assert_eq!(sign_in(port, "ada@example.com", &pw(0)).await.0, 429);
+    let (code, res) = sign_in(port, &id, &pw(0)).await;
+    assert_eq!((code, res["error"].as_str()), (401, Some("Wrong email or password.")), "{res}");
+}
