@@ -99,15 +99,15 @@ fn caller(app: &crate::App, k: ApiKey, at: i64) -> Result<Caller, &'static str> 
     Ok(c)
 }
 
-/// What a key may not do whatever its owner may: anything about keys, the password or
-/// sign-in, which need a session; and, for a read-only key, anything but reading.
+/// What a key may not do whatever its owner may: anything about keys, the password,
+/// sign-in methods or sign-in, which need a session; and, for a read-only key, anything but reading.
 pub fn refused(c: &Caller, method: &Method, path: &str) -> Option<&'static str> {
     let k = c.api_key.as_ref()?;
     let m = if method == Method::HEAD { "GET" } else { method.as_str() };
     let s: Vec<&str> = path.strip_prefix("/api/").unwrap_or("").split('/').collect();
     match (m, s.as_slice()) {
         ("GET", ["auth", "me"]) => {}
-        (_, ["auth", ..] | ["me", "password"] | ["me", "api-keys", ..]) => return Some("An API key can't do this: sign in to the app for it."),
+        (_, ["auth", ..] | ["me", "password" | "identities"] | ["me", "api-keys" | "identities", ..]) => return Some("An API key can't do this: sign in to the app for it."),
         _ => {}
     }
     (k.read_only && !matches!(m, "GET" | "OPTIONS")).then_some("This API key is read-only.")
