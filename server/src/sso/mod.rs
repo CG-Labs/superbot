@@ -3153,6 +3153,9 @@ pub fn redeem(a: &Auth, source: Source, code: &str, verifier: &str, cookie: bool
     // Looked up again: an admin may have unlinked the identity or disabled the user since.
     let mut link_refused = None;
     let found = h.and_then(|h| {
+        if crate::signin_admin::hidden(a, &h.provider) {
+            return None;
+        }
         if let Some(started) = h.link {
             let p = a.sso.provider(&h.provider)?;
             return match link_own(a, app, &source, p, &h.user_id, started, &h.claims) {
@@ -3165,7 +3168,7 @@ pub fn redeem(a: &Auth, source: Source, code: &str, verifier: &str, cookie: bool
             };
         }
         let (_, user) = app.db.identity(&h.claims.issuer, &h.claims.subject)?;
-        (user.id == h.user_id && user.active() && !crate::signin_admin::hidden(a, &h.provider)).then_some((user, h))
+        (user.id == h.user_id && user.active()).then_some((user, h))
     });
     let Some((user, h)) = found else {
         drop(handoffs);

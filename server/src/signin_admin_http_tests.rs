@@ -119,18 +119,29 @@ async fn an_identity_at_a_hidden_provider_isnt_a_way_in_to_keep() {
 #[tokio::test]
 async fn an_app_code_from_before_hiding_makes_no_session() {
     let idp = mock_idp().await;
-    let (port, _, admin, id) = serve_with(&idp, &[("SSO_{ID}_JIT_ROLE", "member"), ("SSO_APP_REDIRECTS", "superbot://auth")], |_| {}).await;
+    let (port, app, admin, id) = serve_with(&idp, &[("SSO_{ID}_JIT_ROLE", "member"), ("SSO_APP_REDIRECTS", "superbot://auth")], |_| {}).await;
+    let (uid, auth) = user_with(port, &admin, "grace@corp.example", "member").await;
+    let (_, t) = call(port, "POST", "/api/me/identities/link", &auth, &json!({ "provider": id }).to_string()).await;
+    let ticket = parse(&t)["ticket"].as_str().unwrap().to_string();
     let verifier = random_hex(32);
-    let start = format!("/api/auth/sso/{id}/start?session=token&redirect=superbot%3A%2F%2Fauth&challenge={}&state=st-1", s256(&verifier));
-    let (path, _) = to_callback(port, &start).await;
-    let (code, head, _) = call_with(port, "GET", &path, "", "", "").await;
-    assert_eq!(code, 303, "{head}");
-    let back = url::Url::parse(&header(&head, "location").unwrap()).unwrap();
-    let handoff = back.query_pairs().find(|(k, _)| k == "code").unwrap().1.into_owned();
+    let challenge = s256(&verifier);
+    let (id_, challenge) = (&id, &challenge);
+    let handoff = |extra: String| async move {
+        let start = format!("/api/auth/sso/{id_}/start?session=token&redirect=superbot%3A%2F%2Fauth&challenge={challenge}&state=st-1{extra}");
+        let (path, _) = to_callback(port, &start).await;
+        let (code, head, _) = call_with(port, "GET", &path, "", "", "").await;
+        assert_eq!(code, 303, "{head}");
+        let back = url::Url::parse(&header(&head, "location").unwrap()).unwrap();
+        back.query_pairs().find(|(k, _)| k == "code").unwrap().1.into_owned()
+    };
+    let (sign_in, link) = (handoff(String::new()).await, handoff(format!("&link={ticket}")).await);
 
     assert_eq!(call(port, "PUT", &format!("/api/admin/sign-in/providers/{id}"), &admin, r#"{"hidden":true}"#).await.0, 200);
-    let body = json!({ "sso": handoff, "verifier": verifier }).to_string();
-    assert_eq!(call(port, "POST", "/api/auth/login", "", &body).await.0, 401);
+    for code in [sign_in, link] {
+        let body = json!({ "sso": code, "verifier": verifier }).to_string();
+        assert_eq!(call(port, "POST", "/api/auth/login", "", &body).await.0, 401);
+    }
+    assert!(app.db.identities(&uid).is_empty(), "the link wasn't made either");
 }
 
 async fn pending(port: u16, admin: &str) -> Option<u64> {
