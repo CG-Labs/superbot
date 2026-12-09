@@ -1239,6 +1239,8 @@ fn router(app: AppState, auth_state: Arc<Auth>) -> Router {
         .route("/me/identities", get(sso::my_identities))
         .route("/me/identities/link", post(sso::link_ticket))
         .route("/me/identities/{id}", delete(sso::unlink_own))
+        .route("/me/sessions", get(users::my_sessions))
+        .route("/me/sessions/{id}", delete(users::revoke_my_session))
         .route("/auth/me", get(users::me))
         .route("/auth/mfa", get(mfa::status))
         .route("/auth/mfa/enroll", post(mfa::enroll))
