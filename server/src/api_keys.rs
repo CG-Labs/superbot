@@ -297,7 +297,7 @@ pub async fn rotate(State(app): State<AppState>, Extension(a): Extension<Arc<Aut
     let key = users::new_secret(PREFIX);
     let hash = users::hash(&key);
     let tail = last4(&key);
-    let ends_at = at + grace * MINUTE;
+    let ends_at = old.expires_at.map_or(at + grace * MINUTE, |e| e.min(at + grace * MINUTE));
     let new = NewApiKey { user_id: &u.id, label: &old.label, key_hash: &hash, last4: &tail, read_only: old.read_only, created_at: at, expires_at };
     let k = app.db.rotate_api_key(&old.id, &new, ends_at, MAX_KEYS).map_err(not_saved)?;
     app.db.record(&by.event("api_key.rotated").target("api_key", &old.id).details(json!({

@@ -148,6 +148,14 @@ async fn rotating_keeps_the_old_key_for_the_grace_period_only() {
     assert_eq!(me(port, &new_key).await, 401);
     assert_eq!(me(port, &format!("Bearer {}", r2["key"].as_str().unwrap())).await, 200);
 
+    // The grace period never outlasts the old key's own expiry.
+    let soon = r2["id"].as_str().unwrap();
+    let expires = db::now() + 10 * 60_000;
+    app.db.set_api_key_times(soon, Some(expires), None, None);
+    let (code, r3) = post(port, &format!("/api/me/api-keys/{soon}/rotate"), &member, json!({ "graceMinutes": 1440 })).await;
+    assert_eq!((code, r3["replaced"]["endsAt"].as_i64()), (201, Some(expires)), "{r3}");
+    assert_eq!(app.db.api_key(soon).unwrap().ends_at, Some(expires));
+
     let (_, body) = call(port, "GET", "/api/audit?limit=1000", &admin, "").await;
     assert!(!body.contains(r["key"].as_str().unwrap()) && !body.contains(r2["key"].as_str().unwrap()), "audit leaks a key");
     assert!(audit_list(&body).iter().any(|e| e["action"] == "api_key.rotated" && e["targetId"] == old.as_str() && e["details"]["graceMinutes"] == 60));
