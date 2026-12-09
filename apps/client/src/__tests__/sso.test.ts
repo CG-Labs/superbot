@@ -4,9 +4,11 @@ import {
   newPkce,
   parseSsoReturn,
   redeemSso,
+  linkWithSso,
   signInWithSso,
   ssoButtonText,
   ssoSorted,
+  ssoLinkPageUrl,
   ssoButtonTone,
   ssoProviderList,
   ssoRedirect,
@@ -272,5 +274,38 @@ describe("signInWithSso", () => {
     globalThis.fetch = jest.fn() as unknown as typeof fetch;
     await expect(signInWithSso(BASE, "entra")).rejects.toThrow(SSO_ERRORS.sso_cancelled);
     expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe("linking a provider (ADR 0353)", () => {
+  it("adds the ticket to the start URL, natively and for the web page's own flow", () => {
+    const url = new URL(ssoStartUrl(BASE, "github", { redirect: "superbot://auth", challenge: "c".repeat(43), state: "s1", label: "Phone", link: "sbl_abc" }));
+    expect(url.searchParams.get("link")).toBe("sbl_abc");
+    expect(url.searchParams.get("session")).toBe("token");
+    expect(new URL(ssoStartUrl(BASE, "github", { redirect: "r", challenge: "c", state: "s", label: "l" })).searchParams.has("link")).toBe(false);
+    expect(ssoLinkPageUrl(BASE, "github", "sbl_abc")).toBe("https://bots.example.com/api/auth/sso/github/start?link=sbl_abc");
+  });
+
+  it("trades the code, then ends the extra session so this device keeps its own", async () => {
+    jest.mocked(WebBrowser.openAuthSessionAsync).mockImplementation(async (url: string) => {
+      const state = new URL(url).searchParams.get("state");
+      return { type: "success", url: `superbot://auth?code=sbh_1&state=${state}` };
+    });
+    const fetchMock = jest.fn(async (url: string) => ({ ok: true, status: 200, json: async () => (url.endsWith("/login") ? { token: "sbs_new" } : { ok: true }) }));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    await linkWithSso(BASE, "github", "sbl_abc");
+    const started = new URL(jest.mocked(WebBrowser.openAuthSessionAsync).mock.calls[0][0]);
+    expect(started.searchParams.get("link")).toBe("sbl_abc");
+    const calls = fetchMock.mock.calls as unknown as [string, RequestInit][];
+    expect(calls.map((c) => c[0])).toEqual(["https://bots.example.com/api/auth/login", "https://bots.example.com/api/auth/logout"]);
+    expect((calls[1][1].headers as Record<string, string>).Authorization).toBe("Bearer sbs_new");
+  });
+
+  it("says when the account is someone else's", async () => {
+    jest.mocked(WebBrowser.openAuthSessionAsync).mockImplementation(async (url: string) => {
+      const state = new URL(url).searchParams.get("state");
+      return { type: "success", url: `superbot://auth?error=sso_identity_taken&state=${state}` };
+    });
+    await expect(linkWithSso(BASE, "github", "sbl_abc")).rejects.toThrow("That account is already linked to someone else.");
   });
 });

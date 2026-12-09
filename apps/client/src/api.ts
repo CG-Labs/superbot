@@ -58,6 +58,11 @@ import type {
   ServiceAccountsView,
   MintedServiceToken,
   SessionView,
+  AuthMe,
+  LinkTicket,
+  MyIdentities,
+  MySession,
+  PasswordChange,
   SetupStatus,
   SignupApproval,
   SignupRequest,
@@ -81,6 +86,7 @@ export class ApiError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    /** The server's fixed reason, such as `reauth_required` or `wrong_password`. */
     readonly code?: string,
   ) {
     super(message);
@@ -252,8 +258,8 @@ export class SuperBotApi {
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
       if (res.status === 401 && this.hasSession) this.onSessionEnded?.();
-      const msg = (data as { error?: string }).error ?? `HTTP ${res.status}`;
-      throw new ApiError(msg, res.status);
+      const { error, code } = data as { error?: string; code?: unknown };
+      throw new ApiError(error ?? `HTTP ${res.status}`, res.status, typeof code === "string" ? code : undefined);
     }
     return res;
   }
@@ -492,6 +498,45 @@ export class SuperBotApi {
   /** Resets a user's second factor, e.g. after a lost phone (ADR 0094). Not your own. */
   async resetUserMfa(id: string): Promise<{ reset: boolean }> {
     return this.request<{ reset: boolean }>("DELETE", `/api/users/${encodeURIComponent(id)}/mfa`);
+  }
+
+  // Your own account (ADR 0353).
+
+  /** Who you are, this session, and whether you have a password. */
+  async authMe(): Promise<AuthMe> {
+    return this.request<AuthMe>("GET", "/api/auth/me");
+  }
+
+  /**
+   * Sets, adds or changes your password. Changing one needs `current`; adding the first
+   * needs a sign-in from the last 10 minutes (403 `reauth_required`). Ends your other sessions.
+   */
+  async setPassword(body: { password: string; current?: string; email?: string }): Promise<PasswordChange> {
+    return this.request<PasswordChange>("PUT", "/api/me/password", body);
+  }
+
+  /** Your linked sign-in methods, and the providers you could link. */
+  async myIdentities(): Promise<MyIdentities> {
+    return this.request<MyIdentities>("GET", "/api/me/identities");
+  }
+
+  /** A one-time ticket to link `provider`; 403 `reauth_required` when this sign-in is over 10 minutes old. */
+  async linkTicket(provider: string): Promise<LinkTicket> {
+    return this.request<LinkTicket>("POST", "/api/me/identities/link", { provider });
+  }
+
+  /** Removes one of your sign-in methods; 409 when it's your last way in. */
+  async unlinkMyIdentity(id: string): Promise<void> {
+    await this.request("DELETE", `/api/me/identities/${encodeURIComponent(id)}`);
+  }
+
+  /** Your own live sessions, newest first, this one marked `current`. */
+  async mySessions(): Promise<MySession[]> {
+    return this.request<MySession[]>("GET", "/api/me/sessions");
+  }
+
+  async revokeMySession(id: string): Promise<void> {
+    await this.request("DELETE", `/api/me/sessions/${encodeURIComponent(id)}`);
   }
 
   /** Your own two-factor authentication (ADR 0094). */

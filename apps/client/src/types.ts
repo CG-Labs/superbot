@@ -906,6 +906,47 @@ export interface SessionView {
   endsAt: number;
 }
 
+/** `GET /api/me/sessions`: one of your own sessions. */
+export interface MySession extends SessionView {
+  ip?: string | null;
+  userAgent?: string | null;
+  /** The session asking. */
+  current: boolean;
+}
+
+/** `GET /api/auth/me`, as Settings reads it (ADR 0353). */
+export interface AuthMe {
+  user?: { id: string; email?: string | null; name?: string | null; role?: Role } | null;
+  role?: Role | "bot";
+  session?: SessionView | null;
+  /** Missing for the owner's break-glass password and on older servers. */
+  password?: { set: boolean; setAt?: number | null };
+  emailVerified?: boolean;
+}
+
+/** `PUT /api/me/password`. */
+export interface PasswordChange {
+  ok: boolean;
+  email?: string | null;
+  /** Your other sessions it ended. */
+  sessionsRevoked: number;
+}
+
+/** `GET /api/me/identities`. */
+export interface MyIdentities {
+  identities: { id: string; provider: string; label?: string | null; email?: string | null; createdAt: number; lastLoginAt?: number | null }[];
+  /** Providers you could link: on, and not SAML. */
+  providers: { id: string; label: string; type: string }[];
+  password: boolean;
+}
+
+/** `POST /api/me/identities/link`. */
+export interface LinkTicket {
+  ticket: string;
+  provider: string;
+  expiresAt: number;
+}
+
 /** `GET /api/users/:id/bots`: what one user can reach, per ADR 0017. */
 export interface UserBots {
   active: boolean;
