@@ -257,6 +257,8 @@ People are users with a role: **admin** (everything), **member** (use and manage
 export SUPERBOT_PASSWORD=<your AUTH_PASSWORD>      # or: botctl login <code>, then export SUPERBOT_TOKEN=...
 botctl user add alex@example.com "Alex" --role member
 botctl user code alex@example.com                   # one-time code for Alex
+botctl user password alex@example.com               # a one-time reset link to send Alex
+botctl user password operator --email owner@example.com < password.txt   # the owner's own
 botctl users | botctl sessions alex@example.com
 botctl user role alex@example.com readonly | botctl user disable alex@example.com
 botctl session revoke <id> | botctl session revoke-all alex@example.com

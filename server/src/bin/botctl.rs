@@ -26,7 +26,7 @@ mod audit_line;
 mod tsa;
 
 use serde_json::{json, Map, Value};
-use std::io::{BufRead, Read, Write};
+use std::io::{BufRead, IsTerminal, Read, Write};
 use std::net::TcpStream;
 
 const HELP: &str = r#"botctl: manage your routines (scheduled tasks).
@@ -69,6 +69,9 @@ AUTH_PASSWORD, and BOT_API if botd isn't on http://127.0.0.1:3000; both are only
   botctl users                                     List users
   botctl user add <email> ["<name>"] [--role admin|member|readonly]
   botctl user role <user> <admin|member|readonly>  <user> is an id or email
+  botctl user password <user> [--email <email>]    Yours: set it from stdin (the current one, then the new one, on
+                                                   two lines, once you have one); --email adds yours if you have
+                                                   none. Someone else's: print a one-time reset link to send them
   botctl user disable <user> | enable <user>       Disabling ends the user's sessions and pauses the routines
                                                    that run for them; enabling leaves those paused
   botctl user routines <user>                      Routines that run for the user, and which are paused
@@ -3094,6 +3097,7 @@ fn run(args: &[String]) -> Result<String, String> {
             let (path, body) = erase_request(key, rest)?;
             op("POST", &path, Some(body.to_string()))
         }
+        ["user", "password", key, rest @ ..] => user_password(key, rest),
         ["user", "handover", key, rest @ ..] => {
             let (path, body) = handover_request(key, rest)?;
             op("POST", &path, Some(body.to_string()))
@@ -3140,6 +3144,66 @@ fn run(args: &[String]) -> Result<String, String> {
         ["help", "admin"] | ["admin"] => Ok(ADMIN_HELP.into()),
         _ => Ok(HELP.into()),
     }
+}
+
+/// `botctl user password <user> [--email <email>]` (ADR 0353). Your own is set from stdin,
+/// never an argument, so it stays out of the shell's history and the process list. Nobody
+/// sets another person's password: for them it makes a one-time reset link instead.
+fn user_password(key: &str, rest: &[&str]) -> Result<String, String> {
+    let me: Value = serde_json::from_str(&api(Cred::Operator, "GET", "/api/auth/me", None)?).map_err(|e| e.to_string())?;
+    if !is_me(key, &me) {
+        if !rest.is_empty() {
+            return Err("--email is only for your own account. Usage: botctl user password <user> [--email <email>]".into());
+        }
+        let res: Value = serde_json::from_str(&api(Cred::Operator, "POST", &format!("/api/users/{}/password-reset", encode(key)), None)?).map_err(|e| e.to_string())?;
+        return Ok(reset_link_text(key, &res));
+    }
+    if std::io::stdin().is_terminal() {
+        return Err("Pipe the password in, so it isn't shown or kept: botctl user password <user> < password.txt".into());
+    }
+    let mut input = String::new();
+    std::io::stdin().read_to_string(&mut input).map_err(|e| format!("Couldn't read the password from stdin: {e}"))?;
+    let body = own_password_body(rest, &me, &input)?;
+    let res: Value = serde_json::from_str(&api(Cred::Operator, "PUT", "/api/me/password", Some(body.to_string()))?).map_err(|e| e.to_string())?;
+    let ended = res["sessionsRevoked"].as_u64().unwrap_or_default();
+    let others = if ended == 1 { "1 other session ended.".to_string() } else { format!("{ended} other sessions ended.") };
+    Ok(format!("Password set. Sign in with {} and it. {others}", res["email"].as_str().unwrap_or("your email")))
+}
+
+/// Whether `<user>`, an id or email, is whoever is signed in.
+fn is_me(key: &str, me: &Value) -> bool {
+    let u = &me["user"];
+    u["id"].as_str() == Some(key) || u["email"].as_str().is_some_and(|e| e.eq_ignore_ascii_case(key))
+}
+
+/// The body of `PUT /api/me/password`: stdin holds the new password, or the current one
+/// then the new one once there is one. Only the line ends are dropped.
+fn own_password_body(rest: &[&str], me: &Value, input: &str) -> Result<Value, String> {
+    let email = match rest {
+        [] => None,
+        ["--email", e] => Some(e.trim()),
+        _ => return Err("Usage: botctl user password <user> [--email <email>]".into()),
+    };
+    let input = input.strip_suffix('\n').unwrap_or(input);
+    let lines: Vec<&str> = input.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).collect();
+    let mut body = match (me["password"]["set"] == true, lines.as_slice()) {
+        (false, [new]) if !new.is_empty() => json!({ "password": new }),
+        (true, [current, new]) if !current.is_empty() && !new.is_empty() => json!({ "password": new, "current": current }),
+        (false, _) => return Err("Put the new password on stdin, on one line.".into()),
+        (true, _) => return Err("You have a password: put the current one, then the new one, on two lines of stdin.".into()),
+    };
+    match (me["user"]["email"].as_str(), email) {
+        (None, Some(e)) if !e.is_empty() => body["email"] = json!(e),
+        (None, _) => return Err("Add --email <email>: you'll sign in with it.".into()),
+        (Some(have), Some(_)) => return Err(format!("You sign in as {have} already; --email only adds one.")),
+        (Some(_), None) => {}
+    }
+    Ok(body)
+}
+
+fn reset_link_text(key: &str, res: &Value) -> String {
+    let ends = res["expiresAt"].as_i64().and_then(chrono::DateTime::from_timestamp_millis).map(|d| format!(", until {}", d.format("%Y-%m-%d %H:%M UTC"))).unwrap_or_default();
+    format!("Nobody sets another person's password. Send {key} this link; it works once{ends}:\n\n  {}", res["url"].as_str().unwrap_or_default())
 }
 
 /// `user handover <user> <to> [--resume]`: the path and body.
@@ -4824,6 +4888,34 @@ mod tests {
         assert_eq!(verify_query(&["--from", "10", "--to", "20", "--key", &key, "--pin", "12:ab"]).unwrap(), format!("?pin=12:ab&from=10&to=20&key={key}"));
         assert!(verify_query(&["--from", "x"]).is_err() && verify_query(&["--to"]).is_err() && verify_query(&["--key"]).is_err());
         assert_eq!(verify_query(&["--archive", "--from", "10"]).unwrap(), "?archive=on&from=10");
+    }
+
+    #[test]
+    fn user_password_sets_yours_from_stdin_and_only_links_anyone_elses() {
+        let owner = json!({ "user": { "id": "operator", "email": null }, "password": { "set": false } });
+        let ada = json!({ "user": { "id": "u1", "email": "Ada@example.com" }, "password": { "set": true } });
+        assert!(is_me("operator", &owner) && is_me("ada@example.com", &ada) && is_me("u1", &ada));
+        assert!(!is_me("u2", &ada) && !is_me("bob@example.com", &ada) && !is_me("", &owner));
+
+        // The owner's first password, with the email they'll sign in with.
+        assert_eq!(own_password_body(&["--email", " owner@example.com "], &owner, "  pass phrase  \r\n").unwrap(), json!({ "password": "  pass phrase  ", "email": "owner@example.com" }));
+        assert!(own_password_body(&[], &owner, "pw\n").unwrap_err().contains("--email"));
+        assert!(own_password_body(&["--email", " "], &owner, "pw").unwrap_err().contains("--email"));
+        for bad in ["", "\n", "a\nb"] {
+            assert!(own_password_body(&["--email", "o@example.com"], &owner, bad).unwrap_err().contains("one line"), "{bad:?}");
+        }
+
+        // Changing one needs the current one first.
+        assert_eq!(own_password_body(&[], &ada, "old\r\nnew\n").unwrap(), json!({ "password": "new", "current": "old" }));
+        for bad in ["new", "old\n\n", "\nnew", "a\nb\nc"] {
+            assert!(own_password_body(&[], &ada, bad).unwrap_err().contains("two lines"), "{bad:?}");
+        }
+        assert!(own_password_body(&["--email", "x@example.com"], &ada, "old\nnew").unwrap_err().contains("Ada@example.com already"));
+        assert!(own_password_body(&["--emial", "x"], &ada, "old\nnew").unwrap_err().starts_with("Usage"));
+
+        let text = reset_link_text("bob@example.com", &json!({ "url": "https://bot.example.com/app/reset?token=sbr_x", "expiresAt": 1_765_000_000_000_i64 }));
+        assert!(text.contains("Send bob@example.com this link; it works once, until 2025-12-06 05:46 UTC"), "{text}");
+        assert!(text.ends_with("\n\n  https://bot.example.com/app/reset?token=sbr_x"), "{text}");
     }
 
     #[test]
