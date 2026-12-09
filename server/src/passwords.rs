@@ -157,12 +157,12 @@ impl Accounts {
     }
 
     /// Sends in the background, so a reply takes as long whether or not mail went.
-    fn send(&self, to: &str, subject: &str, body: String) {
+    fn send(&self, to: &str, subject: &'static str, body: String) {
         let Some(m) = self.mailer.clone() else { return };
         let mail = Mail { to: to.to_string(), subject: subject.to_string(), body };
         tokio::spawn(async move {
             if let Err(e) = m.deliver(&mail).await {
-                crate::obs::log::log_warn!("Account email \"{}\" failed: {e}", mail.subject);
+                crate::obs::log::log_warn!("Account email \"{subject}\" failed: {e}");
             }
         });
     }
