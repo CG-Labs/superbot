@@ -288,7 +288,8 @@ pub async fn rotate(State(app): State<AppState>, Extension(a): Extension<Arc<Aut
     };
     let at = crate::db::now();
     let cap = a.api_keys.max_days.map(|m| at + m * DAY);
-    let expires_at = match (old.expires_at.map(|e| at + (e - old.created_at)), cap) {
+    let kept = old.expires_at.map(|e| at + (e - old.created_at)).or_else(|| (!c.admin()).then(|| at + a.api_keys.default_days() * DAY));
+    let expires_at = match (kept, cap) {
         (Some(e), Some(cap)) => Some(e.min(cap)),
         (e, None) => e,
         (None, cap) => cap,

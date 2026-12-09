@@ -196,6 +196,20 @@ async fn api_key_max_days_caps_keys_and_none_lets_admins_skip_expiry() {
 }
 
 #[tokio::test]
+async fn a_demoted_admin_cant_rotate_a_key_into_never_expiring() {
+    let (port, _, admin, _) = serve_app_with(|a| a.api_keys = api_keys::Settings { max_days: None }).await;
+    let (uid, bo) = user_with(port, &admin, "bo@example.com", "admin").await;
+    let (id, _) = key_for(port, &bo, json!({ "label": "x", "expiresInDays": null })).await;
+    let (code, res) = post(port, &format!("/api/me/api-keys/{id}/rotate"), &bo, json!({})).await;
+    assert_eq!((code, res["expiresAt"].is_null()), (201, true), "an admin keeps it: {res}");
+    let id = res["id"].as_str().unwrap().to_string();
+    assert_eq!(call(port, "PATCH", &format!("/api/users/{uid}"), &admin, &json!({ "role": "member" }).to_string()).await.0, 200);
+    let (code, res) = post(port, &format!("/api/me/api-keys/{id}/rotate"), &bo, json!({})).await;
+    assert_eq!(code, 201, "{res}");
+    assert!(res["expiresAt"].as_i64().is_some(), "a member's rotated key expires: {res}");
+}
+
+#[tokio::test]
 async fn erasure_deletes_the_keys() {
     let (port, app, admin, _) = serve_app_with(|_| {}).await;
     let (uid, member) = user_with(port, &admin, "ada@example.com", "member").await;
