@@ -67,7 +67,7 @@ pub struct Accounts {
     /// Lowercase, for `Signup::Domains`.
     pub domains: Vec<String>,
     /// PASSWORD_SIGNIN: email and password sign-in. On unless set to 0.
-    pub password_signin: bool,
+    pub email_signin: bool,
     /// None: no SMTP, so no links are mailed.
     pub mailer: Option<Arc<dyn Mailer>>,
     /// PUBLIC_URL, for links in mail.
@@ -84,7 +84,7 @@ impl Default for Accounts {
             signup: Signup::Off,
             role: Role::Member,
             domains: Vec::new(),
-            password_signin: true,
+            email_signin: true,
             mailer: None,
             base: None,
             per_account: Limiter::new(10, 15 * MINUTE),
@@ -119,13 +119,13 @@ impl Accounts {
         if signup == Signup::Domains && domains.is_empty() {
             return Err("ACCOUNT_SIGNUP=domains needs ACCOUNT_SIGNUP_DOMAINS (example.com,example.org)".into());
         }
-        let raw_pw = get("PASSWORD_SIGNIN");
-        let password_signin = match raw_pw.trim().to_ascii_lowercase().as_str() {
+        let raw_signin = get("PASSWORD_SIGNIN");
+        let email_signin = match raw_signin.trim().to_ascii_lowercase().as_str() {
             "" | "1" | "true" | "on" | "yes" => true,
             "0" | "false" | "off" | "no" => false,
-            _ => return Err(format!("PASSWORD_SIGNIN must be 1 or 0, not \"{raw_pw}\"")),
+            _ => return Err(format!("PASSWORD_SIGNIN must be 1 or 0, not \"{raw_signin}\"")),
         };
-        Ok(Accounts { signup, role, domains, password_signin, ..Accounts::default() })
+        Ok(Accounts { signup, role, domains, email_signin, ..Accounts::default() })
     }
 
     pub fn describe(&self) -> String {
@@ -135,7 +135,7 @@ impl Accounts {
         };
         format!(
             "email and password {}, sign-up {signup}, email links {}",
-            if self.password_signin { "on" } else { "off" },
+            if self.email_signin { "on" } else { "off" },
             if self.mailer.is_some() { "by SMTP" } else { "off (no SMTP)" }
         )
     }
@@ -282,13 +282,13 @@ pub async fn login(a: &Arc<Auth>, source: Source, v: &Value, cookie: bool, label
     let Some(app) = a.app.as_ref() else {
         return ApiError(StatusCode::SERVICE_UNAVAILABLE, "No database".into()).into_response();
     };
-    if !a.accounts.password_signin {
+    if !a.accounts.email_signin {
         a.login_failed(&source, "email", Some("password_signin_off"));
         return ApiError(StatusCode::UNAUTHORIZED, "Email and password sign-in is off on this server.".into()).into_response();
     }
     let ip = source.ip.clone().unwrap_or_default();
     let email = v["email"].as_str().map(|e| e.trim().to_ascii_lowercase()).unwrap_or_default();
-    let password = v["password"].as_str().unwrap_or("").to_string();
+    let password = v["password"].as_str().map(str::to_owned).unwrap_or_default();
     if email.is_empty() || password.is_empty() {
         return bad("Send your email and password").into_response();
     }
@@ -335,8 +335,8 @@ pub async fn options(Extension(a): Extension<Arc<Auth>>) -> Response {
     let acc = &a.accounts;
     let providers: Vec<Value> = a.sso.providers.iter().filter(|p| p.ready()).map(|p| json!({ "id": p.id, "label": p.label, "type": p.type_name() })).collect();
     let mut v = json!({
-        "password": acc.password_signin,
-        "signup": if acc.password_signin || !providers.is_empty() { acc.signup.as_str() } else { "off" },
+        "password": acc.email_signin,
+        "signup": if acc.email_signin || !providers.is_empty() { acc.signup.as_str() } else { "off" },
         "email": acc.mailer.is_some(),
         "breakGlass": a.break_glass && !a.password.is_empty(),
         "passwordMinLength": MIN_LEN,
@@ -357,7 +357,7 @@ pub async fn options(Extension(a): Extension<Arc<Auth>>) -> Response {
 pub async fn signup(Extension(a): Extension<Arc<Auth>>, Extension(source): Extension<Source>, Json(v): Json<Value>) -> Res<Response> {
     let app = a.app.as_ref().ok_or_else(|| ApiError(StatusCode::SERVICE_UNAVAILABLE, "No database".into()))?;
     let acc = &a.accounts;
-    if acc.signup == Signup::Off || !acc.password_signin {
+    if acc.signup == Signup::Off || !acc.email_signin {
         return Err(ApiError(StatusCode::NOT_FOUND, "Sign-up is off on this server. Ask an admin to invite you.".into()));
     }
     let email = clean_email(&v["email"]).ok_or_else(|| bad("Enter a valid email."))?;
@@ -365,7 +365,7 @@ pub async fn signup(Extension(a): Extension<Arc<Auth>>, Extension(source): Exten
     if name.is_empty() {
         return Err(bad("Enter your name."));
     }
-    let password = v["password"].as_str().unwrap_or("").to_string();
+    let password = v["password"].as_str().map(str::to_owned).unwrap_or_default();
     check_password(&password).map_err(bad)?;
     if acc.signup == Signup::Domains {
         let domain = email.rsplit_once('@').map(|(_, d)| d).unwrap_or("");
@@ -466,7 +466,7 @@ pub async fn forgot(Extension(a): Extension<Arc<Auth>>, Extension(source): Exten
     if let Some(retry) = a.accounts.per_ip.hit(source.ip.as_deref().unwrap_or(""), db::now()) {
         return Ok(users::too_many(retry));
     }
-    if a.accounts.mailer.is_some() && a.accounts.password_signin {
+    if a.accounts.mailer.is_some() && a.accounts.email_signin {
         let user = clean_email(&v["email"]).and_then(|e| app.db.find_user(&e)).filter(|u| !u.service);
         if let Some(u) = user.filter(|u| {
             let p = app.db.password_account(&u.id);
@@ -487,7 +487,7 @@ pub async fn reset(Extension(a): Extension<Arc<Auth>>, Extension(source): Extens
     if let Some(retry) = a.limiter.blocked(&ip, at) {
         return Ok(users::too_many(retry));
     }
-    let password = v["password"].as_str().unwrap_or("").to_string();
+    let password = v["password"].as_str().map(str::to_owned).unwrap_or_default();
     check_password(&password).map_err(bad)?;
     let token = v["token"].as_str().unwrap_or("").trim();
     let Some((user, email)) = app.db.take_account_token(&users::hash(token), TokenPurpose::Reset, at) else {
@@ -533,7 +533,7 @@ pub async fn admin_reset_link(State(app): State<AppState>, Extension(a): Extensi
 /// The owner, who may have no email, adds one here. Other sessions end.
 pub async fn put_mine(State(app): State<AppState>, Extension(a): Extension<Arc<Auth>>, Extension(c): Extension<Caller>, Extension(by): Extension<Who>, Json(v): Json<Value>) -> Res<Response> {
     let user = c.user.clone().filter(|u| !u.service && c.service.is_none()).ok_or_else(|| ApiError(StatusCode::FORBIDDEN, "Only people have passwords.".into()))?;
-    let password = v["password"].as_str().unwrap_or("").to_string();
+    let password = v["password"].as_str().map(str::to_owned).unwrap_or_default();
     check_password(&password).map_err(bad)?;
     let at = db::now();
     let had = app.db.password_account(&user.id).hash;
@@ -542,7 +542,7 @@ pub async fn put_mine(State(app): State<AppState>, Extension(a): Extension<Arc<A
             if let Some(retry) = a.accounts.per_account.blocked(&user.id, at) {
                 return Ok(users::too_many(retry));
             }
-            let current = v["current"].as_str().unwrap_or("").to_string();
+            let current = v["current"].as_str().map(str::to_owned).unwrap_or_default();
             let (ok, _) = verify_blocking(current, Some(phc.clone())).await;
             if !ok {
                 a.accounts.per_account.fail(&user.id, at);
@@ -595,23 +595,25 @@ mod tests {
 
     #[test]
     fn hashes_verify_and_are_argon2id() {
-        let h = hash_password("correct horse battery");
+        let (pw, wrong) = (crate::random_hex(8), crate::random_hex(8));
+        let h = hash_password(&pw);
         assert!(h.starts_with("$argon2id$"));
-        assert_eq!(verify_password("correct horse battery", &h).0, true);
-        assert_eq!(verify_password("wrong horse battery", &h).0, false);
-        assert_eq!(verify_password("x", "not a hash"), (false, false));
-        assert_ne!(hash_password("correct horse battery"), h, "salted");
+        assert_eq!(verify_password(&pw, &h).0, true);
+        assert_eq!(verify_password(&wrong, &h).0, false);
+        assert_eq!(verify_password(&wrong, "not a hash"), (false, false));
+        assert_ne!(hash_password(&pw), h, "salted");
     }
 
     #[test]
     fn weaker_hashes_are_redone() {
+        let pw = crate::random_hex(8);
         let weak = Argon2::new(Algorithm::Argon2i, Version::V0x13, Params::new(8, 1, 1, None).unwrap());
         let salt = SaltString::generate(&mut OsRng);
-        let h = weak.hash_password(b"correct horse battery", &salt).unwrap().to_string();
-        assert_eq!(verify_password("correct horse battery", &h), (true, true));
-        assert_eq!(verify_password("wrong", &h), (false, false));
-        let good = hash_password("correct horse battery");
-        assert_eq!(verify_password("correct horse battery", &good), (true, false));
+        let h = weak.hash_password(pw.as_bytes(), &salt).unwrap().to_string();
+        assert_eq!(verify_password(&pw, &h), (true, true));
+        assert_eq!(verify_password(&crate::random_hex(8), &h), (false, false));
+        let good = hash_password(&pw);
+        assert_eq!(verify_password(&pw, &good), (true, false));
     }
 
     #[test]
@@ -626,7 +628,7 @@ mod tests {
     #[test]
     fn settings_from_env() {
         let d = Accounts::from_env(&env(&[])).unwrap();
-        assert_eq!((d.signup, d.role, d.password_signin), (Signup::Off, Role::Member, true));
+        assert_eq!((d.signup, d.role, d.email_signin), (Signup::Off, Role::Member, true));
         let a = Accounts::from_env(&env(&[("ACCOUNT_SIGNUP", "Domains"), ("ACCOUNT_SIGNUP_DOMAINS", "Example.com, @example.org"), ("ACCOUNT_SIGNUP_ROLE", "readonly")])).unwrap();
         assert_eq!((a.signup, a.role), (Signup::Domains, Role::Readonly));
         assert_eq!(a.domains, ["example.com", "example.org"]);
@@ -634,7 +636,7 @@ mod tests {
         assert!(Accounts::from_env(&env(&[("ACCOUNT_SIGNUP", "maybe")])).is_err());
         assert!(Accounts::from_env(&env(&[("ACCOUNT_SIGNUP_ROLE", "admin")])).is_err());
         assert!(Accounts::from_env(&env(&[("ACCOUNT_SIGNUP_DOMAINS", "nodot")])).is_err());
-        assert!(!Accounts::from_env(&env(&[("PASSWORD_SIGNIN", "0")])).unwrap().password_signin);
+        assert!(!Accounts::from_env(&env(&[("PASSWORD_SIGNIN", "0")])).unwrap().email_signin);
         assert!(Accounts::from_env(&env(&[("PASSWORD_SIGNIN", "sometimes")])).is_err());
     }
 }

@@ -9,7 +9,11 @@ use crate::*;
 use futures_util::future::BoxFuture;
 use std::sync::Mutex;
 
-const PASS: &str = "correct horse battery";
+/// Test passwords, made at run time: 0 is the usual one.
+fn pw(n: usize) -> String {
+    static ALL: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    ALL.get_or_init(|| (0..6).map(|_| format!("pw-{}", crate::random_hex(8))).collect())[n].clone()
+}
 
 #[derive(Default)]
 struct Outbox(Mutex<Vec<Mail>>);
@@ -78,22 +82,22 @@ async fn options_say_how_people_get_in_without_signing_in() {
     assert_eq!(code, 200, "{res}");
     assert_eq!((v["password"].as_bool(), v["signup"].as_str(), v["email"].as_bool(), v["breakGlass"].as_bool()), (Some(true), Some("off"), Some(false), Some(true)), "{v}");
     assert_eq!(v["providers"], json!([]));
-    let (code, res) = post(port, "/api/auth/signup", "", json!({ "name": "Ada", "email": "ada@example.com", "password": PASS })).await;
+    let (code, res) = post(port, "/api/auth/signup", "", json!({ "name": "Ada", "email": "ada@example.com", "password": pw(0) })).await;
     assert_eq!(code, 404, "{res}");
 }
 
 #[tokio::test]
 async fn approval_signups_wait_for_an_admin_then_sign_in_with_their_password() {
     let (port, _, basic) = serve(Signup::Approval, None).await;
-    let (code, res) = post(port, "/api/auth/signup", "", json!({ "name": "Ada", "email": "ada@example.com", "password": "short" })).await;
+    let (code, res) = post(port, "/api/auth/signup", "", json!({ "name": "Ada", "email": "ada@example.com", "password": crate::random_hex(2) })).await;
     assert_eq!(code, 400, "{res}");
-    let (code, res) = post(port, "/api/auth/signup", "", json!({ "name": "Ada", "email": "Ada@Example.com", "password": PASS })).await;
+    let (code, res) = post(port, "/api/auth/signup", "", json!({ "name": "Ada", "email": "Ada@Example.com", "password": pw(0) })).await;
     assert_eq!((code, res["status"].as_str()), (202, Some("pending")), "{res}");
 
-    let (code, res) = sign_in(port, "ada@example.com", PASS).await;
+    let (code, res) = sign_in(port, "ada@example.com", &pw(0)).await;
     assert_eq!((code, res["code"].as_str()), (403, Some("account_pending")), "{res}");
     // A wrong password learns nothing about the account.
-    let (code, res) = sign_in(port, "ada@example.com", "wrong horse battery").await;
+    let (code, res) = sign_in(port, "ada@example.com", &pw(1)).await;
     assert_eq!((code, res["error"].as_str()), (401, Some("Wrong email or password.")), "{res}");
 
     let (_, u) = call(port, "GET", "/api/users/ada@example.com", &basic, "").await;
@@ -103,7 +107,7 @@ async fn approval_signups_wait_for_an_admin_then_sign_in_with_their_password() {
     let (code, res) = call(port, "PATCH", &format!("/api/users/{id}"), &basic, &json!({ "status": "active" }).to_string()).await;
     assert_eq!(code, 200, "{res}");
 
-    let (code, res) = sign_in(port, "ada@example.com", PASS).await;
+    let (code, res) = sign_in(port, "ada@example.com", &pw(0)).await;
     assert_eq!(code, 200, "{res}");
     let (_, me) = call(port, "GET", "/api/auth/me", &bearer(&res), "").await;
     let me = parse(&me);
@@ -116,34 +120,34 @@ async fn approval_signups_wait_for_an_admin_then_sign_in_with_their_password() {
     assert!(ev.iter().any(|e| e["action"] == "user.signed_up" && e["details"]["pending"] == true && e["details"]["policy"] == "approval"));
     assert!(ev.iter().any(|e| e["action"] == "auth.login" && e["details"]["method"] == "email"));
     assert!(ev.iter().any(|e| e["action"] == "auth.login_failed" && e["details"]["method"] == "email"));
-    assert!(!body.contains(PASS) && !body.contains("$argon2"), "audit leaks the password");
+    assert!(!body.contains(&pw(0)) && !body.contains("$argon2"), "audit leaks the password");
 }
 
 #[tokio::test]
 async fn open_signups_verify_their_email_first() {
     let outbox = Arc::new(Outbox::default());
     let (port, app, basic) = serve(Signup::Open, Some(outbox.clone())).await;
-    let (code, res) = post(port, "/api/auth/signup", "", json!({ "name": "Ada", "email": "ada@example.com", "password": PASS })).await;
+    let (code, res) = post(port, "/api/auth/signup", "", json!({ "name": "Ada", "email": "ada@example.com", "password": pw(0) })).await;
     assert_eq!((code, res["status"].as_str()), (202, Some("verify")), "{res}");
     let mail = outbox.nth(0).await;
     assert_eq!(mail.to, "ada@example.com");
     assert!(mail.body.contains("https://bot.example.com/app/verify#token=sbv_"), "{}", mail.body);
     let token = token_in(&mail.body, "sbv_");
 
-    let (code, res) = sign_in(port, "ada@example.com", PASS).await;
+    let (code, res) = sign_in(port, "ada@example.com", &pw(0)).await;
     assert_eq!((code, res["code"].as_str()), (403, Some("email_unverified")), "{res}");
     let (code, res) = post(port, "/api/auth/verify", "", json!({ "token": token })).await;
     assert_eq!(code, 200, "{res}");
     let (code, _) = post(port, "/api/auth/verify", "", json!({ "token": token })).await;
     assert_eq!(code, 400, "a link works once");
-    assert_eq!(sign_in(port, "ada@example.com", PASS).await.0, 200);
+    assert_eq!(sign_in(port, "ada@example.com", &pw(0)).await.0, 200);
 
     // A taken email gets the same answer, and its owner hears someone tried.
-    let (code, res) = post(port, "/api/auth/signup", "", json!({ "name": "Eve", "email": "ada@example.com", "password": "another long one" })).await;
+    let (code, res) = post(port, "/api/auth/signup", "", json!({ "name": "Eve", "email": "ada@example.com", "password": pw(2) })).await;
     assert_eq!((code, res["status"].as_str()), (202, Some("verify")), "{res}");
     let mail = outbox.nth(1).await;
     assert_eq!((mail.to.as_str(), mail.subject.as_str()), ("ada@example.com", "Someone tried to sign up with your email"));
-    assert_eq!(sign_in(port, "ada@example.com", "another long one").await.0, 401);
+    assert_eq!(sign_in(port, "ada@example.com", &pw(2)).await.0, 401);
     assert!(app.db.find_user("ada@example.com").is_some_and(|u| u.name == "Ada"));
 
     let (_, body) = call(port, "GET", "/api/audit?limit=1000", &basic, "").await;
@@ -155,9 +159,9 @@ async fn open_signups_verify_their_email_first() {
 async fn domain_signups_take_only_listed_domains() {
     let outbox = Arc::new(Outbox::default());
     let (port, _, _) = serve(Signup::Domains, Some(outbox)).await;
-    let (code, res) = post(port, "/api/auth/signup", "", json!({ "name": "Eve", "email": "eve@elsewhere.org", "password": PASS })).await;
+    let (code, res) = post(port, "/api/auth/signup", "", json!({ "name": "Eve", "email": "eve@elsewhere.org", "password": pw(0) })).await;
     assert_eq!((code, res["code"].as_str()), (403, Some("signup_domain")), "{res}");
-    let (code, res) = post(port, "/api/auth/signup", "", json!({ "name": "Ada", "email": "ada@example.com", "password": PASS })).await;
+    let (code, res) = post(port, "/api/auth/signup", "", json!({ "name": "Ada", "email": "ada@example.com", "password": pw(0) })).await;
     assert_eq!((code, res["status"].as_str()), (202, Some("verify")), "{res}");
     let (_, res) = call(port, "GET", "/api/auth/options", "", "").await;
     assert_eq!(parse(&res)["signupDomains"], json!(["example.com"]));
@@ -166,7 +170,7 @@ async fn domain_signups_take_only_listed_domains() {
 #[tokio::test]
 async fn open_signups_without_smtp_wait_for_an_admin() {
     let (port, _, _) = serve(Signup::Open, None).await;
-    let (code, res) = post(port, "/api/auth/signup", "", json!({ "name": "Ada", "email": "ada@example.com", "password": PASS })).await;
+    let (code, res) = post(port, "/api/auth/signup", "", json!({ "name": "Ada", "email": "ada@example.com", "password": pw(0) })).await;
     assert_eq!((code, res["status"].as_str()), (202, Some("pending")), "{res}");
     let (code, res) = post(port, "/api/auth/password/forgot", "", json!({ "email": "ada@example.com" })).await;
     assert_eq!((code, res["emailed"].as_bool()), (202, Some(false)), "{res}");
@@ -177,8 +181,8 @@ async fn forgotten_passwords_reset_by_email_and_end_every_session() {
     let outbox = Arc::new(Outbox::default());
     let (port, _, basic) = serve(Signup::Open, Some(outbox.clone())).await;
     let (_, member) = user_with(port, &basic, "ada@example.com", "member").await;
-    assert_eq!(call(port, "PUT", "/api/me/password", &member, &json!({ "password": PASS }).to_string()).await.0, 200);
-    let (code, signed) = sign_in(port, "ada@example.com", PASS).await;
+    assert_eq!(call(port, "PUT", "/api/me/password", &member, &json!({ "password": pw(0) }).to_string()).await.0, 200);
+    let (code, signed) = sign_in(port, "ada@example.com", &pw(0)).await;
     assert_eq!(code, 200, "{signed}");
 
     let (code, res) = post(port, "/api/auth/password/forgot", "", json!({ "email": "nobody@example.com" })).await;
@@ -190,33 +194,33 @@ async fn forgotten_passwords_reset_by_email_and_end_every_session() {
     assert!(mail.body.contains("/app/reset#token=sbr_"), "{}", mail.body);
     let token = token_in(&mail.body, "sbr_");
 
-    let (code, _) = post(port, "/api/auth/password/reset", "", json!({ "token": token, "password": "short" })).await;
+    let (code, _) = post(port, "/api/auth/password/reset", "", json!({ "token": token, "password": crate::random_hex(2) })).await;
     assert_eq!(code, 400);
-    let (code, res) = post(port, "/api/auth/password/reset", "", json!({ "token": token, "password": "a brand new password" })).await;
+    let (code, res) = post(port, "/api/auth/password/reset", "", json!({ "token": token, "password": pw(3) })).await;
     assert_eq!((code, res["email"].as_str()), (200, Some("ada@example.com")), "{res}");
     assert_eq!(call(port, "GET", "/api/auth/me", &bearer(&signed), "").await.0, 401, "the reset ends sessions");
     assert_eq!(call(port, "GET", "/api/auth/me", &member, "").await.0, 401);
-    assert_eq!(sign_in(port, "ada@example.com", PASS).await.0, 401);
-    assert_eq!(sign_in(port, "ada@example.com", "a brand new password").await.0, 200);
-    assert_eq!(post(port, "/api/auth/password/reset", "", json!({ "token": token, "password": "yet another password" })).await.0, 400);
+    assert_eq!(sign_in(port, "ada@example.com", &pw(0)).await.0, 401);
+    assert_eq!(sign_in(port, "ada@example.com", &pw(3)).await.0, 200);
+    assert_eq!(post(port, "/api/auth/password/reset", "", json!({ "token": token, "password": pw(4) })).await.0, 400);
 }
 
 #[tokio::test]
 async fn the_owner_adds_an_email_and_password_with_break_glass() {
     let (port, _, basic) = serve(Signup::Off, None).await;
-    let (code, res) = call(port, "PUT", "/api/me/password", &basic, &json!({ "password": PASS }).to_string()).await;
+    let (code, res) = call(port, "PUT", "/api/me/password", &basic, &json!({ "password": pw(0) }).to_string()).await;
     assert_eq!(code, 400, "the owner needs an email to sign in with: {res}");
-    let (code, res) = call(port, "PUT", "/api/me/password", &basic, &json!({ "password": PASS, "email": "owner@example.com" }).to_string()).await;
+    let (code, res) = call(port, "PUT", "/api/me/password", &basic, &json!({ "password": pw(0), "email": "owner@example.com" }).to_string()).await;
     assert_eq!(code, 200, "{res}");
-    let (code, res) = sign_in(port, "owner@example.com", PASS).await;
+    let (code, res) = sign_in(port, "owner@example.com", &pw(0)).await;
     assert_eq!((code, res["user"]["id"].as_str()), (200, Some(users::OPERATOR)), "{res}");
     let owner = bearer(&res);
-    let (_, second) = sign_in(port, "owner@example.com", PASS).await;
+    let (_, second) = sign_in(port, "owner@example.com", &pw(0)).await;
 
     // Changing it needs the current one, and ends the other sessions.
-    let (code, res) = call(port, "PUT", "/api/me/password", &owner, &json!({ "password": "a different password" }).to_string()).await;
+    let (code, res) = call(port, "PUT", "/api/me/password", &owner, &json!({ "password": pw(5) }).to_string()).await;
     assert_eq!((code, parse(&res)["code"].as_str()), (403, Some("wrong_password")), "{res}");
-    let (code, res) = call(port, "PUT", "/api/me/password", &owner, &json!({ "password": "a different password", "current": PASS }).to_string()).await;
+    let (code, res) = call(port, "PUT", "/api/me/password", &owner, &json!({ "password": pw(5), "current": pw(0) }).to_string()).await;
     assert_eq!((code, parse(&res)["sessionsRevoked"].as_u64()), (200, Some(1)), "{res}");
     assert_eq!(call(port, "GET", "/api/auth/me", &owner, "").await.0, 200);
     assert_eq!(call(port, "GET", "/api/auth/me", &bearer(&second), "").await.0, 401);
@@ -240,16 +244,16 @@ async fn admins_hand_over_reset_links_when_there_is_no_smtp() {
     let url = res["url"].as_str().unwrap();
     assert!(url.starts_with("https://bot.example.com/app/reset#token=sbr_"), "{url}");
     let token = res["token"].as_str().unwrap();
-    let (code, _) = post(port, "/api/auth/password/reset", "", json!({ "token": token, "password": PASS })).await;
+    let (code, _) = post(port, "/api/auth/password/reset", "", json!({ "token": token, "password": pw(0) })).await;
     assert_eq!(code, 200);
-    assert_eq!(sign_in(port, "ada@example.com", PASS).await.0, 200);
+    assert_eq!(sign_in(port, "ada@example.com", &pw(0)).await.0, 200);
 }
 
 #[tokio::test]
 async fn password_sign_in_can_be_turned_off() {
-    let (port, _, basic, _) = serve_app_with(|a| a.accounts = Accounts { password_signin: false, ..Accounts::default() }).await;
-    assert_eq!(call(port, "PUT", "/api/me/password", &basic, &json!({ "password": PASS, "email": "owner@example.com" }).to_string()).await.0, 200);
-    let (code, res) = sign_in(port, "owner@example.com", PASS).await;
+    let (port, _, basic, _) = serve_app_with(|a| a.accounts = Accounts { email_signin: false, ..Accounts::default() }).await;
+    assert_eq!(call(port, "PUT", "/api/me/password", &basic, &json!({ "password": pw(0), "email": "owner@example.com" }).to_string()).await.0, 200);
+    let (code, res) = sign_in(port, "owner@example.com", &pw(0)).await;
     assert_eq!(code, 401, "{res}");
     let (_, res) = call(port, "GET", "/api/auth/options", "", "").await;
     assert_eq!(parse(&res)["password"], json!(false));
