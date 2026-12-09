@@ -3120,7 +3120,7 @@ pub async fn unlink_own(State(app): State<AppState>, Extension(a): Extension<Arc
     let u = c.user.as_ref().filter(|u| !u.service && c.service.is_none()).ok_or_else(|| ApiError(StatusCode::FORBIDDEN, "Only people have sign-in methods.".into()))?;
     let password = app.db.password_account(&u.id).hash.is_some() && a.accounts.email_signin;
     let break_glass = u.id == users::OPERATOR && a.break_glass && !a.password.is_empty();
-    let working: Vec<&str> = a.sso.providers.iter().filter(|p| p.ready()).map(|p| p.id.as_str()).collect();
+    let working: Vec<&str> = a.sso.providers.iter().filter(|p| crate::signin_admin::offered(&a, p)).map(|p| p.id.as_str()).collect();
     let gone = app.db.unlink_identity_if(&u.id, &id, |rest| password || break_glass || rest.iter().any(|i| working.contains(&i.provider.as_str()))).map_err(|e| match e {
         db::Unlink::NotFound => not_found("Sign-in method"),
         db::Unlink::Last => ApiError(StatusCode::CONFLICT, "This is your only way to sign in. Add a password or another method first.".into()),

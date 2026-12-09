@@ -99,6 +99,23 @@ async fn a_sign_in_started_before_hiding_is_refused_on_its_way_back() {
     assert!(audit.iter().any(|e| e["details"]["reason"] == "provider_hidden"), "{audit:?}");
 }
 
+#[tokio::test]
+async fn an_identity_at_a_hidden_provider_isnt_a_way_in_to_keep() {
+    let idp = mock_idp().await;
+    let (port, app, admin, id) = serve_with(&idp, &[], |_| {}).await;
+    let (uid, auth) = user_with(port, &admin, "grace@corp.example", "member").await;
+    let link = |subject: &str| {
+        let new = db::NewIdentity { provider: &id, issuer: "https://login.example/t1/v2.0", subject, tenant: None, email: None, created_by: None };
+        app.db.link_identity(&uid, &new).unwrap().id
+    };
+    let (one, two) = (link("s1"), link("s2"));
+    assert_eq!(call(port, "PUT", &format!("/api/admin/sign-in/providers/{id}"), &admin, r#"{"hidden":true}"#).await.0, 200);
+    assert_eq!(call(port, "DELETE", &format!("/api/me/identities/{one}"), &auth, "").await.0, 409, "the other one signs nobody in while hidden");
+    assert_eq!(call(port, "PUT", &format!("/api/admin/sign-in/providers/{id}"), &admin, r#"{"hidden":false}"#).await.0, 200);
+    assert_eq!(call(port, "DELETE", &format!("/api/me/identities/{one}"), &auth, "").await.0, 200);
+    assert_eq!(app.db.identities(&uid).iter().map(|i| i.id.clone()).collect::<Vec<_>>(), vec![two]);
+}
+
 async fn pending(port: u16, admin: &str) -> Option<u64> {
     parse(&call(port, "GET", "/api/admin/sign-in", admin, "").await.1)["pending"].as_u64()
 }
