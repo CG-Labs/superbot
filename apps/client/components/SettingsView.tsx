@@ -43,7 +43,7 @@ export function SettingsView({ onBack, api, admin = false, onSignOut, onOpenServ
   return (
     <View style={styles.root}>
       <PageHeader title="Settings" onBack={onBack} />
-      <ScrollView contentContainerStyle={styles.body}>
+      <ScrollView key={serverKey(api)} contentContainerStyle={styles.body}>
         {api ? (
           <>
             <Section title="Account" />
@@ -82,6 +82,16 @@ export function SettingsView({ onBack, api, admin = false, onSignOut, onOpenServ
       </ScrollView>
     </View>
   );
+}
+
+const keys = new WeakMap<object, number>();
+let made = 0;
+
+/** Changes with the signed-in server, so its cards start over: no form or reply carries across to another server. */
+function serverKey(api?: object): number {
+  if (!api) return 0;
+  if (!keys.has(api)) keys.set(api, ++made);
+  return keys.get(api)!;
 }
 
 function Section({ title }: { title: string }) {

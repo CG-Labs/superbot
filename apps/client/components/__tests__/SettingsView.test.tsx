@@ -122,4 +122,38 @@ describe("SettingsView", () => {
     expect(await within(screen.getByLabelText("Account")).findByText("ada@example.com")).toBeOnTheScreen();
     expect(jest.mocked(api.mySessions)).toHaveBeenCalledTimes(2);
   });
+
+  it("starts the cards over when the signed-in server changes", async () => {
+    const auth = { probe: jest.fn(async () => PROBE), authenticate: jest.fn(async () => ({ success: true as const })) };
+    const never = () => new Promise<never>(() => {});
+    const server = (baseUrl: string) =>
+      ({
+        baseUrl,
+        config: { baseUrl, token: "sbs_x" },
+        authMe: jest.fn(async () => ({ user: { id: "u1", name: "Ada", email: null, role: "member" as const }, role: "member" as const, password: { set: false } })),
+        authOptions: jest.fn(async () => ({ password: true })),
+        myIdentities: jest.fn(async () => ({ identities: [], providers: [], password: false })),
+        setPassword: jest.fn(async () => ({ ok: true })),
+        mySessions: jest.fn(async () => []),
+        mfaStatus: jest.fn(never),
+        pushDevice: jest.fn(never),
+        myResidency: jest.fn(never),
+        myRoleRequests: jest.fn(never),
+      }) as unknown as SettingsApi;
+    const [a, b] = [server("https://a.example.com"), server("https://b.example.com")];
+    const user = userEvent.setup();
+    const view = (api: SettingsApi) => (
+      <AppLockProvider auth={auth} store={fakeStore()} os="ios">
+        <SettingsView onBack={jest.fn()} api={api} admin />
+      </AppLockProvider>
+    );
+    await render(view(a));
+    await user.press(await screen.findByRole("button", { name: "Add a password" }));
+    await user.type(screen.getByLabelText("New password"), "a much longer passphrase");
+    await screen.rerender(view(b));
+    expect(await screen.findByRole("button", { name: "Add a password" })).toBeOnTheScreen();
+    expect(screen.queryByLabelText("New password")).toBeNull();
+    expect(jest.mocked(b.myIdentities)).toHaveBeenCalled();
+    expect(jest.mocked(b.setPassword)).not.toHaveBeenCalled();
+  });
 });
