@@ -31,3 +31,29 @@ it("opens what a tapped push links to, and nothing else", async () => {
   await unmount();
   expect(unsubscribe).toHaveBeenCalled();
 });
+
+it("switches to the push's server first, and opens nothing when that fails", async () => {
+  let tap: (data: unknown) => void = () => {};
+  const device = { onTap: jest.fn((cb: (data: unknown) => void) => ((tap = cb), () => {})) } as unknown as PushDevice;
+  const go = jest.fn();
+  const switchTo = jest.fn(async (url: string) => {
+    if (url.includes("down")) throw new Error("Can't reach it");
+  });
+  await renderHook(() => usePushTaps(device, go, switchTo));
+
+  tap({ type: "approval", approvalId: "ap1", server: "https://work.example.com" });
+  await Promise.resolve();
+  expect(switchTo).toHaveBeenCalledWith("https://work.example.com");
+  await new Promise((r) => setTimeout(r, 0));
+  expect(go).toHaveBeenCalledWith({ pathname: "/home", params: { approval: "ap1" } });
+
+  go.mockClear();
+  tap({ type: "routine", botId: "b1", server: "https://down.example.com" });
+  await new Promise((r) => setTimeout(r, 0));
+  expect(go).not.toHaveBeenCalled();
+
+  switchTo.mockClear();
+  tap({ type: "routine", botId: "b1" });
+  expect(switchTo).not.toHaveBeenCalled();
+  expect(go).toHaveBeenCalledWith({ pathname: "/home", params: { bot: "b1" } });
+});

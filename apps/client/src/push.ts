@@ -47,6 +47,13 @@ export function pushLink(data: unknown): PushLink | null {
   }
 }
 
+/** The server a push came from (its `server` field, ADR 0353), when it's an http(s) URL. */
+export function pushServer(data: unknown): string | null {
+  if (!data || typeof data !== "object") return null;
+  const v = (data as Record<string, unknown>).server;
+  return typeof v === "string" && /^https?:\/\/[^\s/?#]+/i.test(v) && v.length <= 2048 ? v : null;
+}
+
 /** Why this build can't get a push token, or null. Whoever builds the app sets the EAS project. */
 export function projectProblem(projectId: string | undefined | null): string | null {
   if (!projectId || projectId === PLACEHOLDER_PROJECT_ID) {
