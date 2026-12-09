@@ -932,6 +932,9 @@ async fn main() {
         let ready = p.not_ready().unwrap_or_else(|| "ready".into());
         log_info!("SSO: {} ({}, {}), {ready}; {}; just-in-time sign-up {}.", p.id, p.label, p.type_name(), p.audience(), p.jit_role.map_or("off", |r| r.as_str()));
     }
+    for w in &auth_state.sso.warnings {
+        log_warn!("WARNING: SSO: {w}.");
+    }
     let sso_ids: Vec<String> = auth_state.sso.providers.iter().map(|p| p.id.clone()).collect();
     let control_plane = auth_state.machines.clone();
     let _ = app.control_plane.set(control_plane.clone());
