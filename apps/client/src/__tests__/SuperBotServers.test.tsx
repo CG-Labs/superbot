@@ -52,7 +52,7 @@ beforeEach(() => {
   holdB = null;
   calls = [];
   globalThis.fetch = jest.fn((url: string, init: RequestInit = {}) => {
-    const origin = url.startsWith(A) ? A : B;
+    const origin = new URL(url).origin === A ? A : B;
     const path = url.slice(origin.length);
     calls.push({ url, method: init.method ?? "GET" });
     const token = (((init.headers ?? {}) as Record<string, string>).Authorization ?? "").replace("Bearer ", "");
@@ -174,9 +174,9 @@ it("on a page A serves, opens B on its own page and never holds B's token", asyn
     const D = "https://d.example.com";
     await act(() => result.current.loginWithPassword(D, "ada@example.com", "a long passphrase here"));
     expect(assign).toHaveBeenLastCalledWith(`${D}/app/`);
-    expect(calls.some((c) => c.url.startsWith(D) && !c.url.endsWith("/healthz"))).toBe(false);
+    expect(calls.some((c) => new URL(c.url).origin === D && !c.url.endsWith("/healthz"))).toBe(false);
     expect(servers().map((s) => s.url)).toEqual([A, B, C, D]);
-    expect(calls.some((c) => (c.url.startsWith(B) || c.url.startsWith(C)) && !c.url.endsWith("/healthz"))).toBe(false);
+    expect(calls.some((c) => [B, C].includes(new URL(c.url).origin) && !c.url.endsWith("/healthz"))).toBe(false);
     expect([...store.keys()].some((k) => k.startsWith("superbot.token."))).toBe(false);
 
     // Other servers are only checked for an answer, without CORS or credentials.

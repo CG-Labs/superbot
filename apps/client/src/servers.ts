@@ -1,3 +1,4 @@
+import * as Crypto from "expo-crypto";
 import type { ServerConfig } from "./types";
 
 /** One server the app remembers (ADR 0353). Holds no secrets: sessions are kept per server under `tokenKey`. */
@@ -71,8 +72,11 @@ export function findByUrl(list: ServerList, url: string): SavedServer | undefine
   return list.servers.find((s) => sameServer(s.url, url));
 }
 
+let made = 0;
+
 export function newServerId(): string {
-  return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+  const bytes = Crypto.getRandomBytes(5);
+  return `${Date.now().toString(36)}${(made++).toString(36)}${Array.from(bytes, (b) => b.toString(36).padStart(2, "0")).join("")}`;
 }
 
 /**
