@@ -229,6 +229,7 @@ pub async fn erase(State(app): State<AppState>, Extension(a): Extension<Arc<Auth
 
     let team = crate::teams::erase_member(&app, &by, &u.id, leaving).await?;
     app.db.forget_password_account(&u.id);
+    app.db.forget_api_keys(&u.id);
     if u.active() {
         app.db.update_user(&u.id, UserPatch { status: Some("disabled"), ..Default::default() }).map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
         users::disabled(&app, &a, &by, &u.id);

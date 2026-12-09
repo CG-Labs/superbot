@@ -13,6 +13,9 @@ mod acl;
 #[cfg(test)]
 mod acl_http_tests;
 mod adapters;
+mod api_keys;
+#[cfg(test)]
+mod api_keys_http_tests;
 mod approvals;
 mod audit;
 mod audit_archive;
@@ -527,6 +530,8 @@ async fn main() {
         log_warn!("{warn}");
     }
     log_info!("Accounts: {}.", accounts.describe());
+    let api_keys = api_keys::Settings::from_env(&|k| env(k, "")).unwrap_or_else(|e| exit(format!("API keys: {e}")));
+    log_info!("API keys: {}.", api_keys.describe());
     let (billing_mail, plan_mail_said) = billing_mail::configured(&|k| env(k, ""), payments.enabled(), notifier.smtp.as_ref(), notifier.links.base.as_deref())
         .unwrap_or_else(|e| exit(format!("Billing emails: {e}")));
     let plans = plans::Settings::from_env(&|k| env(k, ""), payments.enabled(), payments.checkout_enabled(), signups.enabled)
@@ -860,6 +865,7 @@ async fn main() {
         mfa: mfa::Mfa::with_policy(mfa_pinned),
         watch: signin_watch::Watch::new(signin_alerts),
         accounts,
+        api_keys,
         ..Auth::new(Some(app.clone()))
     });
     log_info!("Control plane: {}.", auth_state.machines.describe());
@@ -1236,6 +1242,9 @@ fn router(app: AppState, auth_state: Arc<Auth>) -> Router {
         .route("/me/identities", get(sso::my_identities))
         .route("/me/identities/link", post(sso::link_ticket))
         .route("/me/identities/{id}", delete(sso::unlink_own))
+        .route("/me/api-keys", get(api_keys::list).post(api_keys::create))
+        .route("/me/api-keys/{id}", delete(api_keys::revoke))
+        .route("/me/api-keys/{id}/rotate", post(api_keys::rotate))
         .route("/auth/me", get(users::me))
         .route("/auth/mfa", get(mfa::status))
         .route("/auth/mfa/enroll", post(mfa::enroll))
@@ -1558,6 +1567,8 @@ struct Auth {
     watch: signin_watch::Watch,
     /// People's own email and password sign-in, and who may sign up (ADR 0353).
     accounts: passwords::Accounts,
+    /// How long people's API keys may last (ADR 0353).
+    api_keys: api_keys::Settings,
     /// The database: sessions and audit events. None in tests of auth alone.
     app: Option<AppState>,
 }
@@ -1581,6 +1592,7 @@ impl Auth {
             mfa: mfa::Mfa::default(),
             watch: signin_watch::Watch::default(),
             accounts: passwords::Accounts::default(),
+            api_keys: api_keys::Settings::default(),
             app,
         }
     }
@@ -1817,7 +1829,14 @@ async fn auth(State(a): State<Arc<Auth>>, req: Request, next: Next) -> Response 
     let actor = match (&caller.principal, &caller.user) {
         (Principal::Bot, _) => a.bot_actor(caller.bot.as_deref()),
         (_, Some(u)) if u.service => service_accounts::actor(u, caller.service.as_ref()),
-        (_, Some(u)) => users::actor(&a, u, caller.session.as_ref(), caller.method),
+        (_, Some(u)) => {
+            let mut actor = users::actor(&a, u, caller.session.as_ref(), caller.method);
+            // The key's id where a session's would be: never the key.
+            if let Some(k) = &caller.api_key {
+                actor.session = Some(k.id.clone());
+            }
+            actor
+        }
         (_, None) => Actor::operator().method(caller.method),
     };
     if caller.method != "session" && caller.principal != Principal::Bot {
@@ -1839,12 +1858,18 @@ async fn auth(State(a): State<Arc<Auth>>, req: Request, next: Next) -> Response 
     {
         return denied("service_account", msg.into());
     }
+    if let Some(msg) = api_keys::refused(&caller, &method, &path) {
+        return denied("api_key", msg.into());
+    }
     if !caller.can(need) {
         let custom = caller.user.as_ref().and_then(|u| u.role_id.as_deref()).and_then(|id| a.app.as_ref()?.db.custom_role(id));
         let msg = match (caller.principal, custom) {
             (Principal::Bot, _) => "Only a signed-in person can do this, not a Bot.".to_string(),
             _ if caller.service.is_some() && rbac::permits(caller.principal, caller.grants, need) => {
                 return denied("token_scope", format!("This token can't do this: it needs {}, which its scopes or its owner's permissions leave out.", need.as_str()));
+            }
+            _ if caller.api_key.as_ref().is_some_and(|k| k.read_only) && rbac::permits(caller.principal, caller.grants, need) => {
+                return denied("api_key", "This API key is read-only.".into());
             }
             (_, Some(r)) => format!("Your role ({}) can't do this.", r.name),
             (Principal::User(r), None) => format!("Your role ({}) can't do this.", r.as_str()),
@@ -1903,10 +1928,10 @@ fn sso_path(path: &str) -> Option<&str> {
 /// it also has good ones elsewhere.
 fn authenticate(a: &Auth, req: &Request, source: &Source) -> Result<Caller, Box<Response>> {
     let h = req.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).unwrap_or("");
-    let operator = |method: &'static str| Caller { principal: Principal::User(Role::Admin), user: a.operator(), session: None, method, bot: None, bot_for: None, bot_token: None, grants: rbac::Perms::NONE, service: None };
+    let operator = |method: &'static str| Caller { principal: Principal::User(Role::Admin), user: a.operator(), session: None, method, bot: None, bot_for: None, bot_token: None, grants: rbac::Perms::NONE, service: None, api_key: None };
     let from_session = |(s, u): (db::Session, db::User)| match &a.app {
         Some(app) => Caller::person(&app.db, u, Some(s), "session"),
-        None => Caller { principal: Principal::User(u.role), user: Some(u), session: Some(s), method: "session", bot: None, bot_for: None, bot_token: None, grants: rbac::Perms::NONE, service: None },
+        None => Caller { principal: Principal::User(u.role), user: Some(u), session: Some(s), method: "session", bot: None, bot_for: None, bot_token: None, grants: rbac::Perms::NONE, service: None, api_key: None },
     };
     let fail = |method: &str, reason: Option<&str>, clear: bool| {
         a.login_failed(source, method, reason);
@@ -1926,7 +1951,7 @@ fn authenticate(a: &Auth, req: &Request, source: &Source) -> Result<Caller, Box<
                     Some(_) => {
                         // A Bot's call during its run (its approval hook, botctl) is part of the run's trace.
                         obs::trace::join_run(&e.run);
-                        Ok(Caller { principal: Principal::Bot, user: None, session: None, method: "bot_token", bot: Some(e.bot), bot_for: e.for_user, bot_token: Some(e.id), grants: rbac::Perms::NONE, service: None })
+                        Ok(Caller { principal: Principal::Bot, user: None, session: None, method: "bot_token", bot: Some(e.bot), bot_for: e.for_user, bot_token: Some(e.id), grants: rbac::Perms::NONE, service: None, api_key: None })
                     }
                 },
                 Err(r) => fail("bot_token", Some(r.reason()), false),
@@ -1941,6 +1966,14 @@ fn authenticate(a: &Auth, req: &Request, source: &Source) -> Result<Caller, Box<
                     a.login_failed_for(source, service_accounts::METHOD, Some(r.reason), r.account.as_ref().map(|(sa, t)| (sa.as_str(), t.as_str())));
                     Err(Box::new(unauthorized(a, req, false)))
                 }
+            };
+        }
+        // A person's API key (ADR 0353): it acts as its owner, with their permissions now.
+        if t.starts_with(api_keys::PREFIX) {
+            let Some(app) = a.app.as_ref() else { return fail(api_keys::METHOD, Some("bad_token"), false) };
+            return match api_keys::authenticate(app, t, source, db::now()) {
+                Ok(c) => Ok(c),
+                Err(reason) => fail(api_keys::METHOD, Some(reason), false),
             };
         }
         return match a.session(t) {
@@ -2193,6 +2226,7 @@ async fn events(State(app): State<AppState>, Extension(a): Extension<Arc<Auth>>,
     let bot_for = c.bot_for.filter(|_| bot.is_some());
     let bot_token = c.bot_token.filter(|_| bot.is_some());
     let service = c.service.map(|s| s.token);
+    let key = c.api_key.map(|k| k.id);
     // The stream outlives the request that opened it, so it closes within seconds of
     // its session being revoked, expiring, or its user being disabled, and follows
     // role changes. A service account's closes once its token would be refused, or
@@ -2235,7 +2269,7 @@ async fn events(State(app): State<AppState>, Extension(a): Extension<Arc<Auth>>,
                         break;
                     }
                 }
-                _ = check.tick(), if session.is_some() || bot.is_some() || service.is_some() => {
+                _ = check.tick(), if session.is_some() || bot.is_some() || service.is_some() || key.is_some() => {
                     let now = if let Some(id) = bot.as_deref() {
                         if !bot_token.as_deref().is_some_and(|t| app.run_tokens.is_live(t, db::now())) {
                             break;
@@ -2251,6 +2285,13 @@ async fn events(State(app): State<AppState>, Extension(a): Extension<Arc<Auth>>,
                     } else if let Some(t) = service.as_deref() {
                         match service_accounts::recheck(&app, t, db::now()).filter(|sc| sc.can(Perm::Read)).and_then(|sc| sc.user) {
                             Some(u) => Viewer::service(&app.db, &u.id, u.role),
+                            None => break,
+                        }
+                    } else if let Some(k) = key.as_deref() {
+                        // A key's stream closes once the key would be refused, and follows its owner's role.
+                        match api_keys::recheck(&app, k, db::now()).and_then(|kc| kc.user) {
+                            Some(u) if u.role == Role::Admin => Viewer::All,
+                            Some(u) => Viewer::User { id: u.id, role: u.role },
                             None => break,
                         }
                     } else {
@@ -3198,6 +3239,9 @@ async fn ask(State(app): State<AppState>, Extension(c): Extension<Caller>, Exten
 /// The caller as they are now, role read again: None once their session is revoked or
 /// expired, or they're disabled.
 fn caller_now(app: &App, a: &Auth, c: &Caller) -> Option<Caller> {
+    if let Some(k) = &c.api_key {
+        return api_keys::recheck(app, &k.id, db::now());
+    }
     let Some(s) = &c.session else { return Some(c.clone()) };
     if !app.db.session_is_live(&s.id, db::now(), a.sessions.idle_ms, a.sessions.max_ms) {
         return None;
@@ -4542,7 +4586,7 @@ mod tests {
             .route("/api/bots/{id}/routines", get(list_routines).post(create_routine))
             .route("/api/routines/{id}", patch(update_routine).delete(delete_routine))
             .layer(Extension(Who { actor: Actor::operator(), source: Source::default() }))
-            .layer(Extension(Caller { principal: Principal::User(Role::Admin), user: None, session: None, method: "none", bot: None, bot_for: None, bot_token: None, grants: rbac::Perms::NONE, service: None }))
+            .layer(Extension(Caller { principal: Principal::User(Role::Admin), user: None, session: None, method: "none", bot: None, bot_for: None, bot_token: None, grants: rbac::Perms::NONE, service: None, api_key: None }))
             .with_state(app.clone());
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
