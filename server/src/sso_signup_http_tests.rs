@@ -114,7 +114,7 @@ async fn people_link_and_unlink_their_own_sign_in_methods() {
 
     // Their only way in can't go; with a password set it can.
     assert_eq!(call(port, "DELETE", &format!("/api/me/identities/{}", identity.id), &auth, "").await.0, 409);
-    app.db.set_password(&uid, &crate::passwords::hash_password(&crate::random_hex(8)));
+    assert!(app.db.add_first_password(&uid, &crate::passwords::hash_password(&crate::random_hex(8))));
     assert_eq!(call(port, "DELETE", "/api/me/identities/nope", &auth, "").await.0, 404);
     assert_eq!(call(port, "DELETE", &format!("/api/me/identities/{}", identity.id), &auth, "").await.0, 200);
     assert!(app.db.identity(&format!("{}/{T1}/v2.0", idp.authority), OID).is_none());
@@ -161,7 +161,7 @@ async fn a_link_under_way_ends_with_a_password_change_or_revoked_sessions() {
 
     let (path, binder) = start().await;
     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    app.db.set_password(&uid, &crate::passwords::hash_password(&crate::random_hex(8)));
+    assert!(app.db.add_first_password(&uid, &crate::passwords::hash_password(&crate::random_hex(8))));
     let (_, head, _) = call_with(port, "GET", &path, "", &binder, "").await;
     assert_eq!(location(&head).as_deref(), Some("/login?error=sso_expired"));
 

@@ -320,7 +320,7 @@ pub(crate) fn tell_admins(a: &Auth, u: &User) {
 
 /// An admin turned a waiting account on: tell its owner.
 /// Sends an account email when SMTP is set; nothing otherwise.
-pub(crate) fn mail(a: &Auth, to: &str, subject: &str, body: String) {
+pub(crate) fn mail(a: &Auth, to: &str, subject: &'static str, body: String) {
     a.accounts.send(to, subject, body);
 }
 

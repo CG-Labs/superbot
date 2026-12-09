@@ -1576,7 +1576,7 @@ async fn a_mapped_saml_group_gives_its_role_only_while_sign_ins_list_it() {
     assert_eq!(roles(), given);
 
     // So does unlinking it themselves.
-    sp.app.db.set_password(&u.id, &crate::passwords::hash_password(&crate::random_hex(8)));
+    assert!(sp.app.db.add_first_password(&u.id, &crate::passwords::hash_password(&crate::random_hex(8))));
     let own = crate::users_http_tests::signed_in(port, &admin, &u.id).await.unwrap();
     let iid = serde_json::from_str::<Value>(&i).unwrap()["id"].as_str().unwrap().to_string();
     let (code, e) = call(port, "DELETE", &format!("/api/me/identities/{iid}"), &own, "").await;
