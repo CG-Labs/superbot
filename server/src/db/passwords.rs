@@ -291,6 +291,6 @@ mod tests {
         assert_eq!(db.confirm_email(&u.id), Confirmed::Done);
         assert!(!db.user(&u.id).unwrap().active());
         let p = db.password_account(&u.id);
-        assert!(!p.unverified && !p.pending, "{p:?}");
+        assert!(!p.unverified && !p.pending, "neither unverified nor pending");
     }
 }
