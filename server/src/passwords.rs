@@ -657,6 +657,7 @@ pub async fn put_mine(State(app): State<AppState>, Extension(a): Extension<Arc<A
     }
     app.db.forget_account_tokens_for(&user.id, TokenPurpose::Reset);
     a.mfa.forget_user(&user.id);
+    a.sso.forget_user(&user.id);
     let mut ended = 0;
     for s in app.db.user_live_sessions(&user.id, at, a.sessions.idle_ms, a.sessions.max_ms) {
         if c.session.as_ref().is_none_or(|mine| mine.id != s.id) && app.db.revoke_session(&s.id, &user.id, "password changed") {

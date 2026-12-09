@@ -121,8 +121,9 @@ struct Pending {
     /// Native SAML: the IdP the AuthnRequest went to, the only one whose response is taken
     /// (ADR 0282). Empty for the others.
     idp: String,
-    /// The account a link ticket asked to add this identity to (ADR 0353), instead of signing in.
-    link: Option<String>,
+    /// The account a link ticket asked to add this identity to (ADR 0353), instead of signing
+    /// in, and when the ticket was made.
+    link: Option<(String, i64)>,
 }
 
 struct Handoff {
@@ -226,10 +227,12 @@ impl Default for Sso {
 }
 
 impl Sso {
-    /// Drops `user_id`'s one-time app codes not yet redeemed, when their sessions are revoked.
+    /// Drops `user_id`'s one-time app codes not yet redeemed, and links they started, when
+    /// their sessions are revoked.
     pub fn forget_user(&self, user_id: &str) {
         self.handoffs.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, h| h.user_id != user_id);
         self.links.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, (u, _, _)| u != user_id);
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, p| p.link.as_ref().is_none_or(|(u, _)| u != user_id));
     }
 }
 
@@ -477,10 +480,11 @@ impl Sso {
         ticket
     }
 
-    /// Takes a live ticket for `provider`: the account it links to. Gone after this either way.
-    fn take_link(&self, ticket: &str, provider: &str, at: i64) -> Option<String> {
+    /// Takes a live ticket for `provider`: the account it links to, and when it was made. Gone
+    /// after this either way.
+    fn take_link(&self, ticket: &str, provider: &str, at: i64) -> Option<(String, i64)> {
         let (user, p, exp) = self.links.lock().unwrap_or_else(|e| e.into_inner()).remove(&hash(ticket))?;
-        (p == provider && exp > at).then_some(user)
+        (p == provider && exp > at).then_some((user, exp - LINK_TTL_MS))
     }
 
     /// Keeps a posted name with the sign-in it belongs to, for the callback that follows.
@@ -1354,7 +1358,7 @@ pub async fn start(
     let link = match q.get("link") {
         None => None,
         Some(t) => match sso.take_link(t, &id, at) {
-            Some(user_id) => Some(user_id),
+            Some(link) => Some(link),
             None => {
                 a.limiter.fail(&ip, at);
                 failed(&a, &source, &id, "bad_link_ticket", None, json!({}));
@@ -1626,7 +1630,7 @@ async fn complete(a: &Auth, app: &AppState, source: &Source, id: &str, p: &Provi
         claims.name = pending.name.clone();
     }
     let resolved = match &pending.link {
-        Some(user_id) => link_own(a, app, source, p, user_id, &claims),
+        Some((user_id, started)) => link_own(a, app, source, p, user_id, *started, &claims),
         None => resolve(a, app, source, p, &claims),
     };
     let user = match resolved {
@@ -2947,9 +2951,13 @@ fn sign_up(a: &Auth, app: &AppState, source: &Source, p: &Provider, c: &Claims) 
 }
 
 /// A link ticket's sign-in: adds the identity to the account that asked for the ticket, then
-/// signs in as it. Someone else's identity is refused (`sso_identity_taken`).
-fn link_own(a: &Auth, app: &AppState, source: &Source, p: &Provider, user_id: &str, c: &Claims) -> Result<User, (&'static str, &'static str)> {
+/// signs in as it. Someone else's identity is refused (`sso_identity_taken`), and so is a
+/// ticket made before the account's password last changed.
+fn link_own(a: &Auth, app: &AppState, source: &Source, p: &Provider, user_id: &str, started: i64, c: &Claims) -> Result<User, (&'static str, &'static str)> {
     let user = app.db.user(user_id).filter(|u| u.active() && !u.service).ok_or(("user_disabled", "sso_not_allowed"))?;
+    if app.db.password_account(&user.id).set_at.is_some_and(|t| t > started) {
+        return Err(("link_stale", "sso_expired"));
+    }
     match app.db.identity(&c.issuer, &c.subject) {
         Some((_, owner)) if owner.id == user.id => return Ok(user),
         Some(_) => return Err(("identity_taken", "sso_identity_taken")),
@@ -4384,6 +4392,17 @@ mod tests {
         }
         assert!(!s.hold("y", p("2.2.2.2", 100), 0));
         assert!(s.hold("y", p("3.3.3.3", 100), 0), "others still can");
+    }
+
+    #[test]
+    fn revoking_a_user_drops_links_they_started() {
+        let s = Sso::default();
+        let p = |link: Option<&str>| Pending { provider: "entra".into(), nonce: "n".into(), verifier: "v".into(), ip: "1.1.1.1".into(), label: None, expires: 100, ret: Return::Cookie { binder: String::new() }, name: None, requested: 0, forced: false, idp: String::new(), link: link.map(|u| (u.to_string(), 0)) };
+        assert!(s.hold("mine", p(Some("u1")), 0) && s.hold("theirs", p(Some("u2")), 0) && s.hold("sign-in", p(None), 0));
+        let ticket = s.new_link("u1", "entra", 0);
+        s.forget_user("u1");
+        assert!(s.take("mine", 50).is_none() && s.take_link(&ticket, "entra", 50).is_none());
+        assert!(s.take("theirs", 50).is_some() && s.take("sign-in", 50).is_some());
     }
 
     #[test]
