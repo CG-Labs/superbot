@@ -3046,7 +3046,9 @@ pub async fn my_identities(State(app): State<AppState>, Extension(a): Extension<
         .map(|i| json!({ "id": i.id, "provider": i.provider, "label": a.sso.provider(&i.provider).map(|p| p.label.clone()), "email": i.email, "createdAt": i.created_at, "lastLoginAt": i.last_login_at }))
         .collect();
     let linkable: Vec<Value> = a.sso.providers.iter().filter(|p| p.ready() && !p.saml_sp()).map(|p| json!({ "id": p.id, "label": p.label, "type": p.type_name() })).collect();
-    Ok(Json(json!({ "identities": mine, "providers": linkable, "password": crate::passwords::summary(&app, &u.id)["set"] })))
+    // The owner's AUTH_PASSWORD signs in too, while break-glass is on, so their last identity may go.
+    let break_glass = u.id == users::OPERATOR && a.break_glass && !a.password.is_empty();
+    Ok(Json(json!({ "identities": mine, "providers": linkable, "password": crate::passwords::summary(&app, &u.id)["set"], "breakGlass": break_glass })))
 }
 
 /// `POST /api/me/identities/link {provider}`: a one-time ticket to pass as `link` to

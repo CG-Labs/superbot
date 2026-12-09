@@ -20,12 +20,12 @@ export function linkable(data: MyIdentities): MyIdentities["providers"] {
 }
 
 /**
- * Whether removing this identity would leave no way in: no other identity, and no password
- * that signs in (`passwordsOn` false when the server has password sign-in off). The server
- * has the last word (409).
+ * Whether removing this identity would leave no way in: no other identity, no password
+ * that signs in (`passwordsOn` false when the server has password sign-in off), and not the
+ * owner with break-glass sign-in on. The server has the last word (409).
  */
 export function isLastWayIn(data: MyIdentities, passwordsOn = true): boolean {
-  return !(data.password && passwordsOn) && data.identities.length < 2;
+  return !(data.password && passwordsOn) && !data.breakGlass && data.identities.length < 2;
 }
 
 /** This device first, then the most recently used. */

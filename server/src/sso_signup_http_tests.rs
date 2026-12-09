@@ -238,6 +238,8 @@ async fn the_last_working_way_in_stays() {
     // The owner may drop theirs only while break-glass sign-in is on.
     let mine = link(users::OPERATOR, &id, "s3");
     let owner = session(&app, users::OPERATOR, 0);
+    let says = |auth: String| async move { parse(&call(port, "GET", "/api/me/identities", &auth, "").await.1)["breakGlass"].clone() };
+    assert_eq!((says(owner.clone()).await, says(auth.clone()).await), (json!(true), json!(false)));
     let (port2, app2, _, id2) = serve_with(&idp, &[], |a| a.break_glass = false).await;
     let theirs = app2.db.link_identity(users::OPERATOR, &db::NewIdentity { provider: &id2, issuer: "https://login.example/t1/v2.0", subject: "s4", tenant: None, email: None, created_by: None }).unwrap().id;
     let (code, _) = call(port2, "DELETE", &format!("/api/me/identities/{theirs}"), &session(&app2, users::OPERATOR, 0), "").await;

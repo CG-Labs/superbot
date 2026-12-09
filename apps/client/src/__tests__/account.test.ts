@@ -31,6 +31,7 @@ describe("account helpers", () => {
     expect(isLastWayIn(ids(true, ["google"]))).toBe(false);
     expect(isLastWayIn(ids(true, ["google"]), false)).toBe(true);
     expect(isLastWayIn(ids(false, ["google", "github"]))).toBe(false);
+    expect(isLastWayIn({ ...ids(false, ["google"]), breakGlass: true })).toBe(false);
   });
 
   it("puts this device first, then the most recent", () => {

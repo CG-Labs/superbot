@@ -945,6 +945,8 @@ export interface MyIdentities {
   /** Providers you could link: on, and not SAML. */
   providers: { id: string; label: string; type: string }[];
   password: boolean;
+  /** The owner, whose AUTH_PASSWORD signs in while break-glass is on. */
+  breakGlass?: boolean;
 }
 
 /** `POST /api/me/identities/link`. */
