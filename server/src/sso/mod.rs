@@ -3155,6 +3155,28 @@ mod tests {
     }
 
     #[test]
+    fn admins_link_identities_from_the_tenants_sign_in_takes() {
+        const T2: &str = "22222222-2222-2222-2222-222222222222";
+        let issuer = |t: &str| format!("{ENTRA_AUTHORITY}/{t}/v2.0");
+        let p = |vars: &[(&'static str, &'static str)]| entra(vars).unwrap().providers[0].clone();
+        let one = p(&[("SSO_ENTRA_TENANT", T1)]);
+        assert_eq!(one.issuer_for(None).unwrap(), (issuer(T1), Some(T1.into())));
+        assert!(one.issuer_for(Some(T2)).is_err());
+        let any = p(&[("SSO_ENTRA_TENANT", "common")]);
+        assert!(any.issuer_for(None).unwrap_err().contains("--tenant"));
+        assert_eq!(any.issuer_for(Some(T2)).unwrap(), (issuer(T2), Some(T2.into())), "common, no allow-list: any tenant");
+        assert!(any.issuer_for(Some(CONSUMERS_TENANT)).is_ok(), "personal accounts too");
+        let orgs = p(&[("SSO_ENTRA_TENANT", "organizations")]);
+        assert!(orgs.issuer_for(Some(T2)).is_ok());
+        assert!(orgs.issuer_for(Some(CONSUMERS_TENANT)).is_err(), "organizations: not personal accounts");
+        let listed = p(&[("SSO_ENTRA_TENANT", "organizations"), ("SSO_ENTRA_ALLOWED_TENANTS", T2)]);
+        assert!(listed.issuer_for(Some(T2)).is_ok() && listed.issuer_for(Some(T1)).is_err());
+        let personal = p(&[("SSO_ENTRA_TENANT", "consumers")]);
+        assert_eq!(personal.issuer_for(None).unwrap(), (issuer(CONSUMERS_TENANT), Some(CONSUMERS_TENANT.into())));
+        assert!(personal.issuer_for(Some(T2)).is_err());
+    }
+
+    #[test]
     fn refuses_unsafe_or_unclear_settings() {
         for (vars, why) in [
             (vec![("SSO_ENTRA_TENANT", "common"), ("SSO_ENTRA_JIT_ROLE", "member")], "common without an allow-list, just in time"),

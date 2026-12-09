@@ -438,6 +438,18 @@ pub fn guid(s: &str) -> Option<String> {
     (shape && groups.iter().all(|g| g.bytes().all(|b| b.is_ascii_hexdigit()))).then_some(s)
 }
 
+/// Whether Entra tenant `tid` may sign in where SSO_<ID>_TENANT is `tenant`: an allow-list,
+/// else (no just in time, ADR 0353) any tenant the endpoint serves.
+fn entra_tenant_ok(tenant: &str, allowed: &[String], tid: &str) -> bool {
+    match (guid(tenant), tenant) {
+        (Some(own), _) => own == tid,
+        _ if !allowed.is_empty() => allowed.iter().any(|a| a == tid),
+        (None, "consumers") => tid == super::CONSUMERS_TENANT,
+        (None, "organizations") => tid != super::CONSUMERS_TENANT,
+        _ => true,
+    }
+}
+
 /// A DNS domain as people write it after the `@`, lowercase.
 pub fn domain(s: &str) -> Option<String> {
     let s = s.trim().trim_end_matches('.').to_ascii_lowercase();
@@ -926,9 +938,10 @@ impl Provider {
             Kind::Entra { authority, tenant: own, allowed } => {
                 let tid = match tenant {
                     Some(t) => guid(t).ok_or("tenant must be a tenant id (a GUID)")?,
+                    None if own == "consumers" && allowed.is_empty() => super::CONSUMERS_TENANT.to_string(),
                     None => guid(own).ok_or("This provider allows several tenants: say which with --tenant")?,
                 };
-                if !(guid(own).as_deref() == Some(tid.as_str()) || allowed.contains(&tid)) {
+                if !entra_tenant_ok(own, allowed, &tid) {
                     return Err(format!("Tenant {tid} is not allowed by SSO_{}_TENANT or SSO_{}_ALLOWED_TENANTS", self.id.to_ascii_uppercase(), self.id.to_ascii_uppercase()));
                 }
                 Ok((format!("{authority}/{tid}/v2.0"), Some(tid)))
@@ -1387,15 +1400,7 @@ impl Provider {
         match &self.kind {
             Kind::Entra { authority, tenant, allowed } => {
                 let tid = t.str("tid").and_then(guid).ok_or(Invalid("wrong_tenant"))?;
-                // An allow-list, else (no just in time, ADR 0353) any tenant the endpoint serves.
-                let ok = match (guid(tenant), tenant.as_str()) {
-                    (Some(own), _) => own == tid,
-                    _ if !allowed.is_empty() => allowed.contains(&tid),
-                    (None, "consumers") => tid == super::CONSUMERS_TENANT,
-                    (None, "organizations") => tid != super::CONSUMERS_TENANT,
-                    _ => true,
-                };
-                if !ok {
+                if !entra_tenant_ok(tenant, allowed, &tid) {
                     return Err(Invalid("wrong_tenant"));
                 }
                 if iss != format!("{authority}/{tid}/v2.0") {
