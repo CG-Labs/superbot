@@ -154,6 +154,14 @@ impl Db {
         let _ = self.c().execute("UPDATE user_passwords SET pending = 0 WHERE user_id = ?", [user_id]);
     }
 
+    /// The account was turned off on purpose: it no longer waits for its email or for an
+    /// admin, so a verify link opened later can't turn it back on.
+    pub(super) fn disabled_in(c: &Connection, user_id: &str) -> rusqlite::Result<()> {
+        c.execute("UPDATE user_passwords SET unverified = 0, pending = 0 WHERE user_id = ?", [user_id])?;
+        c.execute("DELETE FROM account_tokens WHERE user_id = ? AND purpose = 'verify'", [user_id])?;
+        Ok(())
+    }
+
     /// Saves a new token for `user_id`, ending any earlier one for the same purpose.
     pub fn add_account_token(&self, token_hash: &str, user_id: &str, purpose: TokenPurpose, email: Option<&str>, created_by: Option<&str>, ttl_ms: i64) -> i64 {
         let at = now();
@@ -208,5 +216,28 @@ impl Db {
             return Vec::new();
         };
         s.query_map([], |r| r.get::<_, String>(0)).map(|rows| rows.filter_map(Result::ok).collect()).unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{temp_path, UserPatch};
+    use super::*;
+
+    fn db(tag: &str) -> Db {
+        Db::open(&temp_path(tag).join("app.sqlite")).unwrap()
+    }
+
+    #[test]
+    fn a_disabled_signup_stays_off_when_its_email_is_confirmed() {
+        let db = db("pw-disabled");
+        let u = db.create_signup("ada@example.com", "Ada", Role::Member, Some("h"), true, false).unwrap();
+        db.add_account_token("v", &u.id, TokenPurpose::Verify, Some("ada@example.com"), None, 60_000);
+        db.update_user(&u.id, UserPatch { status: Some("disabled"), ..Default::default() }).unwrap();
+        assert!(db.take_account_token("v", TokenPurpose::Verify, now()).is_none(), "its verify link ends");
+        assert_eq!(db.confirm_email(&u.id), Confirmed::Done);
+        assert!(!db.user(&u.id).unwrap().active());
+        let p = db.password_account(&u.id);
+        assert!(!p.unverified && !p.pending, "{p:?}");
     }
 }

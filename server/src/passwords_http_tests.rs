@@ -270,3 +270,24 @@ async fn password_sign_in_can_be_turned_off() {
     let (_, res) = call(port, "GET", "/api/auth/options", "", "").await;
     assert_eq!(parse(&res)["password"], json!(false));
 }
+
+#[tokio::test]
+async fn an_admin_disabled_signup_stays_off_after_its_verify_link() {
+    let outbox = Arc::new(Outbox::default());
+    let (port, app, basic) = serve(Signup::Open, Some(outbox.clone())).await;
+    for (n, email) in ["ada@example.com", "bea@example.com"].into_iter().enumerate() {
+        let (code, res) = post(port, "/api/auth/signup", "", json!({ "name": "Ada", "email": email, "password": pw(0) })).await;
+        assert_eq!((code, res["status"].as_str()), (202, Some("verify")), "{res}");
+        let token = token_in(&outbox.nth(n).await.body, "sbv_");
+        let id = app.db.find_user(email).unwrap().id;
+        // The second is turned on by hand first, then off.
+        if n == 1 {
+            assert_eq!(call(port, "PATCH", &format!("/api/users/{id}"), &basic, &json!({ "status": "active" }).to_string()).await.0, 200);
+        }
+        let (code, res) = call(port, "PATCH", &format!("/api/users/{id}"), &basic, &json!({ "status": "disabled" }).to_string()).await;
+        assert_eq!(code, 200, "{res}");
+        assert_eq!(post(port, "/api/auth/verify", "", json!({ "token": token })).await.0, 400);
+        assert!(!app.db.user(&id).unwrap().active(), "{email} stays off");
+        assert_eq!(sign_in(port, email, &pw(0)).await.0, 401);
+    }
+}

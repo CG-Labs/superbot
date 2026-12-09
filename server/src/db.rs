@@ -6064,7 +6064,12 @@ impl Db {
                 Self::drop_scim_grant_in(&tx, id, "org")?;
                 Self::drop_saml_grant_in(&tx, id)?;
             }
-            if let Some(v) = p.status { set("status", &v)? }
+            if let Some(v) = p.status {
+                set("status", &v)?;
+                if v == "disabled" {
+                    Self::disabled_in(&tx, id)?;
+                }
+            }
             if let Some(v) = &p.tier { set("tier", v)? }
             Ok::<_, rusqlite::Error>(())
         })();
@@ -9437,7 +9442,7 @@ impl Db {
         let Ok(tx) = c.unchecked_transaction() else { return false };
         let at = now();
         let n = tx.execute("UPDATE scim_users SET deleted_at = ?, updated_at = ? WHERE tenant = ? AND user_id = ? AND deleted_at IS NULL", params![at, at, tenant, user_id]).unwrap_or(0);
-        let ok = n == 1 && tx.execute("UPDATE users SET status = 'disabled', updated_at = ? WHERE id = ?", params![at, user_id]).is_ok();
+        let ok = n == 1 && tx.execute("UPDATE users SET status = 'disabled', updated_at = ? WHERE id = ?", params![at, user_id]).is_ok() && Self::disabled_in(&tx, user_id).is_ok();
         ok && tx.commit().is_ok()
     }
 
