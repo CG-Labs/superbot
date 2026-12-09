@@ -88,7 +88,7 @@ export function SignInSettingsCard({ api, onOpenPending }: Props) {
   const [view, setView] = useState<SignInSettings | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
+  const [saving, setSaving] = useState<ReadonlySet<string>>(() => new Set());
 
   const load = useCallback(async () => {
     setLoadError(null);
@@ -104,7 +104,8 @@ export function SignInSettingsCard({ api, onOpenPending }: Props) {
   }, [load]);
 
   const setHidden = async (id: string, hidden: boolean) => {
-    setBusy(id);
+    if (saving.has(id)) return;
+    setSaving((s) => new Set(s).add(id));
     setError(null);
     try {
       const p = await api.setProviderHidden(id, hidden);
@@ -112,7 +113,11 @@ export function SignInSettingsCard({ api, onOpenPending }: Props) {
     } catch (e) {
       setError(friendlyError(e));
     } finally {
-      setBusy(null);
+      setSaving((s) => {
+        const next = new Set(s);
+        next.delete(id);
+        return next;
+      });
     }
   };
 
@@ -138,7 +143,7 @@ export function SignInSettingsCard({ api, onOpenPending }: Props) {
       {error ? <InlineError message={error} /> : null}
       <View>
         {view.providers.map((p, i) => (
-          <ProviderRow key={p.id} p={p} first={i === 0} busy={busy === p.id} onHidden={(h) => void setHidden(p.id, h)} />
+          <ProviderRow key={p.id} p={p} first={i === 0} busy={saving.has(p.id)} onHidden={(h) => void setHidden(p.id, h)} />
         ))}
       </View>
       <View style={styles.field} accessibilityLabel="Sign-up">

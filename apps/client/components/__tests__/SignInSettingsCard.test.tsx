@@ -47,6 +47,22 @@ describe("SignInSettingsCard (ADR 0353)", () => {
     expect(within(screen.getByLabelText("Google sign-in")).getByText("Hidden")).toBeOnTheScreen();
   });
 
+  it("keeps a switch locked until its own save finishes, even when another provider's finishes first", async () => {
+    const microsoft: SignInProvider = { ...google, id: "microsoft", label: "Microsoft", type: "microsoft" };
+    const api = fakeApi(view({ providers: [google, microsoft] }));
+    let finishGoogle!: (p: SignInProvider) => void;
+    api.setProviderHidden.mockImplementationOnce(() => new Promise<SignInProvider>((r) => (finishGoogle = r)));
+    await render(<SignInSettingsCard api={api} />);
+    const g = await screen.findByRole("switch", { name: "Show Google on the sign-in screen" });
+    await act(async () => fireEvent(g, "valueChange", false));
+    await act(async () => fireEvent(screen.getByRole("switch", { name: "Show Microsoft on the sign-in screen" }), "valueChange", false));
+    expect(within(screen.getByLabelText("Microsoft sign-in")).getByText("Hidden")).toBeOnTheScreen();
+    expect(screen.getByRole("switch", { name: "Show Google on the sign-in screen" })).toHaveProp("disabled", true);
+    await act(async () => finishGoogle({ ...google, hidden: true }));
+    expect(screen.getByRole("switch", { name: "Show Google on the sign-in screen" })).toHaveProp("disabled", false);
+    expect(api.setProviderHidden).toHaveBeenCalledTimes(2);
+  });
+
   it("says when it couldn't load, and tries again", async () => {
     const api = fakeApi();
     api.signInSettings.mockRejectedValueOnce(new ApiError("Server error", 500));
