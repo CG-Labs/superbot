@@ -367,7 +367,8 @@ impl Sso {
         };
         sso.public_url = public;
         if let Some(r) = sso.app_redirects.iter().find(|r| !app_redirect_ok(r)) {
-            return Err(format!("SSO_APP_REDIRECTS: {r} is not an app redirect (a custom scheme like superbot://auth, or https; no query)"));
+            let why = format!("SSO_APP_REDIRECTS: {r} is not an app redirect (a custom scheme like superbot://auth, or https; no query)");
+            return if explicit { Err(why) } else { off(Sso { app_redirects: vec![], public_url: String::new(), public_host: String::new(), ..sso }, why) };
         }
         for id in ids {
             if id.is_empty() || id.len() > 32 || !id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()) {
@@ -3252,6 +3253,11 @@ mod tests {
         assert!(s.warnings[0].starts_with("google stay off: SSO_PUBLIC_URL is required (or set PUBLIC_URL)"), "{:?}", s.warnings);
         let s = parse(&[("PUBLIC_URL", "https://bot.example.com/sub"), ("SSO_GOOGLE_CLIENT_ID", "g1")]).unwrap();
         assert!(s.providers.is_empty() && s.warnings.len() == 1);
+        // A bad app redirect: all off, not a stopped server.
+        let s = parse(&[("PUBLIC_URL", "https://bot.example.com"), ("SSO_GOOGLE_CLIENT_ID", "g1"), ("SSO_APP_REDIRECTS", "http://app.example/auth")]).unwrap();
+        assert!(s.providers.is_empty() && s.public_url().is_none(), "{:?}", s.warnings);
+        assert!(s.warnings[0].starts_with("google stay off: SSO_APP_REDIRECTS"), "{:?}", s.warnings);
+        assert!(parse(&[("SSO_PROVIDERS", "google"), ("PUBLIC_URL", "https://bot.example.com"), ("SSO_GOOGLE_CLIENT_ID", "g1"), ("SSO_APP_REDIRECTS", "http://app.example/auth")]).is_err());
         // Listed in SSO_PROVIDERS, the same mistakes still stop botd.
         assert!(parse(&[("SSO_PROVIDERS", "apple"), ("PUBLIC_URL", "https://bot.example.com"), ("SSO_APPLE_CLIENT_ID", "com.example.web")]).is_err());
         assert!(parse(&[("SSO_PROVIDERS", "google"), ("SSO_GOOGLE_CLIENT_ID", "g1")]).err().is_some_and(|e| e.starts_with("SSO_PUBLIC_URL is required with SSO_PROVIDERS")));

@@ -448,7 +448,6 @@ impl<'a> Judge<'a> {
         let parsed;
         let sso = match live.sso {
             Some(s) => s,
-            None if !self.set("SSO_PROVIDERS") => return self.ok(Area::SignIn, "SSO is off: passwords and TOTP need no network"),
             None => {
                 let vars = self.vars;
                 match crate::sso::Sso::from_vars(&|k| vars.get(k).cloned()) {
@@ -1566,6 +1565,9 @@ mod tests {
         assert!(m.detail.ends_with("add --internal corp.example"), "{}", m.detail);
         let google = findings(&[("SSO_PROVIDERS", "google"), ("SSO_PUBLIC_URL", "https://bot.corp.example"), ("SSO_GOOGLE_CLIENT_ID", "c.apps.googleusercontent.com")], &[]);
         assert_eq!((by(&google, "SSO_GOOGLE_ISSUER").status, by(&google, "SSO_GOOGLE_ISSUER").host.as_deref()), (Status::Internet, Some("accounts.google.com")));
+        // On by its client id alone (ADR 0353), it needs the internet just the same.
+        let auto = findings(&[("PUBLIC_URL", "https://bot.corp.example"), ("SSO_GOOGLE_CLIENT_ID", "c.apps.googleusercontent.com")], &[]);
+        assert_eq!(by(&auto, "SSO_GOOGLE_ISSUER").status, Status::Internet);
     }
 
     #[test]
