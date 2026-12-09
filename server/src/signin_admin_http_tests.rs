@@ -1,6 +1,6 @@
 //! Settings → Sign-in for admins (ADR 0353), on the real router against the mock Entra tenant.
 
-use crate::sso_http_tests::{header, mock_idp, serve_with};
+use crate::sso_http_tests::{header, mock_idp, s256, serve_with, to_callback};
 use crate::tests::{audit_list, call, call_with};
 use crate::users_http_tests::{parse, user_with};
 use crate::*;
@@ -116,6 +116,23 @@ async fn an_identity_at_a_hidden_provider_isnt_a_way_in_to_keep() {
     assert_eq!(app.db.identities(&uid).iter().map(|i| i.id.clone()).collect::<Vec<_>>(), vec![two]);
 }
 
+#[tokio::test]
+async fn an_app_code_from_before_hiding_makes_no_session() {
+    let idp = mock_idp().await;
+    let (port, _, admin, id) = serve_with(&idp, &[("SSO_{ID}_JIT_ROLE", "member"), ("SSO_APP_REDIRECTS", "superbot://auth")], |_| {}).await;
+    let verifier = random_hex(32);
+    let start = format!("/api/auth/sso/{id}/start?session=token&redirect=superbot%3A%2F%2Fauth&challenge={}&state=st-1", s256(&verifier));
+    let (path, _) = to_callback(port, &start).await;
+    let (code, head, _) = call_with(port, "GET", &path, "", "", "").await;
+    assert_eq!(code, 303, "{head}");
+    let back = url::Url::parse(&header(&head, "location").unwrap()).unwrap();
+    let handoff = back.query_pairs().find(|(k, _)| k == "code").unwrap().1.into_owned();
+
+    assert_eq!(call(port, "PUT", &format!("/api/admin/sign-in/providers/{id}"), &admin, r#"{"hidden":true}"#).await.0, 200);
+    let body = json!({ "sso": handoff, "verifier": verifier }).to_string();
+    assert_eq!(call(port, "POST", "/api/auth/login", "", &body).await.0, 401);
+}
+
 async fn pending(port: u16, admin: &str) -> Option<u64> {
     parse(&call(port, "GET", "/api/admin/sign-in", admin, "").await.1)["pending"].as_u64()
 }
@@ -142,7 +159,13 @@ async fn pending_accounts_are_listed_counted_and_rejected_by_erasing() {
     assert_eq!(pending(port, &admin).await, Some(2));
 
     assert_eq!(call(port, "PATCH", &format!("/api/users/{}", waiting.id), &admin, r#"{"status":"active"}"#).await.0, 200);
-    let (code, body) = call(port, "POST", &format!("/api/users/{}/erase", other.id), &admin, "{}").await;
+    let reject = |id: String| {
+        let admin = admin.clone();
+        async move { call(port, "POST", &format!("/api/users/{id}/erase"), &admin, r#"{"pendingOnly":true}"#).await }
+    };
+    assert_eq!(reject(waiting.id.clone()).await.0, 409, "approved meanwhile: not erased");
+    assert!(app.db.user(&waiting.id).is_some_and(|u| u.erased_at.is_none()));
+    let (code, body) = reject(other.id.clone()).await;
     assert_eq!(code, 200, "{body}");
     assert_eq!(pending(port, &admin).await, Some(0));
     assert_eq!(parse(&call(port, "GET", "/api/users?pending=1", &admin, "").await.1), json!([]));

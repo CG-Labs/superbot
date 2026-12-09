@@ -92,7 +92,7 @@ function fakeApi(list: AdminUser[], requests: SignupRequest[] = [], roles: Custo
       Object.assign(u, b, b.role ? { roleId: null, customRole: null } : {}, b.status === "active" ? { pendingApproval: false } : {});
       return u;
     }),
-    eraseUser: jest.fn(async (id: string) => {
+    rejectPending: jest.fn(async (id: string) => {
       users.splice(
         users.findIndex((x) => x.id === id),
         1,
@@ -610,8 +610,19 @@ describe("UsersAdmin", () => {
 
     await user.press(within(screen.getByLabelText("Approve or reject Bo")).getByRole("button", { name: "Reject" }));
     expect(mockConfirm).toHaveBeenCalledWith("Reject Bo's account?", expect.stringContaining("erased"), "Reject");
-    expect(api.eraseUser).toHaveBeenCalledWith("u8");
+    expect(api.rejectPending).toHaveBeenCalledWith("u8");
     expect(await screen.findByText("Nobody is waiting")).toBeOnTheScreen();
+  });
+
+  it("reloads instead of erasing when someone else approved the account first", async () => {
+    const grace: AdminUser = { ...alex, id: "u7", name: "Grace", email: "grace@example.com", status: "disabled", identities: [], pendingCodes: null, pendingApproval: true, emailVerified: true };
+    const { api, user } = await open([owner, alex, grace]);
+    await user.press(screen.getByRole("radio", { name: "Pending (1)" }));
+    await api.patchUser("u7", { status: "active" });
+    api.rejectPending.mockRejectedValueOnce(new ApiError("This account isn't waiting for approval any more.", 409));
+    await user.press(within(screen.getByLabelText("Approve or reject Grace")).getByRole("button", { name: "Reject" }));
+    expect(await screen.findByText("Nobody is waiting")).toBeOnTheScreen();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("opens on Pending when asked, and hides the filter when nobody waits", async () => {

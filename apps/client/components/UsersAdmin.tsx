@@ -9,7 +9,7 @@ import {
   useWindowDimensions,
   View,
 } from "react-native";
-import type { SuperBotApi } from "../src/api";
+import { ApiError, type SuperBotApi } from "../src/api";
 import { confirmAsync } from "../src/dialogs";
 import { errorText, friendlyError } from "../src/errors";
 import { Chips } from "./Chips";
@@ -107,13 +107,15 @@ function PendingActions({ api, u, onDone }: { api: SuperBotApi; u: AdminUser; on
       await f();
       onDone(what === "approve");
     } catch (e) {
-      setError(friendlyError(e));
       setBusy(null);
+      // Approved or erased by someone else meanwhile: the list shows where it is now.
+      if (what === "reject" && e instanceof ApiError && e.status === 409) return onDone(false);
+      setError(friendlyError(e));
     }
   };
   const reject = async () => {
     if (!(await confirmAsync(`Reject ${u.name}'s account?`, "Their account and what they entered are erased. They can sign up again.", "Reject"))) return;
-    void run("reject", () => api.eraseUser(u.id));
+    void run("reject", () => api.rejectPending(u.id));
   };
   return (
     <View style={styles.pendingActions} accessibilityLabel={`Approve or reject ${u.name}`}>

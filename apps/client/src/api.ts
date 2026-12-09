@@ -484,9 +484,9 @@ export class SuperBotApi {
     return this.request<AdminUser>("PATCH", `/api/users/${encodeURIComponent(id)}`, body);
   }
 
-  /** Erases a user's personal data (ADR 0102): how an admin rejects an account waiting for approval. */
-  async eraseUser(id: string): Promise<{ erased: boolean }> {
-    return this.request<{ erased: boolean }>("POST", `/api/users/${encodeURIComponent(id)}/erase`, {});
+  /** Rejects an account waiting for approval by erasing it (ADR 0102); 409 once it is no longer waiting. */
+  async rejectPending(id: string): Promise<{ erased: boolean }> {
+    return this.request<{ erased: boolean }>("POST", `/api/users/${encodeURIComponent(id)}/erase`, { pendingOnly: true });
   }
 
   /** Settings → Sign-in (ADR 0353): providers, sign-up policy, and pending accounts. Admins only. */

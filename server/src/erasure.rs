@@ -108,9 +108,13 @@ pub async fn erase(State(app): State<AppState>, Extension(a): Extension<Arc<Auth
         Value::Bool(b) => Ok(*b),
         _ => Err(bad(format!("{name} must be true or false"))),
     };
-    let (destroy_machine, delete_backups) = (flag("destroyMachine")?, flag("deleteBackups")?);
+    let (destroy_machine, delete_backups, pending_only) = (flag("destroyMachine")?, flag("deleteBackups")?, flag("pendingOnly")?);
     let _one = ERASING.lock().await;
     let u = app.db.find_user_any(&key).ok_or_else(|| not_found("User"))?;
+    // Rejecting a sign-up (ADR 0353): an account approved meanwhile is no longer this call's to erase.
+    if pending_only && (u.erased_at.is_some() || !app.db.pending_accounts().contains(&u.id)) {
+        return Err(conflict("This account isn't waiting for approval any more."));
+    }
     if u.erased_at.is_some() {
         return Ok(Json(json!({ "erased": true, "already": true, "pseudonym": u.erased_as, "user": users::user_view(&u) })));
     }

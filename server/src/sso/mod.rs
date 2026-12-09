@@ -1708,6 +1708,11 @@ async fn finish(a: &Auth, source: &Source, headers: &HeaderMap, id: &str, q: &Ha
 #[allow(clippy::too_many_arguments)]
 async fn complete(a: &Auth, app: &AppState, source: &Source, id: &str, p: &Provider, pending: &Pending, mut claims: Claims, saml: Option<db::SamlLogin>, groups: Option<&saml_sp::Groups>, lifetime: Lifetime, at: i64) -> Response {
     let (sso, ret) = (&a.sso, &pending.ret);
+    // Checked again here: the provider may have been hidden while its answer was awaited.
+    if crate::signin_admin::hidden(a, id) {
+        failed(a, source, id, "provider_hidden", Some(&claims), json!({}));
+        return ret.fail("sso_unavailable");
+    }
     if claims.name.is_none() {
         claims.name = pending.name.clone();
     }
@@ -3160,7 +3165,7 @@ pub fn redeem(a: &Auth, source: Source, code: &str, verifier: &str, cookie: bool
             };
         }
         let (_, user) = app.db.identity(&h.claims.issuer, &h.claims.subject)?;
-        (user.id == h.user_id && user.active()).then_some((user, h))
+        (user.id == h.user_id && user.active() && !crate::signin_admin::hidden(a, &h.provider)).then_some((user, h))
     });
     let Some((user, h)) = found else {
         drop(handoffs);
