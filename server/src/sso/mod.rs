@@ -3009,8 +3009,8 @@ pub async fn unlink_own(State(app): State<AppState>, Extension(a): Extension<Arc
     if !all.iter().any(|i| i.id == id) {
         return Err(not_found("Sign-in method"));
     }
-    let password = crate::passwords::summary(&app, &u.id)["set"] == json!(true) && a.accounts.password_signin;
-    if all.len() < 2 && !password && u.id != users::OPERATOR {
+    let own_login = crate::passwords::summary(&app, &u.id)["set"] == json!(true) && a.accounts.email_signin;
+    if all.len() < 2 && !own_login && u.id != users::OPERATOR {
         return Err(ApiError(StatusCode::CONFLICT, "This is your only way to sign in. Add a password or another method first.".into()));
     }
     let gone = app.db.unlink_identity(&u.id, &id).ok_or_else(|| not_found("Sign-in method"))?;

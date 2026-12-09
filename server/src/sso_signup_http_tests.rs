@@ -114,7 +114,7 @@ async fn people_link_and_unlink_their_own_sign_in_methods() {
 
     // Their only way in can't go; with a password set it can.
     assert_eq!(call(port, "DELETE", &format!("/api/me/identities/{}", identity.id), &auth, "").await.0, 409);
-    app.db.set_password(&uid, &crate::passwords::hash_password("correct horse battery"));
+    app.db.set_password(&uid, &crate::passwords::hash_password(&crate::random_hex(8)));
     assert_eq!(call(port, "DELETE", "/api/me/identities/nope", &auth, "").await.0, 404);
     assert_eq!(call(port, "DELETE", &format!("/api/me/identities/{}", identity.id), &auth, "").await.0, 200);
     assert!(app.db.identity(&format!("{}/{T1}/v2.0", idp.authority), OID).is_none());
