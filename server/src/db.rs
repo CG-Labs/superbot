@@ -14,6 +14,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 
 mod chats;
+mod passwords;
+pub use passwords::{Confirmed, TokenPurpose};
 pub use chats::{
     ChatMove, ChatStore, Doc, Held, MovesOut, SECOND_FACTOR, SECRETS, Whose, attach_to, compare_copy, drop_from_copy, held_apart_from, held_in_copy, keep_only_in_copy,
     kept_in_region, places, sign_ins_from, upgrade_copy, user_place,
@@ -2507,7 +2509,7 @@ fn audit_row(r: &Row) -> rusqlite::Result<AuditEvent> {
 
 /// Schema changes after the first release, in order. `PRAGMA user_version` is how many ran.
 /// Each gets `fresh`: true when this database was just created.
-const MIGRATIONS: [fn(&Connection, bool) -> rusqlite::Result<()>; 76] = [
+const MIGRATIONS: [fn(&Connection, bool) -> rusqlite::Result<()>; 77] = [
     migrate_approvals,
     migrate_audit_events,
     migrate_users,
@@ -2584,7 +2586,13 @@ const MIGRATIONS: [fn(&Connection, bool) -> rusqlite::Result<()>; 76] = [
     migrate_two_approvers,
     migrate_audit_export_held,
     migrate_team_plans,
+    migrate_password_accounts,
 ];
+
+/// People's own passwords, and the verify and reset links sent for them (ADR 0353).
+fn migrate_password_accounts(c: &Connection, _fresh: bool) -> rusqlite::Result<()> {
+    passwords::migrate(c)
+}
 
 /// The plan a server admin gives a team (ADR 0347), under any its own subscription pays for.
 fn migrate_team_plans(c: &Connection, _fresh: bool) -> rusqlite::Result<()> {
@@ -6056,7 +6064,12 @@ impl Db {
                 Self::drop_scim_grant_in(&tx, id, "org")?;
                 Self::drop_saml_grant_in(&tx, id)?;
             }
-            if let Some(v) = p.status { set("status", &v)? }
+            if let Some(v) = p.status {
+                set("status", &v)?;
+                if v == "disabled" {
+                    Self::disabled_in(&tx, id)?;
+                }
+            }
             if let Some(v) = &p.tier { set("tier", v)? }
             Ok::<_, rusqlite::Error>(())
         })();
@@ -7748,6 +7761,9 @@ impl Db {
         }
         out.login_codes = run("DELETE FROM login_codes WHERE user_id = ?", &[&user_id])?;
         out.identities = run("DELETE FROM user_identities WHERE user_id = ?", &[&user_id])?;
+        // Again here: a reset that was hashing when erasure began may have written one since.
+        run("DELETE FROM account_tokens WHERE user_id = ?", &[&user_id])?;
+        run("DELETE FROM user_passwords WHERE user_id = ?", &[&user_id])?;
         let [codes, factor] = ERASE_SECOND_FACTOR;
         out.recovery_codes = self.on_places(&tx, codes.1, &[&user_id]).map_err(db_err)?;
         out.mfa = self.on_places(&tx, factor.1, &[&user_id]).map_err(db_err)? > 0;
@@ -9426,7 +9442,7 @@ impl Db {
         let Ok(tx) = c.unchecked_transaction() else { return false };
         let at = now();
         let n = tx.execute("UPDATE scim_users SET deleted_at = ?, updated_at = ? WHERE tenant = ? AND user_id = ? AND deleted_at IS NULL", params![at, at, tenant, user_id]).unwrap_or(0);
-        let ok = n == 1 && tx.execute("UPDATE users SET status = 'disabled', updated_at = ? WHERE id = ?", params![at, user_id]).is_ok();
+        let ok = n == 1 && tx.execute("UPDATE users SET status = 'disabled', updated_at = ? WHERE id = ?", params![at, user_id]).is_ok() && Self::disabled_in(&tx, user_id).is_ok();
         ok && tx.commit().is_ok()
     }
 

@@ -266,6 +266,19 @@ botctl user link alex@example.com entra <object-id> | botctl user identities ale
 botctl user erase alex@example.com --yes            # GDPR erasure; can't be undone
 ```
 
+### Email and password accounts
+
+People sign in with their own email and password, as well as SSO and codes. Design: [ADR 0353](adr/0353-account-first-sign-in-and-several-servers.md), [account sign-in and servers](design/account-sign-in-and-servers.md).
+
+- **Passwords**: 12 to 256 characters, not a common one, a run of one character or a straight sequence. Hashed with Argon2id (64 MiB, 3 passes), at most 4 at once (the rest wait up to 10 seconds, then 503), and rehashed when the cost goes up, unless the password changed meanwhile. `POST /api/auth/login {email, password}` answers "Wrong email or password." for a wrong email and a wrong password alike, after the same work. 10 wrong passwords per account in 15 minutes, as well as the per-IP limit, wait. Two-factor applies as for codes. Sessions say `method: "email"`. `PASSWORD_SIGNIN=0` turns it off.
+- **Your own password**: `PUT /api/me/password {password, current?, email?}`. Changing one needs the current one. Adding the first needs a sign-in from the last 10 minutes (else 403 `reauth_required`) or break-glass. Other sessions, reset links and second-factor sign-ins in progress end.
+- **The owner**: keeps `AUTH_PASSWORD`. Signed in with it, they add an email and password (`PUT /api/me/password {password, email}`), then sign in like everyone else and can set `AUTH_BREAK_GLASS=0` later. Paired devices and codes keep working.
+- **Sign-up** (`POST /api/auth/signup {name, email, password}`, 202 `{status}`): `ACCOUNT_SIGNUP` decides who may. `off` (default, 404), `approval` (anyone; the account waits, disabled, until an admin turns it on in **Users**, which takes the seat and emails them), `domains` (emails at `ACCOUNT_SIGNUP_DOMAINS`, once verified) or `open` (anyone who verifies). An unverified account is off and takes no seat; confirming the email turns it on, or with no seat free, leaves it waiting for an admin. New accounts get `ACCOUNT_SIGNUP_ROLE` (`member` default, or `readonly`; never `admin`). A taken email gets the same answer, and its owner an email. 5 sign-ups and emailed links per IP per hour. Not the same as the get-started form (`SIGNUPS`, below).
+- **Email**: with SMTP (`SMTP_HOST`, `SMTP_FROM`, and `SMTP_USERNAME` with the `SMTP_PASSWORD` secret, as for [approval emails](adr/0061-approval-notifications.md)), botd mails a verify link (`/app/verify#token=sbv_…`, 24 hours) and reset links (`/app/reset#token=sbr_…`, 1 hour) under `PUBLIC_URL`. Links work once; only their hashes are kept. `POST /api/auth/verify {token}`, `POST /api/auth/verify/resend {email}`, `POST /api/auth/password/forgot {email}` (202 `{emailed}`, the same for any email; only accounts with a password get a link), `POST /api/auth/password/reset {token, password}` (ends every session and second-factor sign-in in progress).
+- **No SMTP**: `open` and `domains` sign-ups wait for an admin, and admins make reset links by hand: `POST /api/users/{key}/password-reset` (3 days, shown once).
+- **Options**: `GET /api/auth/options` (no auth) tells the sign-in screen what's on: `{password, signup, signupDomains?, email, breakGlass, passwordMinLength, providers}`.
+- **Audit**: `user.signed_up`, `user.email_verified`, `user.password_set`, `user.password_changed`, `user.password_reset_requested`, `user.password_reset`, and `auth.login` / `auth.login_failed` with `method: "email"`.
+
 ### Sign-ups
 
 People ask for access on the get-started page. An admin approves or rejects each request; approving makes the user and a one-time sign-in code (3 days by default), shown once. **No email is sent**: hand the code over yourself. Design: [ADR 0022](adr/0022-landing-and-signups.md). In the app, pending requests are under **Requests** at the top of **Users** ([ADR 0021](adr/0021-admin-portal.md)); from a shell:
