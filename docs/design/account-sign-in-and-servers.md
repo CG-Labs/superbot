@@ -278,8 +278,8 @@ The settings screen becomes one list in sections. On wide windows the list is a 
 | Section | What's in it |
 |---------|--------------|
 | **Account** | Name, email (verified or not, with Resend), avatar initials, role on this server, Sign out, Delete my account (when the server allows; otherwise "Ask an admin"). |
-| **Sign-in methods** | Password (Set, Change), linked providers with Link and Unlink, last used for each. |
-| **Servers & keys** | The servers list (above); for the current server, its Provider keys and API keys. |
+| **Sign-in methods** | Password (Set, Change), linked providers with Link and Unlink, last used for each, then your API keys (Create, Rotate, Revoke). |
+| **Servers & keys** | The servers list (above); for the current server, its Provider keys. |
 | **Devices** | This server's sessions: this device first, then the rest with label, last seen, place, "Sign out" each and "Sign out everywhere else". Plus "Link a device with a code" for admins making codes for a CLI. |
 | **Security** | Two-factor authentication (ADR 0094), recovery codes, app lock (ADR 0078), recent sign-ins (from the audit log). |
 | **Notifications** | Push (ADR 0080), as today. |
@@ -415,15 +415,15 @@ Leave `SSO_PROVIDERS` unset to have each provider turn on as soon as its credent
 
 Each slice is one pull request with tests, a CHANGELOG entry and docs.
 
-- [ ] **1. Design** (this document and ADR 0353).
-- [ ] **2. Password accounts (server).** Argon2id, `POST /api/auth/login {email, password}`, `POST /api/auth/signup` under `ACCOUNT_SIGNUP`, pending accounts and approval, email verification and reset tokens over SMTP with the no-SMTP fallbacks, `GET /api/auth/options`, `PUT /api/me/password`, owner migration, `botctl user password`, audit events.
-- [ ] **3. Providers by credentials (server).** Turn on built-in providers when their credentials are set and `SSO_PROVIDERS` isn't; `SSO_PUBLIC_URL` from `PUBLIC_URL`; partial setups log and stay off; options list only enabled providers; admin view of provider status and redirect URIs.
-- [ ] **4. Sign-up and linking with SSO (server).** Sign-up through providers under `ACCOUNT_SIGNUP`, Entra `common`/`consumers`, the three new callback outcomes, self-service linking with a fresh-session ticket, unlinking with a method left.
-- [ ] **5. Account-first sign-in (app).** The server step, sign in, create account, forgot and reset, verify, pending, "Link a device with a code" and Owner recovery, deep links for reset and verify.
-- [ ] **6. Several servers (app).** The server list and migration of saved credentials, switcher with health, Settings → Servers & keys list, per-server sessions, push routing by server.
-- [ ] **7. API keys (server and app).** `sbk_` keys: create, reveal once, list, rotate with grace, revoke, audit, `botctl login --key`.
-- [ ] **8. Settings sections (app).** Account, Sign-in methods, Devices, Security, Appearance; labels, last four and rotate for provider keys.
-  - Built: `SettingsView` lists Account (`GET /api/auth/me`), Sign-in methods (`PUT /api/me/password`, `/api/me/identities`, linking through `src/sso.ts` with the ticket), Devices (`GET /api/me/sessions`, `DELETE /api/me/sessions/{id}`, new in this slice), Security (two-factor authentication, then App lock; API keys from slice 7 go between them), Notifications, Data and privacy, and Appearance (follows the device).
+- [x] **1. Design** (this document and ADR 0353).
+- [x] **2. Password accounts (server).** Argon2id, `POST /api/auth/login {email, password}`, `POST /api/auth/signup` under `ACCOUNT_SIGNUP`, pending accounts and approval, email verification and reset tokens over SMTP with the no-SMTP fallbacks, `GET /api/auth/options`, `PUT /api/me/password`, owner migration, `botctl user password`, audit events.
+- [x] **3. Providers by credentials (server).** Turn on built-in providers when their credentials are set and `SSO_PROVIDERS` isn't; `SSO_PUBLIC_URL` from `PUBLIC_URL`; partial setups log and stay off; options list only enabled providers; admin view of provider status and redirect URIs.
+- [x] **4. Sign-up and linking with SSO (server).** Sign-up through providers under `ACCOUNT_SIGNUP`, Entra `common`/`consumers`, the three new callback outcomes, self-service linking with a fresh-session ticket, unlinking with a method left.
+- [x] **5. Account-first sign-in (app).** The server step, sign in, create account, forgot and reset, verify, pending, "Link a device with a code" and Owner recovery, deep links for reset and verify.
+- [x] **6. Several servers (app).** The server list and migration of saved credentials, switcher with health, Settings → Servers & keys list, per-server sessions, push routing by server.
+- [x] **7. API keys (server and app).** `sbk_` keys: create, reveal once, list, rotate with grace, revoke, audit, `botctl login --key`.
+- [x] **8. Settings sections (app).** Account, Sign-in methods, Devices, Security, Appearance; labels, last four and rotate for provider keys.
+  - Built: `SettingsView` lists Account (`GET /api/auth/me`), Sign-in methods (`PUT /api/me/password`, `/api/me/identities`, linking through `src/sso.ts` with the ticket, then API keys from slice 7, which hide on a server without them), Devices (`GET /api/me/sessions`, `DELETE /api/me/sessions/{id}`, new in this slice), Security (two-factor authentication, then App lock), Notifications, Data and privacy, and Appearance (follows the device).
   - Left: provider key labels, last four and rotate; a System, Light or Dark choice; email Resend and Delete my account; the wide-window pane.
-- [ ] **9. Admin sign-in controls (app and console).** Provider status, hide switch, sign-up policy, pending approvals.
+- [x] **9. Admin sign-in controls (app and console).** Provider status, hide switch, sign-up policy, pending approvals.
 - [ ] **10. Native Sign in with Apple (iOS)** and provider key tests, after the store release.
