@@ -1,0 +1,72 @@
+# SuperBot for iPhone, iPad and Mac
+
+Native SwiftUI apps, in Swift 6 with complete concurrency checking ([ADR 0359](../../docs/adr/0359-native-apple-apps-scaffold.md); the decision to go native is [ADR 0355](../../docs/adr/0355-apple-native-swiftui-and-windows-web-clients.md)). This is the scaffold: both apps launch and show their scenes, but they don't connect to a Server yet.
+
+## Layout
+
+```
+apps/apple/
+  project.yml              XcodeGen spec: SuperBot-iOS (iOS 17+) and SuperBot-macOS (macOS 14+)
+  Config/                  Shared xcconfig, macOS entitlements, your Local.xcconfig (gitignored)
+  App/iOS, App/macOS       App entry points
+  App/Shared               Code both apps compile
+  Packages/                Local Swift packages (below)
+  scripts/test-packages.sh swift test for every package
+```
+
+| Package | Holds | Builds on Linux |
+|---|---|---|
+| `BotAPI` | Identifiers, Server origins, the partition key (one Account on one Server), protocol version matching | Yes |
+| `BotAuth` | The session vault interface and an in-memory vault; credentials never print | Yes |
+| `BotStore` | A cache kept apart per partition; botd stays the authority | Yes |
+| `BotSync` | The gate: actions only on a live, gap-free stream | Yes |
+| `BotDesign` | Design tokens matching `apps/client/src/tokens.json`, shared SwiftUI pieces | Tokens only |
+| `BotFeatures` | Account list, per-window state, iPhone and Mac scenes | Model only |
+
+Dependencies point one way: `BotAPI` ← `BotAuth`, `BotStore`, `BotSync` ← `BotFeatures`; `BotDesign` stands alone. The apps depend only on `BotFeatures`. Keep server and harness logic out of the client: it presents what botd says.
+
+Each window keeps its own presentation (which Account, which tab). Debug builds start with demo Servers that reuse an account ID, so you can see that nothing crosses Accounts; release builds start empty.
+
+## Build on a Mac
+
+Needs Xcode 16 or later and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
+
+```sh
+cd apps/apple
+xcodegen generate        # writes SuperBot.xcodeproj; rerun after changing project.yml or adding files
+open SuperBot.xcodeproj
+```
+
+To run on a device or sign the Mac app, put your team in `Config/Local.xcconfig`:
+
+```
+DEVELOPMENT_TEAM = ABCDE12345
+SUPERBOT_BUNDLE_ID_PREFIX = com.example.superbot
+```
+
+From the command line, unsigned:
+
+```sh
+# Package tests (also on Linux)
+scripts/test-packages.sh
+
+# macOS app, and its scheme's tests (the package tests)
+xcodebuild -project SuperBot.xcodeproj -scheme SuperBot-macOS -destination 'platform=macOS' \
+  CODE_SIGNING_ALLOWED=NO build test
+
+# iOS app on a simulator; pick an available one with `xcrun simctl list -j devices available`
+xcodebuild -project SuperBot.xcodeproj -scheme SuperBot-iOS \
+  -destination 'platform=iOS Simulator,name=iPhone 16' CODE_SIGNING_ALLOWED=NO build test
+```
+
+## Test on Linux
+
+The portable packages build and test with the [Swift 6 toolchain](https://www.swift.org/install/linux/); SwiftUI code compiles out. CI runs this in the `apple` workflow:
+
+```sh
+apps/apple/scripts/test-packages.sh -Xswiftc -warnings-as-errors
+```
+
+## Next
+
+Transport and protocol fixtures, sign-in with the Keychain, the mirrored thread store and sync, drafts, approvals and alerts follow as separate pull requests. Until then the scenes say they aren't connected and keep actions off.
