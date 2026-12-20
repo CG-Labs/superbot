@@ -1,5 +1,8 @@
-// swift-tools-version: 6.0
+// swift-tools-version: 6.2
 import PackageDescription
+
+// Warnings fail the build here, not in generated or third-party code.
+let strict: [SwiftSetting] = [.treatAllWarnings(as: .error)]
 
 let package = Package(
     name: "BotAuth",
@@ -11,7 +14,7 @@ let package = Package(
         .package(path: "../BotAPI"),
     ],
     targets: [
-        .target(name: "BotAuth", dependencies: ["BotAPI"]),
-        .testTarget(name: "BotAuthTests", dependencies: ["BotAuth"]),
+        .target(name: "BotAuth", dependencies: ["BotAPI"], swiftSettings: strict),
+        .testTarget(name: "BotAuthTests", dependencies: ["BotAuth"], swiftSettings: strict),
     ]
 )

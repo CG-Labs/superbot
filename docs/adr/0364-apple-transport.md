@@ -1,0 +1,35 @@
+# 0364: Apple transport, BotAPI on protocol v1
+
+## Status
+
+Accepted (20 Dec 2026). Slice A2 of the [product plan](../product-plan.md#4-phase-1-slices). Builds on the native app scaffold ([ADR 0359](0359-native-apple-apps-scaffold.md)) and the protocol v1 contract ([ADR 0360](0360-protocol-v1-contract.md)). Terms are the [glossary](../GLOSSARY.md)'s. Sign-in (A3) and the mirrored store (A4) use this transport; until they land, the apps still don't connect.
+
+## Context
+
+The iPhone, iPad and Mac apps talk to botd only through protocol v1. The contract fixes the wire: exact version matching (Q21), decimal-string counters, one ordered event stream per Account with `Last-Event-ID` resume, and typed errors. Its Swift bindings, the `SuperBotProtocol` package, give typed requests and bodies but no event stream parser, no resume logic and no idea what a mismatch should look like. Every later Apple slice builds on this layer, so it has to be exact, cancellable and testable on Linux, where CI runs.
+
+## Decision
+
+1. **Generated operations, one hand-written edge.** `BotAPI` depends on `SuperBotProtocol` and calls its generated `Client`, so request and response shapes can't drift from `openapi.yaml`. A client middleware stamps every request: exactly one `SuperBot-Protocol-Version` (this build's) on `/api/v1/` and on discovery, a `SuperBot-Client-Build` when the app gives one, and the session as a bearer token on `/api/v1/` only. Discovery is public and never carries the session. A header value that isn't visible ASCII is refused locally, never sent.
+2. **`BotClient`.** One value per Server endpoint and session, `Sendable`, with typed throws (`BotAPIError`). It covers the contract's routes: discovery, capabilities, snapshot, history pages, reply state, the event stream, commands with their receipts, command lookup and card challenges. Commands return `committed`, `pending` or `rejected`; a receipt for another command ID or Protocol Version is a malformed response, not a success.
+3. **Errors are typed, not strings.** `410 resnapshot_required` becomes `resnapshotRequired(reason)`; an expired history page (`page_expired`) is its own case; `401`, `403` (with workflow disabled kept apart, Q20), `404`, `400` and `422` map one to one; any other status is `unexpectedStatus`. Bodies that don't decode are `malformedResponse`, a broken stream is `malformedStream`, and cancellation is `cancelled`, never a transport failure.
+4. **Q21 is a state, not an error message.** A `426 update_required`, an `update_required` stream record, or a discovery answer naming another version all become `UpdateRequired`: both versions, the direction, who must act (`update_client` or `contact_server_admin`), the read-only formats still offered, and where it was found. Discovery uses the Server's own verdict only when it names this build's version, and otherwise compares locally, so a mismatch is never downgraded. The Server never sends a link: the app picks one from its own `UpdateChannel` (App Store, TestFlight or none yet).
+5. **Inline update guidance.** `BotFeatures` turns `UpdateRequired` into `UpdateGuidance` (title, message naming both versions, and one action) and shows it with `BotDesign`'s `InlineUpdateBanner` in the affected Server's screens. Reading and sign-out stay available; other Servers are untouched. The SwiftUI views compile only where SwiftUI exists, so the model is tested on Linux.
+6. **The event stream parser is ours.** `ServerSentEventParser` follows the HTML Living Standard: bytes split anywhere (a UTF-8 character split across chunks included), LF, CRLF and CR line ends, multi-line `data:`, `id:` (ignored if it holds NUL), `event:`, `retry:`, comments and heartbeats. A record over 8 MiB fails the stream; comment bytes don't count, so heartbeats can't. `EventStream` decodes each record against the contract's `SseRecord`, refuses an `id` on anything but `commit`, ends after `reset` or `update_required`, and delivers every valid event before it reports a failure.
+7. **Resume is explicit.** `StreamPosition` holds the epoch, sequence and cursor from a snapshot or the last applied commit. For each envelope it answers apply, skip (already applied) or resnapshot (a gap, or another epoch), and refuses counters that don't fit the contract's 19-digit form. Native clients resume with `Last-Event-ID`; `?cursor=` stays for browsers.
+8. **Fixture replay is the test.** On Linux, `BotAPITests` replays every trace in `protocol/v1/fixtures` (M1 to M5, Q20, Q21) through `BotClient` over a scripted transport. It checks each request's method, path, version header and body, and each typed result, and ends with the mirror state the trace expects. Every trace runs in six wire styles: LF, CRLF and CR line ends, split data lines and comments, and chunks of the whole body, one byte, two bytes or seeded random sizes. Parser, stream, position and client tests add the negative cases: `426`, `410`, malformed records and unexpected statuses.
+9. **Swift 6.2, warnings as errors per target.** The generator needs Swift 6.2, so the Linux job uses a pinned `swift:6.2.4` image and building the apps needs Xcode 26. Its output warns about unused public imports, so warnings as errors moves from the command line into each package manifest (`.treatAllWarnings(as: .error)`) and `project.yml`, which keeps it for our code and leaves generated and third-party code alone. `lint.sh` checks both. The Mac scripts ([ADR 0361](0361-apple-silicon-mac-ci-runner.md)) pass `-skipPackagePluginValidation`, trusting the generator plugin pinned in the protocol package's `Package.resolved`. Every package builds from its committed `Package.resolved`.
+
+## Alternatives considered
+
+- **Hand-written requests and bodies.** No generator plugin and no Swift 6.2 requirement, but a second copy of the contract to keep in step; the generated client can't drift.
+- **The runtime's SSE decoding.** Swift OpenAPI Runtime can split event streams, but it has no record size limit, and the resume cursor, heartbeat and stream-ending rules would still need a layer of ours on top. Owning the parser keeps all of it in one place, tested byte by byte.
+- **`-Xswiftc -warnings-as-errors` with warnings silenced in the protocol package.** Keeps one flag, but means editing the protocol package for an Apple build concern, and a command-line flag reaches every target.
+- **An update link from the Server.** Simple, but lets a Server point the app at any installer. The app's own channel is the only trusted source.
+
+## Consequences
+
+- A3 (sign-in) hands `BotClient` its session; A4 (mirror) drives `EventStream` and `StreamPosition`; C2 runs the same fixtures through Swift, TypeScript and Rust.
+- A contract change re-runs the `apple` workflow, so a fixture the Swift client can't replay fails before merge.
+- Building the apps now needs Xcode 26 on the Mac and on the CI runner; preflight checks it.
+- `URLSessionTransport` streams only on Apple platforms; on Linux it is used only through tests' scripted transports.

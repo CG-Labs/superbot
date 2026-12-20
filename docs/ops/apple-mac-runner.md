@@ -16,7 +16,7 @@ The rules, in short:
 
 ## 1. Install Xcode and the simulator (as admin)
 
-1. Install Xcode 16 or later from the App Store or [Apple's developer downloads](https://developer.apple.com/download/applications/).
+1. Install Xcode 26 or later (the protocol bindings' generator needs Swift 6.2) from the App Store or [Apple's developer downloads](https://developer.apple.com/download/applications/).
 2. Select it, accept the license and finish its first launch:
 
    ```sh

@@ -18,6 +18,9 @@ settings:
   base:
     SWIFT_VERSION: "6.0"
     SWIFT_STRICT_CONCURRENCY: complete
+    # The app targets' own; each package's manifest sets its own (ADR 0364).
+    SWIFT_TREAT_WARNINGS_AS_ERRORS: YES
+    GCC_TREAT_WARNINGS_AS_ERRORS: YES
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
     ENABLE_USER_SCRIPT_SANDBOXING: YES
@@ -26,6 +29,7 @@ settings:
 
 # Local packages, lowest layer first. Dependencies only point down this list:
 # BotAPI <- BotAuth, BotStore, BotSync <- BotFeatures; BotDesign stands alone.
+# BotAPI pulls in protocol/v1/codegen/swift, whose OpenAPI generator plugin needs Xcode 26.
 packages:
   BotAPI:
     path: Packages/BotAPI
