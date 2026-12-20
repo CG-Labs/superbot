@@ -239,6 +239,8 @@ Locked by the owner on 20 Dec 2026 ([product decisions](product-decisions.md)): 
 
 **R1 Contract done** ([ADR 0360](adr/0360-protocol-v1-contract.md)): `protocol/v1/` holds the OpenAPI 3.1 contract, fixture traces for M1 to M5, Q20 and Q21 checked by `cargo test`, and pinned TypeScript and Swift codegen.
 
+**R2 Version gate done** ([ADR 0362](adr/0362-protocol-version-gate.md)): botd serves public `GET /api/protocol` and requires an exact `SuperBot-Protocol-Version` on every `/api/v1/` request, answering `426 update_required` otherwise and ending open v1 streams with `update_required` when its version changes; the Q21 trace replays through the real router. The other v1 routes stay off (`501`) until their slices.
+
 ---
 
 ## Deployment & hosting
