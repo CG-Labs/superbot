@@ -37,7 +37,7 @@ require_macos
 require_tool xcodebuild
 dry_run || [[ -d "$PROJECT" ]] || die "no SuperBot.xcodeproj; run scripts/generate-project.sh first"
 
-common=(-project "$PROJECT" -configuration "$configuration" -derivedDataPath "$out/DerivedData" "${STRICT_SETTINGS[@]}")
+common=(-project "$PROJECT" -configuration "$configuration" -derivedDataPath "$out/DerivedData" "${XCODEBUILD_FLAGS[@]}")
 [[ -z "$(xcodebuild_quiet_flag)" ]] || common+=(-quiet)
 
 if [[ "$platform" == macos || "$platform" == all ]]; then

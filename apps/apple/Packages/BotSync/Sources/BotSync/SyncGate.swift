@@ -43,8 +43,8 @@ public enum SyncSignal: Equatable, Sendable {
 
 /// Decides when a window may act on one partition. A window acts only while live on a contiguous
 /// stream; any gap, expired cursor, access change or protocol mismatch freezes it until a fresh
-/// snapshot. Offline caches and queued intents never count as live. Transport and persistence
-/// arrive with A2 and A4; this is the rule they must obey.
+/// snapshot. Offline caches and queued intents never count as live. BotAPI's transport (A2) and
+/// the mirror (A4) must obey this rule.
 public struct SyncGate: Equatable, Sendable {
     public let partition: Partition
     public private(set) var phase: SyncPhase = .disconnected

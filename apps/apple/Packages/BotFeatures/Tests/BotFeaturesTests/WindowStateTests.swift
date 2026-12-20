@@ -1,3 +1,4 @@
+import Foundation
 import BotAPI
 import BotFeatures
 import BotSync
@@ -115,15 +116,53 @@ import Testing
 
     @Test func updateGuidanceNamesWhoShouldUpdate() {
         let app = UpdateRequired(
-            required: ProtocolVersion(revision: 2), client: ProtocolVersion(revision: 1), remedy: .updateApp)
+            serverVersion: ProtocolVersion(major: 1, minor: 1), clientVersion: .current, direction: .clientOlder,
+            route: .updateClient, origin: .response(path: "/api/v1/snapshot"))
         let server = UpdateRequired(
-            required: ProtocolVersion(revision: 1), client: ProtocolVersion(revision: 2), remedy: .updateServer)
+            serverVersion: ProtocolVersion(major: 0, minor: 9), clientVersion: .current, direction: .clientNewer,
+            route: .contactServerAdmin, origin: .discovery)
 
         let appNotice = ConnectionNotice.for(.frozen(.updateRequired(app)))
         let serverNotice = ConnectionNotice.for(.frozen(.updateRequired(server)))
 
         #expect(appNotice?.title == "Update required")
         #expect(appNotice?.message.contains("Update the app") == true)
+        #expect(appNotice?.message.contains("protocol 1.1; this app speaks 1.0") == true)
+        #expect(appNotice?.update?.action == .updateManually)
         #expect(serverNotice?.message.contains("administrator") == true)
+        #expect(serverNotice?.update?.action == .askServerAdmin)
+        #expect(ConnectionNotice.for(.disconnected)?.update == nil)
+    }
+}
+
+@Suite struct UpdateGuidanceTests {
+    private let store = URL(string: "https://apps.apple.com/app/id0000000000")!
+    private let beta = URL(string: "https://testflight.apple.com/join/EXAMPLE")!
+
+    private func update(_ route: UpdateRequired.Route, client: ProtocolVersion? = .current) -> UpdateRequired {
+        UpdateRequired(
+            serverVersion: ProtocolVersion(major: 1, minor: 1), clientVersion: client,
+            direction: client == nil ? .missing : .clientOlder, route: route, origin: .stream)
+    }
+
+    @Test func theAppsOwnChannelGivesTheLink() {
+        #expect(UpdateGuidance(update(.updateClient), channel: .appStore(store)).action == .open(store, label: "Update in the App Store"))
+        #expect(UpdateGuidance(update(.updateClient), channel: .testFlight(beta)).action == .open(beta, label: "Update in TestFlight"))
+        #expect(UpdateGuidance(update(.updateClient), channel: .manual).action == .updateManually)
+    }
+
+    @Test func anAdminProblemOffersNoLinkWhateverTheChannel() {
+        let guidance = UpdateGuidance(update(.contactServerAdmin), channel: .appStore(store))
+        #expect(guidance.action == .askServerAdmin)
+        #expect(guidance.message.contains("administrator"))
+    }
+
+    @Test func aMissingClientVersionIsExplained() {
+        let guidance = UpdateGuidance(update(.updateClient, client: nil), channel: .manual)
+        #expect(guidance.message.contains("didn't say which it speaks"))
+    }
+
+    @Test func readingAndSigningOutStillWork() {
+        #expect(UpdateGuidance(update(.updateClient), channel: .manual).message.contains("still read"))
     }
 }
