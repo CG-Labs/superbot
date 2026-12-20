@@ -1,0 +1,4 @@
+# actionlint's settings. The apple workflow's unsigned Mac runner label (ADR 0361).
+self-hosted-runner:
+  labels:
+    - superbot-apple-unsigned

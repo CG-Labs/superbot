@@ -11,7 +11,7 @@ apps/apple/
   App/iOS, App/macOS       App entry points
   App/Shared               Code both apps compile
   Packages/                Local Swift packages (below)
-  scripts/test-packages.sh swift test for every package
+  scripts/                 Package tests, and the Mac CI run (below)
 ```
 
 | Package | Holds | Builds on Linux |
@@ -58,6 +58,26 @@ xcodebuild -project SuperBot.xcodeproj -scheme SuperBot-macOS -destination 'plat
 xcodebuild -project SuperBot.xcodeproj -scheme SuperBot-iOS \
   -destination 'platform=iOS Simulator,name=iPhone 16' CODE_SIGNING_ALLOWED=NO build test
 ```
+
+## CI on a Mac
+
+A self-hosted Apple silicon Mac runs the whole thing unsigned in the `apple` workflow's `mac (unsigned)` job, never for forks' pull requests and never with signing credentials ([ADR 0361](../../docs/adr/0361-apple-silicon-mac-ci-runner.md)). It's off until the repository variable `APPLE_MAC_RUNNER_ENABLED` is `true`; setting up the Mac is in the [runbook](../../docs/ops/apple-mac-runner.md). The same scripts run on your Mac:
+
+```sh
+scripts/ci-mac.sh            # preflight, generate, lint, build, test, package, into build/ci
+scripts/ci-mac.sh --dry-run  # print the commands; works on Linux
+```
+
+| Script | Does |
+|---|---|
+| `preflight.sh` | Xcode 16+, XcodeGen, an iOS Simulator; with `--runner`, no signing identity and not an admin |
+| `generate-project.sh` | `xcodegen generate`, checking it changes no tracked file and gives the same project twice |
+| `lint.sh` | Text checks (`--text-only` runs anywhere), packages built with warnings as errors, SwiftLint when configured |
+| `build.sh` | The Mac app and the iOS Simulator app, unsigned, warnings as errors |
+| `test.sh` | Package tests, then `xcodebuild test` on this Mac and on a throwaway iOS Simulator |
+| `package.sh` | One tarball per unsigned app, with `SHA256SUMS` and `BUILD-INFO.txt` |
+| `test-scripts.sh` | Tests these scripts and the runner hooks without a Mac |
+| `runner-hooks/` | The runner's pre-job guard and post-job cleanup, installed on the Mac outside the checkout |
 
 ## Test on Linux
 
