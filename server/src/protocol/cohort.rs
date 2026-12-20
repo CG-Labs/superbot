@@ -1,0 +1,505 @@
+//! Pilot workflow flags (ADR 0366, Q20): one server-side flag per core workflow and cohort,
+//! off by default. `GET /api/v1/capabilities` shows a person their cohort's flags, [`require`]
+//! refuses a workflow that's off with `403 workflow_disabled` whatever a client shows, and
+//! admins change flags and cohort members under `/api/admin/cohorts`, each change written in
+//! the same transaction as its audit event.
+//!
+//! The tables are this module's own, made on first use, so the protocol slices stay out of
+//! botd's migration list.
+
+use crate::audit::{self, Who};
+use crate::rbac::Principal;
+use crate::runner::App;
+use crate::users::Caller;
+use crate::{ApiError, AppState, Res, bad, not_found};
+use axum::Json;
+use axum::body::Bytes;
+use axum::extract::{Extension, Path, Request, State};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Serialize, Serializer};
+use serde_json::{Value, json};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// The Daily Briefing, the first pilot workflow (product plan, section 3).
+pub const DAILY_BRIEFING: &str = "daily_briefing_v1";
+
+/// The core workflows botd has flags for. A workflow ships here, off for every cohort.
+pub const WORKFLOWS: [&str; 1] = [DAILY_BRIEFING];
+
+/// The longest reason an admin may give for a change.
+const MAX_REASON: usize = 500;
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS protocol_cohort_revision (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  revision INTEGER NOT NULL CHECK (revision > 0)
+);
+CREATE TABLE IF NOT EXISTS protocol_cohort_members (
+  account TEXT PRIMARY KEY,
+  cohort TEXT NOT NULL,
+  revision INTEGER NOT NULL,
+  changed_at INTEGER NOT NULL,
+  changed_by TEXT
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS protocol_cohort_members_cohort ON protocol_cohort_members(cohort, account);
+CREATE TABLE IF NOT EXISTS protocol_cohort_flags (
+  workflow TEXT NOT NULL,
+  cohort TEXT NOT NULL,
+  enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+  revision INTEGER NOT NULL,
+  changed_at INTEGER NOT NULL,
+  changed_by TEXT,
+  PRIMARY KEY (workflow, cohort)
+) WITHOUT ROWID;
+";
+
+/// Whether this Server's cohort tables exist yet. Held by the App's protocol [`super::Gate`].
+#[derive(Default)]
+pub struct Tables(AtomicBool);
+
+impl Tables {
+    fn install(&self, c: &Connection) -> rusqlite::Result<()> {
+        if !self.0.load(Ordering::Acquire) {
+            c.execute_batch(SCHEMA)?;
+            self.0.store(true, Ordering::Release);
+        }
+        Ok(())
+    }
+}
+
+/// Runs `f` on botd's connection with the cohort tables in place.
+fn with<T>(app: &App, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> rusqlite::Result<T> {
+    app.db.with_conn(|c| {
+        app.protocol.cohorts.install(c)?;
+        f(c)
+    })
+}
+
+/// A Counter: a decimal string on the wire.
+fn counter<S: Serializer>(n: &i64, s: S) -> Result<S::Ok, S::Error> {
+    s.collect_str(n)
+}
+
+/// The contract's `Capabilities`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Capabilities {
+    #[serde(serialize_with = "counter")]
+    pub revision: i64,
+    pub workflows: Vec<WorkflowFlag>,
+}
+
+/// The contract's `WorkflowFlag`. A flag nobody has set is off at revision 0.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct WorkflowFlag {
+    pub id: String,
+    #[serde(serialize_with = "counter")]
+    pub revision: i64,
+    pub cohort: String,
+    pub enabled: bool,
+}
+
+/// The revision of every cohort's state: it goes up by one with each flag or member change,
+/// so a window keeps the newest capabilities it has seen and ignores a slower, older answer.
+fn revision(c: &Connection) -> rusqlite::Result<i64> {
+    Ok(c.query_row("SELECT revision FROM protocol_cohort_revision WHERE id = 1", [], |r| r.get(0)).optional()?.unwrap_or(0))
+}
+
+fn bump(c: &Connection) -> rusqlite::Result<i64> {
+    c.query_row(
+        "INSERT INTO protocol_cohort_revision (id, revision) VALUES (1, 1)
+         ON CONFLICT (id) DO UPDATE SET revision = revision + 1 RETURNING revision",
+        [],
+        |r| r.get(0),
+    )
+}
+
+fn cohort_of(c: &Connection, account: &str) -> rusqlite::Result<Option<String>> {
+    c.query_row("SELECT cohort FROM protocol_cohort_members WHERE account = ?", [account], |r| r.get(0)).optional()
+}
+
+/// `(enabled, revision)`; off at revision 0 when never set.
+fn flag(c: &Connection, workflow: &str, cohort: &str) -> rusqlite::Result<(bool, i64)> {
+    let got = c.query_row("SELECT enabled, revision FROM protocol_cohort_flags WHERE workflow = ? AND cohort = ?", [workflow, cohort], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+    Ok(got.unwrap_or((false, 0)))
+}
+
+fn capabilities_in(c: &Connection, account: Option<&str>) -> rusqlite::Result<Capabilities> {
+    let revision = revision(c)?;
+    let Some(cohort) = account.map(|a| cohort_of(c, a)).transpose()?.flatten() else {
+        return Ok(Capabilities { revision, workflows: Vec::new() });
+    };
+    let workflows = WORKFLOWS
+        .iter()
+        .map(|w| flag(c, w, &cohort).map(|(enabled, revision)| WorkflowFlag { id: (*w).into(), revision, cohort: cohort.clone(), enabled }))
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(Capabilities { revision, workflows })
+}
+
+/// What `account` may see switched on: its cohort's flag for each core workflow, or none
+/// when it's in no cohort. R6's snapshot carries the same value.
+pub fn capabilities(app: &App, account: Option<&str>) -> rusqlite::Result<Capabilities> {
+    with(app, |c| capabilities_in(c, account))
+}
+
+/// Whose cohort a request counts in: the signed-in person, or for a Bot the teammate its
+/// token is bound to, else its owner, since a Bot acts with their access (ADR 0017, 0048).
+pub fn account(app: &App, caller: &Caller) -> Option<String> {
+    match caller.principal {
+        Principal::Bot => caller.bot_for.clone().or_else(|| caller.bot.as_deref().and_then(|b| app.db.bot(b)).map(|b| b.owner_id)),
+        Principal::User(_) => caller.user.as_ref().map(|u| u.id.clone()),
+    }
+}
+
+/// The contract's `WorkflowDisabled`, answered `403`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct WorkflowDisabled {
+    code: &'static str,
+    error: String,
+    workflow: String,
+    #[serde(serialize_with = "counter")]
+    revision: i64,
+}
+
+impl WorkflowDisabled {
+    fn new(workflow: &str, revision: i64) -> WorkflowDisabled {
+        WorkflowDisabled { code: "workflow_disabled", error: format!("{workflow} is off for your cohort."), workflow: workflow.into(), revision }
+    }
+}
+
+impl IntoResponse for WorkflowDisabled {
+    fn into_response(self) -> Response {
+        let mut res = (StatusCode::FORBIDDEN, Json(self)).into_response();
+        res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        res
+    }
+}
+
+/// Passes only when `workflow` is on for `account`'s cohort right now. No account, no cohort,
+/// a workflow botd doesn't know, or a database it can't read: refused, so it fails closed.
+/// Every handler and job that starts a flagged workflow calls this (or [`check`]) first:
+/// capabilities only describe, they never grant (ADR 0366).
+pub fn require(app: &App, account: Option<&str>, workflow: &str) -> Result<(), WorkflowDisabled> {
+    let known = WORKFLOWS.contains(&workflow);
+    let got = with(app, |c| {
+        let revision = revision(c)?;
+        let on = match account.filter(|_| known) {
+            Some(a) => match cohort_of(c, a)? {
+                Some(cohort) => flag(c, workflow, &cohort)?.0,
+                None => false,
+            },
+            None => false,
+        };
+        Ok((on, revision))
+    });
+    match got {
+        Ok((true, _)) => Ok(()),
+        Ok((false, revision)) => Err(WorkflowDisabled::new(workflow, revision)),
+        Err(e) => {
+            crate::obs::log::log_warn!("cohort: refusing {workflow}, can't read its flag: {e}");
+            Err(WorkflowDisabled::new(workflow, 0))
+        }
+    }
+}
+
+/// Middleware for the routes of one workflow, after sign-in and the version gate:
+/// `.route_layer(middleware::from_fn_with_state((app, DAILY_BRIEFING), cohort::check))`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub async fn check(State((app, workflow)): State<(AppState, &'static str)>, req: Request, next: Next) -> Response {
+    let account = req.extensions().get::<Caller>().and_then(|c| account(&app, c));
+    match require(&app, account.as_deref(), workflow) {
+        Ok(()) => next.run(req).await,
+        Err(off) => off.into_response(),
+    }
+}
+
+/// `GET /api/v1/capabilities`: the caller's cohort flags. Per person, so never cached.
+pub async fn get_capabilities(State(app): State<AppState>, Extension(caller): Extension<Caller>) -> Response {
+    let account = account(&app, &caller);
+    match capabilities(&app, account.as_deref()) {
+        Ok(caps) => {
+            let mut res = Json(caps).into_response();
+            res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            res
+        }
+        Err(e) => internal(e).into_response(),
+    }
+}
+
+// ---- Admin ----
+
+fn internal(e: rusqlite::Error) -> ApiError {
+    crate::obs::log::log_warn!("cohort: {e}");
+    ApiError(StatusCode::INTERNAL_SERVER_ERROR, "Couldn't read or save cohort flags.".into())
+}
+
+/// The contract's `Id`: `^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`.
+fn valid_cohort(id: &str) -> bool {
+    let b = id.as_bytes();
+    !b.is_empty() && b.len() <= 128 && b[0].is_ascii_alphanumeric() && b.iter().all(|c| c.is_ascii_alphanumeric() || b"_.:-".contains(c))
+}
+
+fn cohort_param(id: &str) -> Result<(), ApiError> {
+    if valid_cohort(id) { Ok(()) } else { Err(bad("A cohort is 1 to 128 letters, digits, '_', '.', ':' or '-', starting with a letter or digit")) }
+}
+
+fn workflow_param(id: &str) -> Result<&'static str, ApiError> {
+    WORKFLOWS.iter().copied().find(|w| *w == id).ok_or_else(|| not_found("Workflow"))
+}
+
+/// A reason from the body: required for flag changes, at most [`MAX_REASON`] characters.
+fn reason(body: &Value, required: bool) -> Result<Option<String>, ApiError> {
+    let r = match body.get("reason") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.trim().to_string()).filter(|s| !s.is_empty()),
+        Some(_) => return Err(bad("reason must be text")),
+    };
+    if r.as_ref().is_some_and(|s| s.chars().count() > MAX_REASON) {
+        return Err(bad(format!("reason must be at most {MAX_REASON} characters")));
+    }
+    if required && r.is_none() {
+        return Err(bad("Say why in reason: it goes in the audit log"));
+    }
+    Ok(r)
+}
+
+fn body_json(body: &Bytes) -> Result<Value, ApiError> {
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return Ok(json!({}));
+    }
+    match serde_json::from_slice::<Value>(body) {
+        Ok(v @ Value::Object(_)) => Ok(v),
+        _ => Err(bad("The body must be a JSON object")),
+    }
+}
+
+/// One cohort as admins see it: its members and every core workflow's flag.
+fn cohort_view(c: &Connection, cohort: &str) -> rusqlite::Result<Value> {
+    let mut st = c.prepare("SELECT account, changed_at FROM protocol_cohort_members WHERE cohort = ? ORDER BY account")?;
+    let rows = st.query_map([cohort], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut flags = Vec::new();
+    for w in WORKFLOWS {
+        let row: Option<(bool, i64, i64, Option<String>)> = c
+            .query_row("SELECT enabled, revision, changed_at, changed_by FROM protocol_cohort_flags WHERE workflow = ? AND cohort = ?", [w, cohort], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .optional()?;
+        let (enabled, revision, at, by) = row.map_or((false, 0, None, None), |(e, r, at, by)| (e, r, Some(at), by));
+        flags.push(json!({ "id": w, "enabled": enabled, "revision": revision.to_string(), "changedAt": at, "changedBy": by }));
+    }
+    Ok(json!({ "id": cohort, "members": rows, "workflows": flags }))
+}
+
+/// Fills in each member's email and name. `app.db.user` takes the connection's lock, so
+/// this runs after [`cohort_view`] has let it go.
+fn people(app: &App, mut view: Value) -> Value {
+    let members: Vec<(String, i64)> = serde_json::from_value(view["members"].take()).unwrap_or_default();
+    view["members"] = members
+        .into_iter()
+        .map(|(id, since)| {
+            let u = app.db.user(&id);
+            json!({ "id": id, "email": u.as_ref().and_then(|u| u.email.clone()), "name": u.map(|u| u.name), "since": since })
+        })
+        .collect();
+    view
+}
+
+fn cohorts_in(c: &Connection) -> rusqlite::Result<Vec<String>> {
+    let mut st = c.prepare("SELECT cohort FROM protocol_cohort_members UNION SELECT cohort FROM protocol_cohort_flags ORDER BY 1")?;
+    st.query_map([], |r| r.get(0))?.collect()
+}
+
+/// `GET /api/admin/cohorts`: every cohort with a member or a flag, its members, and each
+/// core workflow's flag there, with who changed it last and when.
+pub async fn list(State(app): State<AppState>) -> Res {
+    let (revision, views) = with(&app, |c| {
+        let views = cohorts_in(c)?.iter().map(|id| cohort_view(c, id)).collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok((revision(c)?, views))
+    })
+    .map_err(internal)?;
+    let cohorts: Vec<Value> = views.into_iter().map(|v| people(&app, v)).collect();
+    Ok(Json(json!({ "revision": revision.to_string(), "workflows": WORKFLOWS, "cohorts": cohorts })))
+}
+
+/// What an admin's change answers: the revision now, whether anything changed, and the cohort.
+fn answer(app: &App, cohort: &str, changed: bool) -> Res {
+    let (revision, view) = with(app, |c| Ok((revision(c)?, cohort_view(c, cohort)?))).map_err(internal)?;
+    Ok(Json(json!({ "revision": revision.to_string(), "changed": changed, "cohort": people(app, view) })))
+}
+
+/// Writes one change and its audit event in one transaction: `write` reads the state it
+/// replaces, makes the change at the next revision, and returns the event's details.
+fn audited(app: &App, by: &Who, action: &str, target: (&str, &str), write: impl FnOnce(&Connection, i64) -> rusqlite::Result<Value>) -> Result<(), ApiError> {
+    let tables = &app.protocol.cohorts;
+    app.db
+        .record_with(&by.event(action).target(target.0, target.1), |c, _, _| {
+            tables.install(c)?;
+            let revision = bump(c)?;
+            write(c, revision).map(audit::scrub)
+        })
+        .map(|_| ())
+        .map_err(internal)
+}
+
+/// `PUT /api/admin/cohorts/{cohort}/workflows/{workflow} {enabled, reason}`: turns a workflow
+/// on or off for one cohort, audited `cohort.workflow_enabled` or `cohort.workflow_disabled`
+/// with the state before and after and the reason. Turning it off is the rollback.
+pub async fn set_flag(State(app): State<AppState>, Extension(by): Extension<Who>, Path((cohort, workflow)): Path<(String, String)>, body: Bytes) -> Res {
+    cohort_param(&cohort)?;
+    let workflow = workflow_param(&workflow)?;
+    let body = body_json(&body)?;
+    let enabled = body.get("enabled").and_then(Value::as_bool).ok_or_else(|| bad("enabled must be true or false"))?;
+    let reason = reason(&body, true)?;
+    let (was, _) = with(&app, |c| flag(c, workflow, &cohort)).map_err(internal)?;
+    if was == enabled {
+        return answer(&app, &cohort, false);
+    }
+    let action = if enabled { "cohort.workflow_enabled" } else { "cohort.workflow_disabled" };
+    let actor = by.actor.id.clone();
+    let now = crate::db::now();
+    audited(&app, &by, action, ("workflow_flag", &format!("{cohort}/{workflow}")), |c, revision| {
+        let (from, from_rev) = flag(c, workflow, &cohort)?;
+        c.execute(
+            "INSERT INTO protocol_cohort_flags (workflow, cohort, enabled, revision, changed_at, changed_by) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT (workflow, cohort) DO UPDATE SET enabled = ?3, revision = ?4, changed_at = ?5, changed_by = ?6",
+            params![workflow, cohort, enabled, revision, now, actor],
+        )?;
+        Ok(json!({
+            "cohort": cohort,
+            "workflow": workflow,
+            "from": { "enabled": from, "revision": from_rev.to_string() },
+            "to": { "enabled": enabled, "revision": revision.to_string() },
+            "reason": reason,
+        }))
+    })?;
+    answer(&app, &cohort, true)
+}
+
+/// `PUT /api/admin/cohorts/{cohort}/members/{user} {reason?}`: puts a person (by id or
+/// email) in a cohort, moving them out of any other, audited `cohort.member_added` or
+/// `cohort.member_moved`. A person is in at most one cohort.
+pub async fn add_member(State(app): State<AppState>, Extension(by): Extension<Who>, Path((cohort, user)): Path<(String, String)>, body: Bytes) -> Res {
+    cohort_param(&cohort)?;
+    let reason = reason(&body_json(&body)?, false)?;
+    let u = app.db.find_user(&user).ok_or_else(|| not_found("User"))?;
+    let was = with(&app, |c| cohort_of(c, &u.id)).map_err(internal)?;
+    if was.as_deref() == Some(cohort.as_str()) {
+        return answer(&app, &cohort, false);
+    }
+    let action = if was.is_some() { "cohort.member_moved" } else { "cohort.member_added" };
+    let actor = by.actor.id.clone();
+    let now = crate::db::now();
+    audited(&app, &by, action, ("user", &u.id), |c, revision| {
+        let from = cohort_of(c, &u.id)?;
+        c.execute(
+            "INSERT INTO protocol_cohort_members (account, cohort, revision, changed_at, changed_by) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (account) DO UPDATE SET cohort = ?2, revision = ?3, changed_at = ?4, changed_by = ?5",
+            params![u.id, cohort, revision, now, actor],
+        )?;
+        Ok(json!({ "account": u.id, "from": from, "to": cohort, "revision": revision.to_string(), "reason": reason }))
+    })?;
+    answer(&app, &cohort, true)
+}
+
+/// `DELETE /api/admin/cohorts/{cohort}/members/{user}`: takes a person out of the cohort,
+/// so every flagged workflow is off for them, audited `cohort.member_removed`.
+pub async fn remove_member(State(app): State<AppState>, Extension(by): Extension<Who>, Path((cohort, user)): Path<(String, String)>, body: Bytes) -> Res {
+    cohort_param(&cohort)?;
+    let reason = reason(&body_json(&body)?, false)?;
+    let u = app.db.find_user(&user).ok_or_else(|| not_found("User"))?;
+    if with(&app, |c| cohort_of(c, &u.id)).map_err(internal)?.as_deref() != Some(cohort.as_str()) {
+        return Err(not_found("Cohort member"));
+    }
+    audited(&app, &by, "cohort.member_removed", ("user", &u.id), |c, revision| {
+        let from = cohort_of(c, &u.id)?;
+        c.execute("DELETE FROM protocol_cohort_members WHERE account = ? AND cohort = ?", params![u.id, cohort])?;
+        Ok(json!({ "account": u.id, "from": from, "to": Value::Null, "revision": revision.to_string(), "reason": reason }))
+    })?;
+    answer(&app, &cohort, true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app() -> std::sync::Arc<App> {
+        crate::runner::test_app()
+    }
+
+    #[test]
+    fn everything_is_off_until_an_admin_turns_it_on() {
+        let app = app();
+        assert_eq!(capabilities(&app, None).unwrap(), Capabilities { revision: 0, workflows: vec![] });
+        assert_eq!(capabilities(&app, Some("u_ana")).unwrap(), Capabilities { revision: 0, workflows: vec![] }, "in no cohort");
+        assert_eq!(require(&app, Some("u_ana"), DAILY_BRIEFING), Err(WorkflowDisabled::new(DAILY_BRIEFING, 0)));
+        assert_eq!(require(&app, None, DAILY_BRIEFING), Err(WorkflowDisabled::new(DAILY_BRIEFING, 0)));
+        with(&app, |c| c.execute("INSERT INTO protocol_cohort_members (account, cohort, revision, changed_at) VALUES ('u_ana', 'pilot_a', 1, 0)", []).map(drop)).unwrap();
+        let caps = capabilities(&app, Some("u_ana")).unwrap();
+        assert_eq!(caps.workflows, vec![WorkflowFlag { id: DAILY_BRIEFING.into(), revision: 0, cohort: "pilot_a".into(), enabled: false }], "a member sees every core workflow, off");
+        assert!(require(&app, Some("u_ana"), DAILY_BRIEFING).is_err());
+    }
+
+    #[test]
+    fn a_flag_counts_for_its_cohort_only() {
+        let app = app();
+        with(&app, |c| {
+            c.execute_batch(
+                "INSERT INTO protocol_cohort_members (account, cohort, revision, changed_at) VALUES ('u_ana', 'pilot_a', 1, 0), ('u_bo', 'pilot_b', 2, 0);
+                 INSERT INTO protocol_cohort_flags (workflow, cohort, enabled, revision, changed_at) VALUES ('daily_briefing_v1', 'pilot_a', 1, 3, 0);
+                 INSERT INTO protocol_cohort_revision (id, revision) VALUES (1, 3);",
+            )
+        })
+        .unwrap();
+        assert_eq!(require(&app, Some("u_ana"), DAILY_BRIEFING), Ok(()));
+        assert_eq!(require(&app, Some("u_bo"), DAILY_BRIEFING), Err(WorkflowDisabled::new(DAILY_BRIEFING, 3)));
+        assert_eq!(require(&app, Some("u_cy"), DAILY_BRIEFING), Err(WorkflowDisabled::new(DAILY_BRIEFING, 3)));
+        assert_eq!(require(&app, Some("u_ana"), "live_mode_v1"), Err(WorkflowDisabled::new("live_mode_v1", 3)), "unknown workflows are off");
+        let caps = capabilities(&app, Some("u_ana")).unwrap();
+        assert_eq!(serde_json::to_value(&caps).unwrap(), json!({ "revision": "3", "workflows": [{ "id": "daily_briefing_v1", "revision": "3", "cohort": "pilot_a", "enabled": true }] }));
+    }
+
+    #[test]
+    fn the_revision_only_goes_up() {
+        let app = app();
+        let got: Vec<i64> = (0..3).map(|_| with(&app, bump).unwrap()).collect();
+        assert_eq!(got, [1, 2, 3]);
+        assert_eq!(with(&app, revision).unwrap(), 3);
+        assert!(with(&app, |c| c.execute("UPDATE protocol_cohort_revision SET revision = 0", [])).is_err(), "never back to 0");
+    }
+
+    #[test]
+    fn workflow_disabled_is_the_contracts_body() {
+        let res = WorkflowDisabled::new(DAILY_BRIEFING, 7);
+        assert_eq!(
+            serde_json::to_value(&res).unwrap(),
+            json!({ "code": "workflow_disabled", "error": "daily_briefing_v1 is off for your cohort.", "workflow": "daily_briefing_v1", "revision": "7" })
+        );
+        assert_eq!(res.into_response().status(), StatusCode::FORBIDDEN);
+    }
+
+    #[test]
+    fn cohorts_are_contract_ids_and_workflows_are_known() {
+        for ok in ["pilot_a", "A", "dogfood.team-1:eu", &"x".repeat(128)] {
+            assert!(valid_cohort(ok), "{ok}");
+        }
+        for no in ["", "_a", "-a", "a b", "a/b", "ä", &"x".repeat(129)] {
+            assert!(!valid_cohort(no), "{no:?}");
+        }
+        for w in WORKFLOWS {
+            assert!(w.len() <= 64 && w.starts_with(|c: char| c.is_ascii_lowercase()) && w.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'), "{w}: the contract's WorkflowFlag.id");
+        }
+        assert!(workflow_param("daily_briefing_v1").is_ok());
+        assert!(workflow_param("nope").is_err());
+    }
+
+    #[test]
+    fn reasons_are_short_text() {
+        assert_eq!(reason(&json!({ "reason": "  pilot passed  " }), true).unwrap().as_deref(), Some("pilot passed"));
+        assert_eq!(reason(&json!({}), false).unwrap(), None);
+        assert!(reason(&json!({}), true).is_err());
+        assert!(reason(&json!({ "reason": "  " }), true).is_err());
+        assert!(reason(&json!({ "reason": 3 }), false).is_err());
+        assert!(reason(&json!({ "reason": "x".repeat(MAX_REASON + 1) }), false).is_err());
+        assert!(reason(&json!({ "reason": "é".repeat(MAX_REASON) }), true).is_ok(), "characters, not bytes");
+    }
+}
