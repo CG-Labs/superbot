@@ -1,8 +1,8 @@
 # SuperBot protocol v1
 
-The contract between botd and its Window Clients (iPhone, Mac, Windows and the web app at `/app/`). botd owns all committed state for each Server and Account; clients keep a mirror of it and send intent as commands. See [ADR 0354](../../docs/adr/0354-protocol-v1-contract.md).
+The contract between botd and its Window Clients (iPhone, Mac, Windows and the web app at `/app/`). botd owns all committed state for each Server and Account; clients keep a mirror of it and send intent as commands. [ADR 0354](../../docs/adr/0354-shared-client-protocol-one-brain-window-clients.md) is the decision; [ADR 0358](../../docs/adr/0358-protocol-v1-contract.md) records this contract's mechanics. Terms are the [glossary](../../docs/GLOSSARY.md)'s.
 
-This is Phase 1 slice R1: the contract only. botd doesn't serve these endpoints yet, and nothing here changes the existing `/api/*` routes.
+This is Phase 1 slice R1 of the [product plan](../../docs/product-plan.md): the contract only. botd doesn't serve these endpoints yet, and nothing here changes the existing `/api/*` routes.
 
 ## Files
 
