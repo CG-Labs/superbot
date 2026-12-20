@@ -1,6 +1,6 @@
 name: protocol
 
-# ADR 0358: the protocol v1 contract holds together, every fixture trace follows it, and the
+# ADR 0360: the protocol v1 contract holds together, every fixture trace follows it, and the
 # generated TypeScript and Swift bindings stay in step with it.
 on:
   push:

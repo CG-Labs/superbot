@@ -80,7 +80,7 @@ jobs:
             echo "$blocking"
             exit 1
           fi
-      # The protocol's TypeScript codegen (ADR 0358): build-time only, nothing accepted.
+      # The protocol's TypeScript codegen (ADR 0360): build-time only, nothing accepted.
       - name: Fail on high and critical advisories in the protocol codegen
         working-directory: protocol/v1/codegen/typescript
         run: npm audit --package-lock-only --audit-level=high
