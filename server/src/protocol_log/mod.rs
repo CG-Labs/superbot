@@ -124,9 +124,10 @@ impl EntityRef {
 pub enum Decision {
     /// Committed now: one envelope per partition reached, one of them the sender's.
     Commit { appends: Vec<Append>, entity: Option<EntityRef>, decision_id: Option<String> },
-    /// Nothing changed: `seq` is the sender's existing commit that already satisfies it.
-    /// Any change the closure made is rolled back.
-    Noop { seq: u64, entity: Option<EntityRef> },
+    /// Nothing changed: `(epoch, seq)` is the sender's existing commit that already
+    /// satisfies it, which may be in an ended epoch, so domain state that remembers a
+    /// sequence must remember its epoch too. Any change the closure made is rolled back.
+    Noop { epoch: String, seq: u64, entity: Option<EntityRef> },
     /// Accepted, to commit later through `settle`. The closure's changes are kept.
     Pending,
     /// A `409` with a stable code: `revision_conflict`, `already_resolved`, `stale_review`
@@ -492,13 +493,26 @@ fn record(c: &Connection, scope: &Scope, command_id: &str, kind: &str, digest: &
             let body = committed_body(command_id, kind, &own.epoch, own.seq, false, entity.as_ref(), decision_id.as_deref());
             (200, body, Some(own.epoch.clone()), Some(own.seq), false, committed)
         }
-        Decision::Noop { seq, entity } => {
+        Decision::Noop { epoch, seq, entity } => {
             check_entity(entity.as_ref())?;
             let p = ensure(c, scope, at)?;
-            if seq > p.head {
-                return Err(Error::Invalid(format!("a no-op names sequence {seq} past the head {}", p.head)));
+            let last: Option<u64> = if epoch == p.epoch {
+                Some(p.head)
+            } else {
+                c.query_row(
+                    "SELECT final_head FROM protocol_epochs WHERE epoch = ?1 AND server_id = ?2 AND account_id = ?3 AND ended_at IS NOT NULL",
+                    params![epoch, scope.server_id, scope.account_id],
+                    |r| r.get::<_, i64>(0),
+                )
+                .optional()?
+                .map(|h| h as u64)
+            };
+            match last {
+                None => return Err(Error::Invalid(format!("a no-op names {epoch}, not one of this partition's epochs"))),
+                Some(head) if seq > head => return Err(Error::Invalid(format!("a no-op names sequence {seq} past {epoch}'s head {head}"))),
+                Some(_) => {}
             }
-            (200, committed_body(command_id, kind, &p.epoch, seq, true, entity.as_ref(), None), Some(p.epoch), Some(seq), true, Vec::new())
+            (200, committed_body(command_id, kind, &epoch, seq, true, entity.as_ref(), None), Some(epoch), Some(seq), true, Vec::new())
         }
         Decision::Pending if settling => return Err(Error::Invalid("a settlement can't stay pending".into())),
         Decision::Pending => (202, json!({"commandId": command_id, "kind": kind, "state": "pending"}), None, None, false, Vec::new()),
@@ -728,7 +742,10 @@ pub fn new_epoch(c: &Connection, scope: &Scope, why: EpochEnd, at: i64) -> Resul
         EpochEnd::AccessChanged => "access_changed",
         EpochEnd::Reset => "epoch_changed",
     };
-    tx.execute("UPDATE protocol_epochs SET ended_at = ?1, ended_reason = ?2 WHERE epoch = ?3", params![at, reason, old.epoch])?;
+    tx.execute(
+        "UPDATE protocol_epochs SET ended_at = ?1, ended_reason = ?2, final_head = ?3 WHERE epoch = ?4",
+        params![at, reason, old.head as i64, old.epoch],
+    )?;
     let epoch = new_epoch_id();
     tx.execute(
         "INSERT INTO protocol_epochs (epoch, server_id, account_id, started_at) VALUES (?1, ?2, ?3, ?4)",

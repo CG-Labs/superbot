@@ -58,7 +58,7 @@ pub fn toy_install(c: &Connection) {
     c.execute_batch(
         "CREATE TABLE IF NOT EXISTS toy_drafts (server_id TEXT, account_id TEXT, thread_id TEXT, rev INTEGER NOT NULL, text TEXT NOT NULL, PRIMARY KEY (server_id, account_id, thread_id));
          CREATE TABLE IF NOT EXISTS toy_messages (id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, author TEXT NOT NULL, text TEXT NOT NULL);
-         CREATE TABLE IF NOT EXISTS toy_reads (server_id TEXT, account_id TEXT, thread_id TEXT, seq INTEGER NOT NULL, at_seq INTEGER NOT NULL, PRIMARY KEY (server_id, account_id, thread_id));",
+         CREATE TABLE IF NOT EXISTS toy_reads (server_id TEXT, account_id TEXT, thread_id TEXT, seq INTEGER NOT NULL, at_epoch TEXT NOT NULL, at_seq INTEGER NOT NULL, PRIMARY KEY (server_id, account_id, thread_id));",
     )
     .unwrap();
 }
@@ -170,24 +170,24 @@ pub fn read_advance(ctx: &Ctx<'_>, body: &Value) -> std::result::Result<Decision
     if seq > ctx.head.seq {
         return Err(Abort::Refuse { status: 422, body: json!({"code": "invalid_target", "error": format!("{message} is at a different sequence.")}) });
     }
-    let have: Option<(i64, i64)> = ctx
+    let have: Option<(i64, String, i64)> = ctx
         .conn
         .query_row(
-            "SELECT seq, at_seq FROM toy_reads WHERE server_id = ?1 AND account_id = ?2 AND thread_id = ?3",
+            "SELECT seq, at_epoch, at_seq FROM toy_reads WHERE server_id = ?1 AND account_id = ?2 AND thread_id = ?3",
             params![ctx.scope.server_id, ctx.scope.account_id, thread],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
-    if let Some((marker, at_seq)) = have
+    if let Some((marker, at_epoch, at_seq)) = have
         && marker as u64 >= seq
     {
-        return Ok(Decision::Noop { seq: at_seq as u64, entity: None });
+        return Ok(Decision::Noop { epoch: at_epoch, seq: at_seq as u64, entity: None });
     }
     let next = ctx.head.seq + 1;
     ctx.conn.execute(
-        "INSERT INTO toy_reads (server_id, account_id, thread_id, seq, at_seq) VALUES (?1, ?2, ?3, ?4, ?5)
-         ON CONFLICT DO UPDATE SET seq = excluded.seq, at_seq = excluded.at_seq",
-        params![ctx.scope.server_id, ctx.scope.account_id, thread, seq as i64, next as i64],
+        "INSERT INTO toy_reads (server_id, account_id, thread_id, seq, at_epoch, at_seq) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT DO UPDATE SET seq = excluded.seq, at_epoch = excluded.at_epoch, at_seq = excluded.at_seq",
+        params![ctx.scope.server_id, ctx.scope.account_id, thread, seq as i64, ctx.head.epoch, next as i64],
     )?;
     Ok(Decision::Commit {
         appends: vec![Append {
@@ -286,8 +286,10 @@ fn bad_changes_and_decisions_keep_nothing() {
     let (_, c) = fresh("bad-decisions");
     let s = alice();
     submit_save(&c, &s, &save("cmd_draft_00000001", "th_1", 0, "x"));
-    let before = everything(&c);
     let body = save("cmd_draft_00000002", "th_1", 1, "y");
+    let live = head(&c, &s, AT).unwrap().epoch;
+    let bobs = head(&c, &bob(), AT).unwrap().epoch;
+    let before = everything(&c);
     let cases: Vec<Decision> = vec![
         Decision::Commit { appends: vec![], entity: None, decision_id: None },
         Decision::Commit { appends: vec![Append { scope: s.clone(), changes: vec![] }], entity: None, decision_id: None },
@@ -298,7 +300,9 @@ fn bad_changes_and_decisions_keep_nothing() {
             entity: None,
             decision_id: None,
         },
-        Decision::Noop { seq: 99, entity: None },
+        Decision::Noop { epoch: "ep_unknown".into(), seq: 1, entity: None },
+        Decision::Noop { epoch: live, seq: 99, entity: None },
+        Decision::Noop { epoch: bobs, seq: 0, entity: None },
         Decision::Reject(json!({"code": "command_id_reused", "error": "no"})),
         Decision::Reject(json!({"code": "revision_conflict"})),
     ];
@@ -343,6 +347,12 @@ fn the_database_itself_refuses_gaps_rewrites_and_orphans() {
     let s = alice();
     submit_save(&c, &s, &save("cmd_draft_00000001", "th_1", 0, "x"));
     let epoch = head(&c, &s, AT).unwrap().epoch;
+    head(&c, &bob(), AT).unwrap();
+    let next = format!(
+        "INSERT INTO protocol_events (epoch, seq, prev, server_id, account_id, at, command_id, changes) VALUES ('{epoch}', 2, 1, 'srv_alpha', 'acct_alice', 0, 'cmd_x_00000001', '[]');
+         UPDATE protocol_partitions SET head = 2 WHERE account_id = 'acct_alice'"
+    );
+    let receipt = "INSERT INTO protocol_receipts (server_id, account_id, command_id, kind, digest, status, epoch, seq, noop, body, created_at)";
     let attempts = [
         // A gap: sequence 3 after 1.
         format!("INSERT INTO protocol_events (epoch, seq, prev, server_id, account_id, at, changes) VALUES ('{epoch}', 3, 2, 'srv_alpha', 'acct_alice', 0, '[]')"),
@@ -356,6 +366,15 @@ fn the_database_itself_refuses_gaps_rewrites_and_orphans() {
         "UPDATE protocol_events SET changes = '[]'".into(),
         // A head moved back.
         "UPDATE protocol_partitions SET head = 0".into(),
+        // A head that skips ahead, or steps without a commit.
+        "UPDATE protocol_partitions SET head = head + 5".into(),
+        "UPDATE protocol_partitions SET head = head + 1".into(),
+        // A partition moved to an epoch that isn't its own and live.
+        format!("UPDATE protocol_partitions SET epoch = '{epoch}', head = 0, floor = 0 WHERE account_id = 'acct_bob'"),
+        // A partition that starts past 0.
+        "INSERT INTO protocol_epochs (epoch, server_id, account_id, started_at) VALUES ('ep_carol', 'srv_alpha', 'acct_carol', 0);
+         INSERT INTO protocol_partitions (server_id, account_id, epoch, head, floor) VALUES ('srv_alpha', 'acct_carol', 'ep_carol', 3, 0)"
+            .into(),
         // A committed receipt without its commit.
         format!("INSERT INTO protocol_receipts (server_id, account_id, command_id, kind, digest, status, epoch, seq, body, created_at) VALUES ('srv_alpha', 'acct_alice', 'cmd_orphan_0001', 'draft.save', 'd', 200, '{epoch}', 1, '{{}}', 0)"),
         // A final receipt changed.
@@ -364,6 +383,14 @@ fn the_database_itself_refuses_gaps_rewrites_and_orphans() {
         "INSERT INTO protocol_receipts (server_id, account_id, command_id, kind, digest, status, body, created_at) VALUES ('srv_alpha', 'acct_alice', 'cmd_refused_001', 'draft.save', 'd', 422, '{}', 0)".into(),
         // A commit naming a command with no receipt (checked at COMMIT).
         format!("INSERT INTO protocol_events (epoch, seq, prev, server_id, account_id, at, command_id, changes) VALUES ('{epoch}', 2, 1, 'srv_alpha', 'acct_alice', 0, 'cmd_nobody_0001', '[]')"),
+        // A commit whose command's receipt says pending, rejected or no-op (checked at COMMIT).
+        format!("{next}; {receipt} VALUES ('srv_alpha', 'acct_alice', 'cmd_x_00000001', 'draft.save', 'd', 202, NULL, NULL, 0, '{{}}', 0)"),
+        format!("{next}; {receipt} VALUES ('srv_alpha', 'acct_alice', 'cmd_x_00000001', 'draft.save', 'd', 409, NULL, NULL, 0, '{{}}', 0)"),
+        format!("{next}; {receipt} VALUES ('srv_alpha', 'acct_alice', 'cmd_x_00000001', 'draft.save', 'd', 200, '{epoch}', 2, 1, '{{}}', 0)"),
+        // A commit whose receipt names another sequence.
+        format!("{next}; {receipt} VALUES ('srv_alpha', 'acct_alice', 'cmd_x_00000001', 'draft.save', 'd', 200, '{epoch}', 1, 0, '{{}}', 0)"),
+        // A new commit for a command already decided.
+        format!("{receipt} VALUES ('srv_alpha', 'acct_alice', 'cmd_x_00000001', 'draft.save', 'd', 200, '{epoch}', 1, 1, '{{}}', 0); {next}"),
     ];
     for sql in attempts {
         let before = everything(&c);

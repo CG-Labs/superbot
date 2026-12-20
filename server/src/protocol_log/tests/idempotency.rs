@@ -174,6 +174,33 @@ fn a_noop_names_the_commit_that_already_satisfies_it() {
 }
 
 #[test]
+fn a_noop_keeps_the_epoch_of_the_commit_that_satisfied_it() {
+    let (_, c) = fresh("noop-epoch");
+    let s = alice();
+    submit_save(&c, &s, &save("cmd_fill_draft_0000", "th_3", 0, "x"));
+    let forward = read("cmd_web_read_0001", "th_3", "msg_b1", 1);
+    submit(&c, &s, &forward, AT, |ctx| read_advance(ctx, &forward)).unwrap();
+    let old = head(&c, &s, AT).unwrap();
+    assert_eq!(old.seq, 2);
+    let new = new_epoch(&c, &s, EpochEnd::Reset, AT).unwrap();
+    // The marker still covers sequence 1, satisfied by sequence 2 of the ended epoch, once
+    // the new epoch is behind it, level with it and past it.
+    for i in 0..3 {
+        let late = read(&format!("cmd_ios_read_{i:04}"), "th_3", "msg_b1", 0);
+        let n = submit(&c, &s, &late, AT, |ctx| read_advance(ctx, &late)).unwrap();
+        assert_eq!((n.status, &n.body["epoch"], &n.body["seq"], &n.body["noop"]), (200, &json!(old.epoch), &json!("2"), &json!(true)), "new head {i}");
+        submit_save(&c, &s, &save(&format!("cmd_fill_draft_{:04}", i + 1), "th_4", i, "y"));
+    }
+    assert_ne!(head(&c, &s, AT).unwrap().epoch, old.epoch);
+    assert_eq!(head(&c, &s, AT).unwrap().epoch, new.epoch);
+    // Past the ended epoch's last sequence is no commit at all.
+    let bad = read("cmd_ios_read_9999", "th_3", "msg_b1", 0);
+    let r = submit(&c, &s, &bad, AT, |_| Ok(Decision::Noop { epoch: old.epoch.clone(), seq: 3, entity: None }));
+    assert!(matches!(r, Err(Error::Invalid(_))), "{r:?}");
+    assert_sound(&c, &s);
+}
+
+#[test]
 fn refusals_are_not_stored_and_a_later_retry_is_judged_again() {
     let (_, c) = fresh("refusal");
     let s = alice();

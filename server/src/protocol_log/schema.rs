@@ -6,7 +6,8 @@
 //! or future, can break them: a commit must take exactly the next sequence of its epoch
 //! (`prev` linking to the one before), commits are never rewritten, a committed receipt
 //! needs its commit in the same partition, a commit naming a command needs that command's
-//! receipt by the end of the transaction, and only a pending receipt may change, once.
+//! committed receipt at the same epoch and sequence by the end of the transaction, the head
+//! moves only one committed step at a time, and only a pending receipt may change, once.
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 
@@ -18,7 +19,9 @@ CREATE TABLE protocol_epochs (
   started_at INTEGER NOT NULL,
   ended_at INTEGER,
   ended_reason TEXT CHECK (ended_reason IN ('access_changed', 'epoch_changed')),
-  CHECK ((ended_at IS NULL) = (ended_reason IS NULL))
+  final_head INTEGER CHECK (final_head >= 0),
+  CHECK ((ended_at IS NULL) = (ended_reason IS NULL)),
+  CHECK ((ended_at IS NULL) = (final_head IS NULL))
 ) WITHOUT ROWID;
 CREATE UNIQUE INDEX protocol_epochs_live ON protocol_epochs(server_id, account_id) WHERE ended_at IS NULL;
 
@@ -49,6 +52,7 @@ CREATE TABLE protocol_receipts (
   CHECK (noop = 0 OR status = 200),
   PRIMARY KEY (server_id, account_id, command_id)
 ) WITHOUT ROWID;
+CREATE UNIQUE INDEX protocol_receipts_commit ON protocol_receipts(server_id, account_id, command_id, epoch, seq);
 
 CREATE TABLE protocol_events (
   epoch TEXT NOT NULL,
@@ -61,8 +65,8 @@ CREATE TABLE protocol_events (
   changes TEXT NOT NULL,
   CHECK (prev = seq - 1),
   PRIMARY KEY (epoch, seq),
-  FOREIGN KEY (server_id, account_id, command_id)
-    REFERENCES protocol_receipts(server_id, account_id, command_id) DEFERRABLE INITIALLY DEFERRED
+  FOREIGN KEY (server_id, account_id, command_id, epoch, seq)
+    REFERENCES protocol_receipts(server_id, account_id, command_id, epoch, seq) DEFERRABLE INITIALLY DEFERRED
 ) WITHOUT ROWID;
 CREATE UNIQUE INDEX protocol_events_command ON protocol_events(server_id, account_id, command_id) WHERE command_id IS NOT NULL;
 CREATE INDEX protocol_events_scope ON protocol_events(server_id, account_id, epoch, seq);
@@ -75,12 +79,40 @@ WHEN NOT EXISTS (
 )
 BEGIN SELECT RAISE(ABORT, 'protocol log: not the next sequence of the live epoch'); END;
 
+CREATE TRIGGER protocol_events_settled BEFORE INSERT ON protocol_events
+WHEN NEW.command_id IS NOT NULL AND EXISTS (
+  SELECT 1 FROM protocol_receipts r
+  WHERE r.server_id = NEW.server_id AND r.account_id = NEW.account_id AND r.command_id = NEW.command_id
+    AND r.status <> 202
+)
+BEGIN SELECT RAISE(ABORT, 'protocol log: a decided command gets no new commit'); END;
+
 CREATE TRIGGER protocol_events_final BEFORE UPDATE ON protocol_events
 BEGIN SELECT RAISE(ABORT, 'protocol log: commits are never rewritten'); END;
 
-CREATE TRIGGER protocol_partitions_forward BEFORE UPDATE OF head ON protocol_partitions
-WHEN NEW.epoch = OLD.epoch AND NEW.head < OLD.head
-BEGIN SELECT RAISE(ABORT, 'protocol log: head only moves forward within an epoch'); END;
+CREATE TRIGGER protocol_partitions_start BEFORE INSERT ON protocol_partitions
+WHEN NEW.head <> 0 OR NEW.floor <> 0 OR NOT EXISTS (
+  SELECT 1 FROM protocol_epochs ep
+  WHERE ep.epoch = NEW.epoch AND ep.server_id = NEW.server_id AND ep.account_id = NEW.account_id
+    AND ep.ended_at IS NULL
+)
+BEGIN SELECT RAISE(ABORT, 'protocol log: a partition starts at 0 in its own live epoch'); END;
+
+CREATE TRIGGER protocol_partitions_step BEFORE UPDATE ON protocol_partitions
+WHEN NEW.server_id <> OLD.server_id OR NEW.account_id <> OLD.account_id
+  OR (NEW.epoch = OLD.epoch AND (NEW.floor < OLD.floor OR (NEW.head <> OLD.head AND NOT (
+    NEW.head = OLD.head + 1 AND EXISTS (
+      SELECT 1 FROM protocol_events e
+      WHERE e.epoch = NEW.epoch AND e.seq = NEW.head
+        AND e.server_id = NEW.server_id AND e.account_id = NEW.account_id
+    )
+  ))))
+  OR (NEW.epoch <> OLD.epoch AND (NEW.head <> 0 OR NEW.floor <> 0 OR NOT EXISTS (
+    SELECT 1 FROM protocol_epochs ep
+    WHERE ep.epoch = NEW.epoch AND ep.server_id = NEW.server_id AND ep.account_id = NEW.account_id
+      AND ep.ended_at IS NULL
+  )))
+BEGIN SELECT RAISE(ABORT, 'protocol log: the head moves one committed step at a time'); END;
 
 CREATE TRIGGER protocol_receipts_commit_insert AFTER INSERT ON protocol_receipts
 WHEN NEW.status = 200 AND NEW.noop = 0 AND NOT EXISTS (
@@ -97,6 +129,20 @@ WHEN NEW.status = 200 AND NEW.noop = 0 AND NOT EXISTS (
     AND e.server_id = NEW.server_id AND e.account_id = NEW.account_id
 )
 BEGIN SELECT RAISE(ABORT, 'protocol log: receipt without its commit'); END;
+
+CREATE TRIGGER protocol_receipts_noop_insert AFTER INSERT ON protocol_receipts
+WHEN NEW.noop = 1 AND EXISTS (
+  SELECT 1 FROM protocol_events e
+  WHERE e.server_id = NEW.server_id AND e.account_id = NEW.account_id AND e.command_id = NEW.command_id
+)
+BEGIN SELECT RAISE(ABORT, 'protocol log: a no-op command has no commit of its own'); END;
+
+CREATE TRIGGER protocol_receipts_noop_update AFTER UPDATE ON protocol_receipts
+WHEN NEW.noop = 1 AND EXISTS (
+  SELECT 1 FROM protocol_events e
+  WHERE e.server_id = NEW.server_id AND e.account_id = NEW.account_id AND e.command_id = NEW.command_id
+)
+BEGIN SELECT RAISE(ABORT, 'protocol log: a no-op command has no commit of its own'); END;
 
 CREATE TRIGGER protocol_receipts_settle BEFORE UPDATE ON protocol_receipts
 WHEN OLD.status <> 202 OR NEW.status = 202 OR NEW.digest <> OLD.digest OR NEW.kind <> OLD.kind
