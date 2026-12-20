@@ -4,17 +4,27 @@ name: apple
 # Swift 6 language mode with warnings as errors. Their SwiftUI parts compile out here; the
 # Xcode project and both app scenes build on a Mac. BotDesign's tests also check its tokens
 # against apps/client/src/tokens.json, so a token change re-runs this workflow.
+#
+# The `mac` job builds both apps unsigned, lints, runs the package, macOS and iOS Simulator
+# tests and keeps the unsigned apps, on a self-hosted Apple silicon Mac (ADR 0361, runbook in
+# docs/ops/apple-mac-runner.md). `runner-checks` tests that job's scripts and its gate on Linux
+# on every run, so they're checked before the Mac is on.
 on:
   push:
     paths:
       - 'apps/apple/**'
       - 'apps/client/src/tokens.json'
       - '.github/workflows/apple.yml'
+      - '.github/actionlint.yaml'
+      - 'server/tests/apple_mac_runner.rs'
   pull_request:
     paths:
       - 'apps/apple/**'
       - 'apps/client/src/tokens.json'
       - '.github/workflows/apple.yml'
+      - '.github/actionlint.yaml'
+      - 'server/tests/apple_mac_runner.rs'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -31,3 +41,78 @@ jobs:
           persist-credentials: false
       - run: swift --version
       - run: apps/apple/scripts/test-packages.sh -Xswiftc -warnings-as-errors
+
+  runner-checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: shellcheck
+        run: |
+          shellcheck --version
+          shellcheck -x apps/apple/scripts/*.sh apps/apple/scripts/runner-hooks/*.sh
+      - name: Script tests (dry run, runner hooks, packaging, text lint)
+        run: apps/apple/scripts/test-scripts.sh
+      - name: actionlint
+        uses: docker://rhysd/actionlint:1.7.7@sha256:887a259a5a534f3c4f36cb02dca341673c6089431057242cdc931e9f133147e9
+        with:
+          args: -color .github/workflows/apple.yml
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      # ADR 0361: only this workflow's gated job runs on a self-hosted runner, and never signs.
+      # The test uses only std, so it builds alone, without the server crate.
+      - name: Self-hosted runner gate
+        run: |
+          rustc --edition 2024 --test server/tests/apple_mac_runner.rs -o "$RUNNER_TEMP/apple_mac_runner"
+          "$RUNNER_TEMP/apple_mac_runner"
+
+  # Untrusted code never reaches the Mac: this runs for a manual run, a push to main, or a pull
+  # request from a branch of this repository that Dependabot didn't open, never for a fork's.
+  # Pushes and pull requests wait for the repository variable APPLE_MAC_RUNNER_ENABLED to be
+  # `true`, so nothing queues for a Mac that isn't registered; a manual run always tries. A
+  # fork's pull request can edit this file, so the runner's own pre-job hook checks the same
+  # again (apps/apple/scripts/runner-hooks/job-started.sh). No secrets, no environment, no
+  # signing: signing and notarization belong to a separate runner and job.
+  mac:
+    name: mac (unsigned)
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (vars.APPLE_MAC_RUNNER_ENABLED == 'true' &&
+      ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'dependabot[bot]')))
+    runs-on: [self-hosted, macOS, ARM64, superbot-apple-unsigned]
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    concurrency:
+      group: apple-mac-${{ github.ref }}
+      cancel-in-progress: true
+    env:
+      CODE_SIGNING_ALLOWED: "NO"
+      CODE_SIGNING_REQUIRED: "NO"
+      CODE_SIGN_IDENTITY: ""
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          clean: true
+      - name: Preflight, generate, lint, build, test and package, unsigned
+        run: apps/apple/scripts/ci-mac.sh --runner --out "$RUNNER_TEMP/superbot-apple"
+      - name: Keep the unsigned apps
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: superbot-apple-unsigned-${{ github.sha }}
+          path: ${{ runner.temp }}/superbot-apple/artifacts
+          if-no-files-found: error
+          retention-days: 14
+      - name: Keep the test results
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: superbot-apple-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/superbot-apple/results
+          if-no-files-found: ignore
+          retention-days: 7
