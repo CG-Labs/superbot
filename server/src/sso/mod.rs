@@ -21,6 +21,7 @@
 //! instead, resolved at the IdP over SOAP (ADR 0268, `saml_artifact`).
 
 pub mod apple;
+pub(crate) mod exchange;
 mod github;
 pub mod jwt;
 mod provider;
@@ -89,8 +90,9 @@ enum Return {
     /// The web app. `binder` is the hash of the cookie that ties the callback to the
     /// browser that started, so nobody can finish a sign-in in someone else's browser.
     Cookie { binder: String },
-    /// The client app: a one-time code to `redirect`, bound to its PKCE `challenge`.
-    App { redirect: String, challenge: String, state: String },
+    /// The client app: a one-time code to `redirect`, bound to its PKCE `challenge`, and
+    /// for a Window Client's exchange (ADR 0367) to its `client` type, `redirect` and `state`.
+    App { redirect: String, challenge: String, state: String, client: Option<exchange::Client> },
 }
 
 impl Return {
@@ -138,6 +140,11 @@ struct Handoff {
     expires: i64,
     /// A link under way (ADR 0353): when it started. It is made at redeem.
     link: Option<i64>,
+    /// Where the code went, the app's state, and the Window Client it was for (ADR 0367).
+    /// A code for a Window Client is only redeemed by the exchange, naming all three.
+    redirect: String,
+    state: String,
+    client: Option<exchange::Client>,
 }
 
 /// What a native SAML sign-in says about the session it makes (ADR 0225): when the IdP signed
@@ -1362,17 +1369,10 @@ pub async fn start(
     let sso = &a.sso;
     let ret = match q.get("session").map(String::as_str) {
         None | Some("cookie") => Return::Cookie { binder: String::new() },
-        Some("token") => {
-            let Some(redirect) = q.get("redirect").filter(|r| sso.app_redirects.contains(r)) else {
-                return bad("redirect must be one of SSO_APP_REDIRECTS").into_response();
-            };
-            let challenge = q.get("challenge").filter(|c| c.len() == 43 && unreserved(c));
-            let state = q.get("state").filter(|s| (1..=128).contains(&s.len()) && unreserved(s));
-            let (Some(challenge), Some(state)) = (challenge, state) else {
-                return bad("challenge (PKCE S256) and state are required").into_response();
-            };
-            Return::App { redirect: redirect.clone(), challenge: challenge.clone(), state: state.clone() }
-        }
+        Some("token") => match exchange::app_return(sso, &q) {
+            Ok(r) => r,
+            Err(why) => return no_store(bad(why).into_response()),
+        },
         Some(_) => return bad("session must be \"cookie\" or \"token\"").into_response(),
     };
     let Some(p) = sso.provider(&id).filter(|p| crate::signin_admin::offered(&a, p)) else { return no_store(ret.fail("sso_unavailable")) };
@@ -1749,10 +1749,23 @@ async fn complete(a: &Auth, app: &AppState, source: &Source, id: &str, p: &Provi
             res.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_str(&users::session_cookie(&token, max_age)).unwrap());
             res
         }
-        Return::App { redirect, challenge, state } => {
+        Return::App { redirect, challenge, state, client } => {
             let code = users::new_secret(HANDOFF_PREFIX);
             let link = pending.link.as_ref().map(|(_, started)| *started);
-            let h = Handoff { user_id: user.id, provider: id.into(), claims, saml, lifetime, challenge: challenge.clone(), label: pending.label.clone(), expires: at + HANDOFF_TTL_MS, link };
+            let h = Handoff {
+                user_id: user.id,
+                provider: id.into(),
+                claims,
+                saml,
+                lifetime,
+                challenge: challenge.clone(),
+                label: pending.label.clone(),
+                expires: at + HANDOFF_TTL_MS,
+                link,
+                redirect: redirect.clone(),
+                state: state.clone(),
+                client: *client,
+            };
             let mut m = sso.handoffs.lock().unwrap_or_else(|e| e.into_inner());
             m.retain(|_, h| h.expires > at);
             if m.len() >= MAX_PENDING {
@@ -3138,18 +3151,31 @@ pub async fn unlink_own(State(app): State<AppState>, Extension(a): Extension<Arc
 /// `POST /api/auth/login {sso, verifier}`: the client app trades its one-time code
 /// and PKCE verifier for a session.
 pub fn redeem(a: &Auth, source: Source, code: &str, verifier: &str, cookie: bool, label: Option<&str>) -> Response {
-    let Some(app) = a.app.as_ref() else { return StatusCode::SERVICE_UNAVAILABLE.into_response() };
+    match redeem_bound(a, source, code, verifier, None, cookie, label) {
+        Ok((user, s, token)) => users::session_response(a, &user, &s, &token),
+        Err(res) => res,
+    }
+}
+
+/// Trades a one-time code and its PKCE verifier for a new session, once. `bound` is what a
+/// Window Client's exchange names (ADR 0367): its client type, redirect and state, which
+/// must be the code's own. Without it, only a code for no Window Client is taken.
+fn redeem_bound(a: &Auth, source: Source, code: &str, verifier: &str, bound: Option<&exchange::Bound>, cookie: bool, label: Option<&str>) -> Result<(User, db::Session, String), Response> {
+    let Some(app) = a.app.as_ref() else { return Err(StatusCode::SERVICE_UNAVAILABLE.into_response()) };
     let (ip, at) = (source.ip.clone().unwrap_or_default(), db::now());
     if let Some(retry) = a.limiter.blocked(&ip, at) {
-        return users::too_many(retry);
+        return Err(users::too_many(retry));
     }
     // Held until the session exists: revoking a user's sessions drops their codes first, so
     // it can't fall between taking the code and making its session.
     let mut handoffs = a.sso.handoffs.lock().unwrap_or_else(|e| e.into_inner());
-    // Taken out first, so a wrong verifier spends the code too.
+    // Taken out first, so a wrong verifier, client, redirect or state spends the code too.
     let h = handoffs.remove(&hash(code));
+    handoffs.retain(|_, h| h.expires > at);
     // A code outliving the IdP's session limit (ADR 0225) makes no session.
-    let h = h.filter(|h| h.expires > at && h.lifetime.ends.is_none_or(|e| e > at) && crate::same(s256(verifier).as_bytes(), h.challenge.as_bytes()));
+    let h = h.filter(|h| {
+        h.expires > at && h.lifetime.ends.is_none_or(|e| e > at) && crate::same(s256(verifier).as_bytes(), h.challenge.as_bytes()) && exchange::Bound::matches(bound, h)
+    });
     // Looked up again: an admin may have unlinked the identity or disabled the user since.
     let mut link_refused = None;
     let found = h.and_then(|h| {
@@ -3179,11 +3205,11 @@ pub fn redeem(a: &Auth, source: Source, code: &str, verifier: &str, cookie: bool
             _ => None,
         };
         if let Some((status, code, msg)) = refused {
-            return (status, Json(json!({ "error": msg, "code": code }))).into_response();
+            return Err((status, Json(json!({ "error": msg, "code": code }))).into_response());
         }
         a.limiter.fail(&ip, at);
         a.login_failed(&source, "sso", Some("bad_handoff"));
-        return ApiError(StatusCode::UNAUTHORIZED, "That sign-in expired or was already used. Try again.".into()).into_response();
+        return Err(ApiError(StatusCode::UNAUTHORIZED, "That sign-in expired or was already used. Try again.".into()).into_response());
     };
     let label = label.or(h.label.as_deref());
     let (s, token) = users::start_session_ending(a, &user, "sso", Some((&h.provider, &h.claims.key())), None, cookie, label, &source, h.lifetime.ends);
@@ -3192,7 +3218,7 @@ pub fn redeem(a: &Auth, source: Source, code: &str, verifier: &str, cookie: bool
     }
     drop(handoffs);
     signed_in(a, &user, &s, &h.provider, &h.claims, &h.lifetime, &source);
-    users::session_response(a, &user, &s, &token)
+    Ok((user, s, token))
 }
 
 // Admin: linking identities

@@ -1528,6 +1528,7 @@ fn cors_layer() -> CorsLayer {
             header::ACCEPT,
             header::HeaderName::from_static(protocol::VERSION_HEADER),
             header::HeaderName::from_static(protocol::BUILD_HEADER),
+            header::HeaderName::from_static(protocol::csrf::HEADER),
         ])
         .expose_headers([header::CONTENT_DISPOSITION]);
     layer = match raw.as_str() {
@@ -1818,13 +1819,14 @@ async fn auth(State(a): State<Arc<Auth>>, req: Request, next: Next) -> Response 
     let (method, path) = (req.method().clone(), req.uri().path().to_string());
     let mut req = req;
     req.extensions_mut().insert(source.clone());
-    // Signing in, the page to do it on, the public site, asking for access, and which protocol
-    // version this Server speaks (ADR 0362) need no credentials.
+    // Signing in (a Window Client's session exchange too, ADR 0367), the page to do it on, the
+    // public site, asking for access, and which protocol version this Server speaks (ADR 0362)
+    // need no credentials.
     let open = match method {
-        Method::GET | Method::HEAD => path == "/login" || sso_path(&path).is_some() || site_file(&path).is_some() || path == "/api/signups/config" || path == plans::JSON_PATH || path == "/api/auth/options" || path == "/api/protocol",
+        Method::GET | Method::HEAD => path == "/login" || sso_path(&path).is_some() || site_file(&path).is_some() || path == "/api/signups/config" || path == plans::JSON_PATH || path == "/api/auth/options" || path == "/api/protocol" || path == "/api/auth/session/start",
         // Apple posts its answer to the callback (response_mode=form_post), SAML IdPs theirs to
         // the ACS and their logout messages to the SLO URL, or its SOAP one (ADR 0208).
-        Method::POST => path == "/api/auth/login" || ACCOUNT_PATHS.contains(&path.as_str()) || matches!(sso_path(&path), Some("callback" | "acs" | "slo" | "slo/soap")) || path == "/api/signups",
+        Method::POST => path == "/api/auth/login" || path == "/api/auth/session/exchange" || ACCOUNT_PATHS.contains(&path.as_str()) || matches!(sso_path(&path), Some("callback" | "acs" | "slo" | "slo/soap")) || path == "/api/signups",
         _ => false,
     };
     if open {

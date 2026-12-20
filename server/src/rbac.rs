@@ -313,6 +313,8 @@ pub fn classify(method: &Method, path: &str) -> Perm {
         (_, ["admin", ..]) => Admin,
 
         ("GET", ["auth", "me"]) | ("POST", ["auth", "logout"]) | ("PUT", ["me", "password"]) => Account,
+        // This session, and signing it out (ADR 0367).
+        ("GET" | "DELETE", ["auth", "session"]) => Account,
         // Your own sign-in methods (ADR 0353). Handlers refuse Bots.
         ("GET", ["me", "identities"]) | ("POST", ["me", "identities", "link"]) | ("DELETE", ["me", "identities", _]) => Account,
         // Your own sessions (ADR 0353). Handlers refuse Bots and service accounts.
