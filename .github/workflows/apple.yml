@@ -1,6 +1,6 @@
 name: apple
 
-# The native Apple apps' local Swift packages (apps/apple, ADR 0354) build and test on Linux in
+# The native Apple apps' local Swift packages (apps/apple, ADR 0359) build and test on Linux in
 # Swift 6 language mode with warnings as errors. Their SwiftUI parts compile out here; the
 # Xcode project and both app scenes build on a Mac. BotDesign's tests also check its tokens
 # against apps/client/src/tokens.json, so a token change re-runs this workflow.

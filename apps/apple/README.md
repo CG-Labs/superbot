@@ -1,6 +1,6 @@
 # SuperBot for iPhone, iPad and Mac
 
-Native SwiftUI apps, in Swift 6 with complete concurrency checking ([ADR 0354](../../docs/adr/0354-native-apple-apps-scaffold.md)). This is the scaffold: both apps launch and show their scenes, but they don't connect to a Server yet.
+Native SwiftUI apps, in Swift 6 with complete concurrency checking ([ADR 0359](../../docs/adr/0359-native-apple-apps-scaffold.md); the decision to go native is [ADR 0355](../../docs/adr/0355-apple-native-swiftui-and-windows-web-clients.md)). This is the scaffold: both apps launch and show their scenes, but they don't connect to a Server yet.
 
 ## Layout
 

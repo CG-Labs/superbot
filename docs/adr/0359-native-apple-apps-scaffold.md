@@ -1,8 +1,8 @@
-# 0354: Native Apple apps on SwiftUI, starting with a scaffold
+# 0359: Native Apple apps on SwiftUI, starting with a scaffold
 
 ## Status
 
-Proposed (20 Dec 2026), awaiting David's confirmation of the wider client decision it follows: native SwiftUI apps for iPhone and Mac, with the Expo web build and its Electron wrapper kept for Windows and the web. That decision amends decision 1 of [ADR 0027](0027-expo-primary-hermes-default.md) for end-user clients only. This ADR records the first slice, the scaffold (A1 in the Phase 1 plan). It ships no feature and changes nothing for the Expo app, the console or botd.
+Accepted (20 Dec 2026). Builds the first slice of [ADR 0355](0355-apple-native-swiftui-and-windows-web-clients.md) (native SwiftUI apps for iPhone and Mac, with the Expo web build and its Electron wrapper kept for Windows and the web): the scaffold, A1 in the [product plan](../product-plan.md). The clients will speak the protocol of [ADR 0354](0354-shared-client-protocol-one-brain-window-clients.md) once it exists. This slice ships no feature and changes nothing for the Expo app, the console or botd.
 
 ## Context
 
