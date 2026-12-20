@@ -245,6 +245,8 @@ Locked by the owner on 20 Dec 2026 ([product decisions](product-decisions.md)): 
 
 **R5 Ordered log done** ([ADR 0363](adr/0363-protocol-v1-ordered-log.md)): `server/src/protocol_log/` commits each change, its sequence, its event and the command receipt in one transaction per Server and Account, with idempotent receipts, cursors that detect foreign, expired and ended-epoch resumes, and crash, concurrency and isolation tests. R6 serves it over `/api/v1/`.
 
+**R6 Replay done** ([ADR 0369](adr/0369-protocol-v1-replay-and-sse-resume.md)): `GET /api/v1/snapshot` returns a person's mirror with its cursor from one cut of the ordered log, and `GET /api/v1/events` resumes by `Last-Event-ID` or `?cursor=`, replays in order, sends `caught_up` and tails the log with no gap or duplicate. Pruned, ended-epoch and foreign cursors get `410 resnapshot_required` (`reset` once open), and a version switch ends open streams with `update_required`. The M5 and Q21 traces replay through the real router; R7 to R10 fill the snapshot's sections.
+
 **A2 Transport done** ([ADR 0364](adr/0364-apple-transport.md)): the Apple apps' `BotAPI` speaks protocol v1 over the generated Swift client, parses and resumes the event stream, replays every fixture on Linux, and shows inline update guidance on a version mismatch.
 
 ---
