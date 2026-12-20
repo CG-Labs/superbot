@@ -38,14 +38,13 @@ import Testing
             try replay.checkExpectations()
             Conformance.report(name, "unseen")
         case .refuses(let why):
-            let log = IssueLog()
+            let log = IssueLog(expecting: why)
             try await withKnownIssue("\(name) is refused") {
                 var replay = try Replay(name: name, style: style)
                 try await replay.run()
                 try replay.checkExpectations()
             } matching: { issue in
                 log.add(issue)
-                return true
             }
             #expect(log.all.contains { $0.contains(why) }, "\(name) must be refused with \"\(why)\", got \(log.all)")
             if log.all.contains(where: { $0.contains(why) }) { Conformance.report(name, "refused") }

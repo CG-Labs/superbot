@@ -238,11 +238,16 @@ enum Conformance {
 /// Issue texts gathered from inside `withKnownIssue`, which may call its matcher concurrently.
 final class IssueLog: @unchecked Sendable {
     private let lock = NSLock()
+    private let expected: String
     private var texts: [String] = []
 
-    func add(_ issue: Issue) {
+    init(expecting expected: String) { self.expected = expected }
+
+    /// Logs `issue` and says whether it is the expected refusal; any other issue still fails.
+    func add(_ issue: Issue) -> Bool {
         let text = ([String(describing: issue)] + issue.comments.map(\.rawValue)).joined(separator: " ")
         lock.withLock { texts.append(text) }
+        return text.contains(expected)
     }
 
     var all: [String] { lock.withLock { texts } }
