@@ -142,11 +142,71 @@ expect "the macOS tarball holds SuperBot.app" 0 tar -tzf "$artifacts/SuperBot-ma
 has "the macOS tarball holds the executable" "SuperBot.app/Contents/MacOS/SuperBot"
 expect "BUILD-INFO.txt" 0 cat "$artifacts/BUILD-INFO.txt"
 has "BUILD-INFO.txt says unsigned" "signing: none"
+
+# A stand-in codesign that answers `codesign -dvv` the way the real one does for each case.
+fakebin="$tmp/fakebin"
+mkdir -p "$fakebin"
+cat >"$fakebin/codesign" <<'EOF'
+#!/usr/bin/env bash
+case "$FAKE_SIGNATURE" in
+  identity) printf 'Signature size=4442\nAuthority=Apple Development: Someone (ABCDE12345)\nTeamIdentifier=ABCDE12345\n' >&2 ;;
+  team) printf 'Signature size=4442\nTeamIdentifier=ABCDE12345\n' >&2 ;;
+  adhoc) printf 'Signature=adhoc\nTeamIdentifier=not set\n' >&2 ;;
+  *) echo "$2: code object is not signed at all" >&2; exit 1 ;;
+esac
+EOF
+chmod +x "$fakebin/codesign"
+package_with() { FAKE_SIGNATURE="$1" PATH="$fakebin:$PATH" "$scripts/package.sh" --out "$pkg"; }
+expect "refuses an app signed by an identity" 1 package_with identity
+has "says it is signed by an identity" "signed by an identity"
+expect "refuses an app with a team but no authority" 1 package_with team
+expect "accepts the linker's ad-hoc signature" 0 package_with adhoc
+expect "accepts an app that isn't signed at all" 0 package_with none
+
 touch "$products/Release-iphonesimulator/SuperBot.app/embedded.mobileprovision"
 expect "refuses an app with a provisioning profile" 1 "$scripts/package.sh" --out "$pkg"
 has "names the profile" "provisioning profile"
 rm -rf "$products/Release"
 expect "fails when an app wasn't built" 1 "$scripts/package.sh" --out "$pkg"
+
+echo "# project generation check"
+# A throwaway repository holding these scripts, with stand-ins for uname (so it looks like a
+# Mac) and xcodegen (which writes the project, then misbehaves as FAKE_XCODEGEN says).
+gen="$tmp/genrepo"
+mkdir -p "$gen/apps/apple" "$tmp/genbin"
+cp -R "$scripts" "$gen/apps/apple/scripts"
+cp "$scripts/../.gitignore" "$gen/apps/apple/.gitignore"
+printf 'name: SuperBot\n' >"$gen/apps/apple/project.yml"
+printf 'readme\n' >"$gen/apps/apple/README.md"
+git -C "$gen" init -q
+git -C "$gen" add -A
+git -C "$gen" -c user.name=test -c user.email=test@example.invalid commit -qm init
+printf '#!/usr/bin/env bash\necho Darwin\n' >"$tmp/genbin/uname"
+cat >"$tmp/genbin/xcodegen" <<'EOF'
+#!/usr/bin/env bash
+mkdir -p SuperBot.xcodeproj
+case "${FAKE_XCODEGEN:-}" in
+  random) echo "$RANDOM$RANDOM" >SuperBot.xcodeproj/project.pbxproj ;;
+  *) echo stable >SuperBot.xcodeproj/project.pbxproj ;;
+esac
+case "${FAKE_XCODEGEN:-}" in
+  edits-tracked) echo generated >>README.md ;;
+  adds-untracked) echo generated >Generated.swift ;;
+esac
+EOF
+chmod +x "$tmp/genbin/uname" "$tmp/genbin/xcodegen"
+generate() { FAKE_XCODEGEN="$1" PATH="$tmp/genbin:$PATH" "$gen/apps/apple/scripts/generate-project.sh"; }
+expect "accepts a clean, repeatable generation" 0 generate clean
+expect "refuses a generation that edits a tracked file" 1 generate edits-tracked
+git -C "$gen" checkout -q -- apps/apple/README.md
+echo "my own edit" >>"$gen/apps/apple/README.md"
+expect "accepts a clean generation beside your own edits" 0 generate clean
+expect "refuses a generation that edits a file you're already editing" 1 generate edits-tracked
+git -C "$gen" checkout -q -- apps/apple/README.md
+expect "refuses a generation that adds an untracked file" 1 generate adds-untracked
+rm -f "$gen/apps/apple/Generated.swift"
+expect "refuses a generation that isn't repeatable" 1 generate random
+has "says it isn't deterministic" "isn't deterministic"
 
 echo "# text lint"
 expect "lint.sh --text-only passes on this checkout" 0 "$scripts/lint.sh" --text-only

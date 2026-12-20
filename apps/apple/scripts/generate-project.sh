@@ -35,11 +35,20 @@ if dry_run; then
   exit 0
 fi
 
-before="$(git -C "$REPO_DIR" status --porcelain -- apps/apple)"
+# What git sees under apps/apple: status, the tracked changes' contents and each untracked
+# file's hash, so a file you were already editing can't hide a change generation makes.
+snapshot() {
+  git -C "$REPO_DIR" status --porcelain -- apps/apple
+  git -C "$REPO_DIR" diff HEAD --binary -- apps/apple | sha256_file
+  git -C "$REPO_DIR" ls-files -z --others --exclude-standard -- apps/apple \
+    | while IFS= read -r -d '' f; do sha256_file "$REPO_DIR/$f"; done
+}
+
+before="$(snapshot)"
 run xcodegen generate --spec project.yml --quiet
 [[ -f "$PROJECT/project.pbxproj" ]] || die "xcodegen wrote no $PROJECT/project.pbxproj"
 
-after="$(git -C "$REPO_DIR" status --porcelain -- apps/apple)"
+after="$(snapshot)"
 if [[ "$before" != "$after" ]]; then
   diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") >&2 || true
   die "xcodegen generate changed files git tracks or doesn't ignore"
