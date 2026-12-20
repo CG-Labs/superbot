@@ -180,6 +180,7 @@ mod plans_http_tests;
 mod price_check;
 #[cfg(test)]
 mod price_check_http_tests;
+mod protocol;
 // Protocol v1's ordered log (ADR 0363); slice R6 serves it.
 #[allow(dead_code)]
 mod protocol_log;
@@ -1428,6 +1429,8 @@ fn router(app: AppState, auth_state: Arc<Auth>) -> Router {
         .route("/status/incidents/{id}", patch(status::edit).delete(status::delete))
         .route("/status/incidents/{id}/updates", post(status::add_update))
         .route("/status/incidents/{id}/review", get(incident_review::get))
+        // The Window Client protocol: discovery, and `/v1` behind its version gate (ADR 0362).
+        .merge(protocol::routes(app.clone()))
         .route_layer(middleware::from_fn(obs::note_route));
     // SCIM has its own bearer tokens and error format, so its own guard, not `auth` (ADR 0023).
     let scim_routes = Router::new()
@@ -1526,6 +1529,8 @@ fn cors_layer() -> CorsLayer {
             header::AUTHORIZATION,
             header::CONTENT_TYPE,
             header::ACCEPT,
+            header::HeaderName::from_static(protocol::VERSION_HEADER),
+            header::HeaderName::from_static(protocol::BUILD_HEADER),
         ])
         .expose_headers([header::CONTENT_DISPOSITION]);
     layer = match raw.as_str() {
@@ -1816,9 +1821,10 @@ async fn auth(State(a): State<Arc<Auth>>, req: Request, next: Next) -> Response 
     let (method, path) = (req.method().clone(), req.uri().path().to_string());
     let mut req = req;
     req.extensions_mut().insert(source.clone());
-    // Signing in, the page to do it on, the public site, and asking for access need no credentials.
+    // Signing in, the page to do it on, the public site, asking for access, and which protocol
+    // version this Server speaks (ADR 0362) need no credentials.
     let open = match method {
-        Method::GET | Method::HEAD => path == "/login" || sso_path(&path).is_some() || site_file(&path).is_some() || path == "/api/signups/config" || path == plans::JSON_PATH || path == "/api/auth/options",
+        Method::GET | Method::HEAD => path == "/login" || sso_path(&path).is_some() || site_file(&path).is_some() || path == "/api/signups/config" || path == plans::JSON_PATH || path == "/api/auth/options" || path == "/api/protocol",
         // Apple posts its answer to the callback (response_mode=form_post), SAML IdPs theirs to
         // the ACS and their logout messages to the SLO URL, or its SOAP one (ADR 0208).
         Method::POST => path == "/api/auth/login" || ACCOUNT_PATHS.contains(&path.as_str()) || matches!(sso_path(&path), Some("callback" | "acs" | "slo" | "slo/soap")) || path == "/api/signups",

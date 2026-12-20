@@ -394,6 +394,12 @@ pub fn classify(method: &Method, path: &str) -> Perm {
 
         ("POST", ["approvals", _, "approve" | "deny"]) => Approve,
 
+        // The Window Client protocol (ADR 0360, ADR 0362), behind its version gate. Handlers
+        // recheck each command, and a challenge only leads to a decision.
+        ("GET", ["v1", "capabilities" | "snapshot" | "history" | "events"] | ["v1", "replies" | "commands", _]) => Read,
+        ("POST", ["v1", "commands"]) => Write,
+        ("POST", ["v1", "cards", _, "challenges"]) => Approve,
+
         _ => Admin,
     }
 }

@@ -46,11 +46,14 @@ const PUBLIC: &[(&str, &str)] = &[
     ("POST", "/api/auth/verify/resend"),
     ("POST", "/api/auth/password/forgot"),
     ("POST", "/api/auth/password/reset"),
+    // The Protocol Version this Server speaks, for every client build (ADR 0362).
+    ("GET", "/api/protocol"),
     // Stripe signs it; checked in `billing` (ADR 0040).
     ("POST", "/billing/stripe/webhook"),
 ];
 
-/// Every `(method, path)` in `router()`, read from its source so a new route can't be missed.
+/// Every `(method, path)` in `router()`, and in the protocol routes it merges into the API
+/// (ADR 0362), read from their source so a new route can't be missed.
 pub(crate) fn routes() -> Vec<(String, String)> {
     let src = include_str!("main.rs");
     let body = &src[src.find("\nfn router(").expect("fn router")..];
@@ -60,6 +63,22 @@ pub(crate) fn routes() -> Vec<(String, String)> {
     let outer = body.find(".route(\"/healthz\"").expect("the outer router");
     let api = body.find("let api = Router::new()").expect("the API router");
     let api_end = body[api + 1..].find("\n    let ").map_or(outer, |j| (api + 1 + j).min(outer));
+    assert!(body[api..api_end].contains(".merge(protocol::routes("), "the protocol routes are under /api");
+    let mut out = routes_in(body, api..api_end);
+    let src = include_str!("protocol/mod.rs");
+    let body = &src[src.find("\npub fn routes(").expect("fn routes")..];
+    let body = &body[..body.find("\n}\n").expect("end of fn routes")];
+    for r in routes_in(body, 0..body.len()) {
+        if !out.contains(&r) {
+            out.push(r);
+        }
+    }
+    out
+}
+
+/// The `(method, path)` of each `.route(` in `body`; those starting in `api` get `/api` first.
+fn routes_in(body: &str, api: std::ops::Range<usize>) -> Vec<(String, String)> {
+    let (api, api_end) = (api.start, api.end);
     // `.route(` then the path, on the same line or, as rustfmt wraps long ones, the next.
     let next = |from: usize| {
         let mut k = from;
@@ -100,7 +119,7 @@ fn concrete(path: &str) -> String {
 fn the_route_list_is_read_whole() {
     let r = routes();
     assert!(r.len() >= 60, "{} routes: the parser no longer understands fn router", r.len());
-    for (m, p) in [("GET", "/api/state"), ("DELETE", "/api/users/{key}/sessions"), ("POST", "/api/signups/{id}/reject"), ("POST", "/api/auth/sso/{id}/callback"), ("GET", "/healthz"), ("POST", "/api/scim/tokens"), ("PATCH", "/scim/v2/Users/{id}"), ("GET", "/api/setup"), ("PATCH", "/api/setup"), ("PUT", "/api/license"), ("PUT", "/scim/v2/Groups/{id}"), ("PATCH", "/scim/v2/Groups/{id}"), ("POST", "/scim/v2/Groups"), ("POST", "/api/scim/groups"), ("DELETE", "/api/scim/groups/{team}"), ("GET", "/api/access-review"), ("POST", "/api/access-review/complete"), ("POST", "/api/users/{key}/erase")] {
+    for (m, p) in [("GET", "/api/state"), ("GET", "/api/v1/snapshot"), ("POST", "/api/v1/commands"), ("POST", "/api/v1/cards/{card_id}/challenges"), ("DELETE", "/api/users/{key}/sessions"), ("POST", "/api/signups/{id}/reject"), ("POST", "/api/auth/sso/{id}/callback"), ("GET", "/healthz"), ("POST", "/api/scim/tokens"), ("PATCH", "/scim/v2/Users/{id}"), ("GET", "/api/setup"), ("PATCH", "/api/setup"), ("PUT", "/api/license"), ("PUT", "/scim/v2/Groups/{id}"), ("PATCH", "/scim/v2/Groups/{id}"), ("POST", "/scim/v2/Groups"), ("POST", "/api/scim/groups"), ("DELETE", "/api/scim/groups/{team}"), ("GET", "/api/access-review"), ("POST", "/api/access-review/complete"), ("POST", "/api/users/{key}/erase")] {
         assert!(r.contains(&(m.into(), p.into())), "{m} {p} missing from {r:?}");
     }
     for (m, p) in PUBLIC {

@@ -2,7 +2,7 @@
 
 The contract between botd and its Window Clients (iPhone, Mac, Windows and the web app at `/app/`). botd owns all committed state for each Server and Account; clients keep a mirror of it and send intent as commands. [ADR 0354](../../docs/adr/0354-shared-client-protocol-one-brain-window-clients.md) is the decision; [ADR 0360](../../docs/adr/0360-protocol-v1-contract.md) records this contract's mechanics. Terms are the [glossary](../../docs/GLOSSARY.md)'s.
 
-This is Phase 1 slice R1 of the [product plan](../../docs/product-plan.md): the contract only. botd doesn't serve these endpoints yet, and nothing here changes the existing `/api/*` routes.
+This is Phase 1 slice R1 of the [product plan](../../docs/product-plan.md). botd serves discovery and the version gate (R2, [ADR 0362](../../docs/adr/0362-protocol-version-gate.md)); every other `/api/v1/` route answers `501` behind the gate until its slice lands. Nothing here changes the existing `/api/*` routes.
 
 ## Files
 
@@ -50,6 +50,12 @@ cargo test --test protocol_v1
 `server/tests/protocol_v1.rs` parses `openapi.yaml`, checks it's a consistent OpenAPI 3.1 document, and replays every trace: each request, response and SSE record is validated against the contract, the One Brain rules are checked, and a reference mirror must end where the trace says. Every trace in `fixtures/invalid/` must fail the check it names.
 
 When you change a card in a fixture, the test prints the digest it expects.
+
+botd's own tests replay `q21-version-mismatch.json` through its real router and check that `info.version` is the version botd speaks, so a version bump changes `server/src/protocol/mod.rs` in the same pull request:
+
+```sh
+cd server && cargo test --bin botd protocol
+```
 
 ## Bindings
 
