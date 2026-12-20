@@ -1,0 +1,14 @@
+{
+  "name": "superbot-protocol-v1-typescript",
+  "private": true,
+  "description": "Generates TypeScript types for SuperBot protocol v1 from ../../openapi.yaml.",
+  "license": "MIT",
+  "scripts": {
+    "generate": "openapi-typescript ../../openapi.yaml --root-types --root-types-no-schema-prefix --output ../../generated/typescript/schema.d.ts && tsc --project tsconfig.json",
+    "check": "openapi-typescript ../../openapi.yaml --root-types --root-types-no-schema-prefix --output ../../generated/typescript/schema.d.ts --check && tsc --project tsconfig.json"
+  },
+  "devDependencies": {
+    "openapi-typescript": "7.13.0",
+    "typescript": "5.9.3"
+  }
+}
