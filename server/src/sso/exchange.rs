@@ -22,13 +22,13 @@ use crate::protocol::csrf;
 use crate::users::{self, Caller};
 use crate::{AppState, Auth};
 use axum::Json;
-use axum::body::Bytes;
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{Extension, OriginalUri, Path, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -180,24 +180,34 @@ pub async fn start(Extension(a): Extension<Arc<Auth>>, Extension(source): Extens
     super::start(Extension(a.clone()), Extension(source), headers, uri, Path(provider.clone()), Query(to)).await
 }
 
-fn string<'a>(v: &'a Value, key: &str, ok: impl Fn(&str) -> bool) -> Option<&'a str> {
-    v[key].as_str().filter(|s| ok(s))
+/// The exchange's body. Every field is checked before use; a wrong type is a 400.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExchangeRequest {
+    code: Option<String>,
+    code_verifier: Option<String>,
+    redirect_uri: Option<String>,
+    state: Option<String>,
+    client: Option<String>,
+    #[serde(default)]
+    label: Value,
+}
+
+fn string(v: &Option<String>, ok: impl Fn(&str) -> bool) -> Option<&str> {
+    v.as_deref().filter(|s| ok(s))
 }
 
 /// `POST /api/auth/session/exchange`: a one-use code and its PKCE verifier for a session, once.
-pub async fn exchange(Extension(a): Extension<Arc<Auth>>, Extension(source): Extension<Source>, headers: HeaderMap, body: Bytes) -> Response {
+pub async fn exchange(Extension(a): Extension<Arc<Auth>>, Extension(source): Extension<Source>, headers: HeaderMap, body: Result<Json<ExchangeRequest>, JsonRejection>) -> Response {
     // JSON only: a page on another site can't post it without a CORS preflight.
     let json = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|t| t.split(';').next().is_some_and(|m| m.trim().eq_ignore_ascii_case("application/json")));
-    if !json {
-        return invalid("Send JSON");
-    }
-    let Ok(v) = serde_json::from_slice::<Value>(&body) else { return invalid("Send JSON") };
-    let code = string(&v, "code", |s| s.starts_with(super::HANDOFF_PREFIX) && s.len() <= 128);
+    let (true, Ok(Json(v))) = (json, body) else { return invalid("Send JSON") };
+    let code = string(&v.code, |s| s.starts_with(super::HANDOFF_PREFIX) && s.len() <= 128);
     // RFC 7636: 43 to 128 unreserved characters.
-    let verifier = string(&v, "codeVerifier", |s| (43..=128).contains(&s.len()) && unreserved(s));
-    let redirect = string(&v, "redirectUri", |s| !s.is_empty() && s.len() <= 2048);
-    let state = string(&v, "state", |s| (MIN_STATE..=128).contains(&s.len()) && unreserved(s));
-    let client = v["client"].as_str().and_then(Client::parse);
+    let verifier = string(&v.code_verifier, |s| (43..=128).contains(&s.len()) && unreserved(s));
+    let redirect = string(&v.redirect_uri, |s| !s.is_empty() && s.len() <= 2048);
+    let state = string(&v.state, |s| (MIN_STATE..=128).contains(&s.len()) && unreserved(s));
+    let client = v.client.as_deref().and_then(Client::parse);
     let (Some(code), Some(verifier), Some(redirect), Some(state), Some(client)) = (code, verifier, redirect, state, client) else {
         return invalid("code, codeVerifier, redirectUri, state and client are required");
     };
@@ -206,7 +216,7 @@ pub async fn exchange(Extension(a): Extension<Arc<Auth>>, Extension(source): Ext
     if client.cookie() && !users::same_origin(&headers) {
         return no_store((StatusCode::FORBIDDEN, Json(json!({ "code": "forbidden", "error": "Cross-site request refused." }))).into_response());
     }
-    let label = users::clean_label(&v["label"]);
+    let label = users::clean_label(&v.label);
     let bound = Bound { client, redirect: redirect.into(), state: state.into() };
     match redeem_bound(&a, source, code, verifier, Some(&bound), client.cookie(), label.as_deref()) {
         Ok((user, s, token)) => {
