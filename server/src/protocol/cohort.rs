@@ -327,18 +327,57 @@ fn answer(app: &App, cohort: &str, changed: bool) -> Res {
     Ok(Json(json!({ "revision": revision.to_string(), "changed": changed, "cohort": people(app, view) })))
 }
 
-/// Writes one change and its audit event in one transaction: `write` reads the state it
-/// replaces, makes the change at the next revision, and returns the event's details.
-fn audited(app: &App, by: &Who, action: &str, target: (&str, &str), write: impl FnOnce(&Connection, i64) -> rusqlite::Result<Value>) -> Result<(), ApiError> {
+/// Raised inside a change's transaction to roll it back: the state it was planned on moved.
+#[derive(Debug)]
+struct Stale;
+
+impl std::fmt::Display for Stale {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("cohort state changed while saving")
+    }
+}
+
+impl std::error::Error for Stale {}
+
+/// A change planned on the state seen: its audit action and target, or None for no change.
+type Plan = Option<(&'static str, (&'static str, String))>;
+
+/// How often [`change`] plans again when other changes keep landing first.
+const TRIES: usize = 8;
+
+/// Plans one change on the state `read` sees, then makes it and records its audit event in
+/// one transaction under the audit log's write lock, but only if `read` still sees that
+/// state there; if not, it rolls back and plans again. Only a real change moves the revision
+/// and records an event. `write` makes the change at the given revision and returns the
+/// event's details. Answers whether anything changed.
+fn change<S: PartialEq>(
+    app: &App,
+    by: &Who,
+    read: impl Fn(&Connection) -> rusqlite::Result<S>,
+    plan: impl Fn(&S) -> Result<Plan, ApiError>,
+    write: impl Fn(&Connection, &S, i64) -> rusqlite::Result<Value>,
+) -> Result<bool, ApiError> {
     let tables = &app.protocol.cohorts;
-    app.db
-        .record_with(&by.event(action).target(target.0, target.1), |c, _, _| {
+    for _ in 0..TRIES {
+        let seen = with(app, &read).map_err(internal)?;
+        let Some((action, (kind, id))) = plan(&seen)? else {
+            return Ok(false);
+        };
+        let res = app.db.record_with(&by.event(action).target(kind, &id), |c, _, _| {
             tables.install(c)?;
+            if read(c)? != seen {
+                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(Stale)));
+            }
             let revision = bump(c)?;
-            write(c, revision).map(audit::scrub)
-        })
-        .map(|_| ())
-        .map_err(internal)
+            write(c, &seen, revision).map(audit::scrub)
+        });
+        match res {
+            Ok(_) => return Ok(true),
+            Err(rusqlite::Error::ToSqlConversionFailure(e)) if e.is::<Stale>() => continue,
+            Err(e) => return Err(internal(e)),
+        }
+    }
+    Err(ApiError(StatusCode::CONFLICT, "Cohorts kept changing while saving. Try again.".into()))
 }
 
 /// `PUT /api/admin/cohorts/{cohort}/workflows/{workflow} {enabled, reason}`: turns a workflow
@@ -350,29 +389,31 @@ pub async fn set_flag(State(app): State<AppState>, Extension(by): Extension<Who>
     let body = body_json(&body)?;
     let enabled = body.get("enabled").and_then(Value::as_bool).ok_or_else(|| bad("enabled must be true or false"))?;
     let reason = reason(&body, true)?;
-    let (was, _) = with(&app, |c| flag(c, workflow, &cohort)).map_err(internal)?;
-    if was == enabled {
-        return answer(&app, &cohort, false);
-    }
     let action = if enabled { "cohort.workflow_enabled" } else { "cohort.workflow_disabled" };
+    let target = format!("{cohort}/{workflow}");
     let actor = by.actor.id.clone();
     let now = crate::db::now();
-    audited(&app, &by, action, ("workflow_flag", &format!("{cohort}/{workflow}")), |c, revision| {
-        let (from, from_rev) = flag(c, workflow, &cohort)?;
-        c.execute(
-            "INSERT INTO protocol_cohort_flags (workflow, cohort, enabled, revision, changed_at, changed_by) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT (workflow, cohort) DO UPDATE SET enabled = ?3, revision = ?4, changed_at = ?5, changed_by = ?6",
-            params![workflow, cohort, enabled, revision, now, actor],
-        )?;
-        Ok(json!({
-            "cohort": cohort,
-            "workflow": workflow,
-            "from": { "enabled": from, "revision": from_rev.to_string() },
-            "to": { "enabled": enabled, "revision": revision.to_string() },
-            "reason": reason,
-        }))
-    })?;
-    answer(&app, &cohort, true)
+    let changed = change(
+        &app,
+        &by,
+        |c| flag(c, workflow, &cohort),
+        |&(was, _)| Ok((was != enabled).then(|| (action, ("workflow_flag", target.clone())))),
+        |c, &(from, from_rev), revision| {
+            c.execute(
+                "INSERT INTO protocol_cohort_flags (workflow, cohort, enabled, revision, changed_at, changed_by) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT (workflow, cohort) DO UPDATE SET enabled = ?3, revision = ?4, changed_at = ?5, changed_by = ?6",
+                params![workflow, cohort, enabled, revision, now, actor],
+            )?;
+            Ok(json!({
+                "cohort": cohort,
+                "workflow": workflow,
+                "from": { "enabled": from, "revision": from_rev.to_string() },
+                "to": { "enabled": enabled, "revision": revision.to_string() },
+                "reason": reason,
+            }))
+        },
+    )?;
+    answer(&app, &cohort, changed)
 }
 
 /// `PUT /api/admin/cohorts/{cohort}/members/{user} {reason?}`: puts a person (by id or
@@ -382,40 +423,63 @@ pub async fn add_member(State(app): State<AppState>, Extension(by): Extension<Wh
     cohort_param(&cohort)?;
     let reason = reason(&body_json(&body)?, false)?;
     let u = app.db.find_user(&user).ok_or_else(|| not_found("User"))?;
-    let was = with(&app, |c| cohort_of(c, &u.id)).map_err(internal)?;
-    if was.as_deref() == Some(cohort.as_str()) {
-        return answer(&app, &cohort, false);
-    }
-    let action = if was.is_some() { "cohort.member_moved" } else { "cohort.member_added" };
     let actor = by.actor.id.clone();
     let now = crate::db::now();
-    audited(&app, &by, action, ("user", &u.id), |c, revision| {
-        let from = cohort_of(c, &u.id)?;
-        c.execute(
-            "INSERT INTO protocol_cohort_members (account, cohort, revision, changed_at, changed_by) VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT (account) DO UPDATE SET cohort = ?2, revision = ?3, changed_at = ?4, changed_by = ?5",
-            params![u.id, cohort, revision, now, actor],
-        )?;
-        Ok(json!({ "account": u.id, "from": from, "to": cohort, "revision": revision.to_string(), "reason": reason }))
-    })?;
-    answer(&app, &cohort, true)
+    let changed = change(
+        &app,
+        &by,
+        |c| cohort_of(c, &u.id),
+        |was| {
+            Ok(match was {
+                Some(w) if *w == cohort => None,
+                Some(_) => Some(("cohort.member_moved", ("user", u.id.clone()))),
+                None => Some(("cohort.member_added", ("user", u.id.clone()))),
+            })
+        },
+        |c, from, revision| {
+            c.execute(
+                "INSERT INTO protocol_cohort_members (account, cohort, revision, changed_at, changed_by) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (account) DO UPDATE SET cohort = ?2, revision = ?3, changed_at = ?4, changed_by = ?5",
+                params![u.id, cohort, revision, now, actor],
+            )?;
+            Ok(json!({ "account": u.id, "from": from, "to": cohort, "revision": revision.to_string(), "reason": reason }))
+        },
+    )?;
+    answer(&app, &cohort, changed)
 }
 
 /// `DELETE /api/admin/cohorts/{cohort}/members/{user}`: takes a person out of the cohort,
-/// so every flagged workflow is off for them, audited `cohort.member_removed`.
+/// so every flagged workflow is off for them, audited `cohort.member_removed`. Erased people
+/// are found too, though erasure already takes them out ([`erase`]).
 pub async fn remove_member(State(app): State<AppState>, Extension(by): Extension<Who>, Path((cohort, user)): Path<(String, String)>, body: Bytes) -> Res {
     cohort_param(&cohort)?;
     let reason = reason(&body_json(&body)?, false)?;
-    let u = app.db.find_user(&user).ok_or_else(|| not_found("User"))?;
-    if with(&app, |c| cohort_of(c, &u.id)).map_err(internal)?.as_deref() != Some(cohort.as_str()) {
-        return Err(not_found("Cohort member"));
-    }
-    audited(&app, &by, "cohort.member_removed", ("user", &u.id), |c, revision| {
-        let from = cohort_of(c, &u.id)?;
-        c.execute("DELETE FROM protocol_cohort_members WHERE account = ? AND cohort = ?", params![u.id, cohort])?;
-        Ok(json!({ "account": u.id, "from": from, "to": Value::Null, "revision": revision.to_string(), "reason": reason }))
-    })?;
+    let u = app.db.find_user_any(&user).ok_or_else(|| not_found("User"))?;
+    change(
+        &app,
+        &by,
+        |c| cohort_of(c, &u.id),
+        |was| match was {
+            Some(w) if *w == cohort => Ok(Some(("cohort.member_removed", ("user", u.id.clone())))),
+            _ => Err(not_found("Cohort member")),
+        },
+        |c, from, revision| {
+            c.execute("DELETE FROM protocol_cohort_members WHERE account = ?", [&u.id])?;
+            Ok(json!({ "account": u.id, "from": from, "to": Value::Null, "revision": revision.to_string(), "reason": reason }))
+        },
+    )?;
     answer(&app, &cohort, true)
+}
+
+/// Takes an erased person out of their cohort, inside `Db::erase_user`'s transaction
+/// (ADR 0102), moving the revision if they were in one. Nothing to do on a Server whose
+/// cohort tables don't exist yet. The erasure's own audit event covers it.
+pub fn erase(c: &Connection, account: &str) -> rusqlite::Result<()> {
+    let table = |name: &str| c.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?)", [name], |r| r.get::<_, bool>(0));
+    if table("protocol_cohort_members")? && c.execute("DELETE FROM protocol_cohort_members WHERE account = ?", [account])? > 0 && table("protocol_cohort_revision")? {
+        bump(c)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -456,6 +520,102 @@ mod tests {
         assert_eq!(require(&app, Some("u_ana"), "live_mode_v1"), Err(WorkflowDisabled::new("live_mode_v1", 3)), "unknown workflows are off");
         let caps = capabilities(&app, Some("u_ana")).unwrap();
         assert_eq!(serde_json::to_value(&caps).unwrap(), json!({ "revision": "3", "workflows": [{ "id": "daily_briefing_v1", "revision": "3", "cohort": "pilot_a", "enabled": true }] }));
+    }
+
+    fn events(app: &App) -> Vec<crate::db::AuditEvent> {
+        app.db.audit_events(&crate::audit::Filter { actions: vec!["cohort.*".into()], ..Default::default() }, 100, true)
+    }
+
+    fn sql(app: &App, s: &str) {
+        with(app, |c| c.execute_batch(s)).unwrap();
+    }
+
+    /// `plan` runs between the read it plans on and the transaction, so a write there is a
+    /// competing admin's change landing in that gap.
+    fn competing(once: &std::cell::Cell<bool>, app: &App, s: &str) {
+        if once.replace(false) {
+            sql(app, s);
+        }
+    }
+
+    #[test]
+    fn a_removal_planned_on_stale_state_records_nothing() {
+        let app = app();
+        sql(&app, "INSERT INTO protocol_cohort_members (account, cohort, revision, changed_at) VALUES ('u_ana', 'pilot_a', 1, 0); INSERT INTO protocol_cohort_revision VALUES (1, 1);");
+        let once = std::cell::Cell::new(true);
+        let got = change(
+            &app,
+            &Who::system("test"),
+            |c| cohort_of(c, "u_ana"),
+            |was| {
+                competing(&once, &app, "UPDATE protocol_cohort_members SET cohort = 'pilot_b', revision = 2; UPDATE protocol_cohort_revision SET revision = 2;");
+                match was.as_deref() {
+                    Some("pilot_a") => Ok(Some(("cohort.member_removed", ("user", "u_ana".into())))),
+                    _ => Err(not_found("Cohort member")),
+                }
+            },
+            |c, _, _| c.execute("DELETE FROM protocol_cohort_members WHERE account = 'u_ana'", []).map(|_| json!({})),
+        );
+        assert_eq!(got.err().map(|e| e.0), Some(StatusCode::NOT_FOUND), "planned again on pilot_b, where there's nothing to remove from pilot_a");
+        assert_eq!(with(&app, |c| cohort_of(c, "u_ana")).unwrap().as_deref(), Some("pilot_b"), "the competing move stands");
+        assert_eq!(with(&app, revision).unwrap(), 2, "no revision for a change that didn't happen");
+        assert!(events(&app).is_empty(), "and no event");
+    }
+
+    #[test]
+    fn a_change_someone_else_already_made_is_a_no_op() {
+        let app = app();
+        let once = std::cell::Cell::new(true);
+        let got = change(
+            &app,
+            &Who::system("test"),
+            |c| flag(c, DAILY_BRIEFING, "pilot_a"),
+            |&(on, _)| {
+                competing(&once, &app, "INSERT INTO protocol_cohort_revision VALUES (1, 1); INSERT INTO protocol_cohort_flags (workflow, cohort, enabled, revision, changed_at) VALUES ('daily_briefing_v1', 'pilot_a', 1, 1, 0);");
+                Ok((!on).then(|| ("cohort.workflow_enabled", ("workflow_flag", "pilot_a/daily_briefing_v1".into()))))
+            },
+            |_, _, _| panic!("nothing to write"),
+        );
+        assert!(!got.ok().unwrap(), "unchanged");
+        assert_eq!(with(&app, revision).unwrap(), 1, "only the competing change's revision");
+        assert!(events(&app).is_empty());
+    }
+
+    #[test]
+    fn the_event_names_the_state_it_replaced() {
+        let app = app();
+        let once = std::cell::Cell::new(true);
+        let got = change(
+            &app,
+            &Who::system("test"),
+            |c| cohort_of(c, "u_ana"),
+            |was| {
+                competing(&once, &app, "INSERT INTO protocol_cohort_revision VALUES (1, 1); INSERT INTO protocol_cohort_members (account, cohort, revision, changed_at) VALUES ('u_ana', 'pilot_b', 1, 0);");
+                Ok(Some((if was.is_some() { "cohort.member_moved" } else { "cohort.member_added" }, ("user", "u_ana".into()))))
+            },
+            |c, from, revision| {
+                c.execute("INSERT INTO protocol_cohort_members (account, cohort, revision, changed_at) VALUES ('u_ana', 'pilot_c', ?1, 0) ON CONFLICT (account) DO UPDATE SET cohort = 'pilot_c', revision = ?1", [revision])?;
+                Ok(json!({ "from": from, "revision": revision }))
+            },
+        );
+        assert!(got.ok().unwrap());
+        let log = events(&app);
+        assert_eq!(log.len(), 1);
+        assert_eq!((log[0].action.as_str(), &log[0].details), ("cohort.member_moved", &json!({ "from": "pilot_b", "revision": 2 })), "planned again: a move from pilot_b, not an add");
+    }
+
+    #[test]
+    fn erasing_someone_takes_them_out_of_their_cohort() {
+        let app = app();
+        let gone = |c: &Connection| c.query_row("SELECT count(*) FROM sqlite_master WHERE name LIKE 'protocol_cohort%'", [], |r| r.get::<_, i64>(0));
+        assert_eq!(app.db.with_conn(gone).unwrap(), 0);
+        app.db.with_conn(|c| erase(c, "u_ana")).unwrap();
+        assert_eq!(app.db.with_conn(gone).unwrap(), 0, "no tables yet: nothing to do, and none made");
+        sql(&app, "INSERT INTO protocol_cohort_members (account, cohort, revision, changed_at) VALUES ('u_ana', 'pilot_a', 1, 0), ('u_bo', 'pilot_a', 2, 0); INSERT INTO protocol_cohort_revision VALUES (1, 2);");
+        app.db.with_conn(|c| erase(c, "u_ana")).unwrap();
+        assert_eq!(with(&app, |c| Ok((cohort_of(c, "u_ana")?, cohort_of(c, "u_bo")?, revision(c)?))).unwrap(), (None, Some("pilot_a".into()), 3));
+        app.db.with_conn(|c| erase(c, "u_ana")).unwrap();
+        assert_eq!(with(&app, revision).unwrap(), 3, "not a member: no new revision");
     }
 
     #[test]

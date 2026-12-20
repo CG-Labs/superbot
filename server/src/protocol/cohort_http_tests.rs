@@ -349,3 +349,94 @@ async fn q20_replays() {
     let actions: Vec<String> = events(&app).into_iter().map(|e| e.action).collect();
     assert_eq!(actions, ["cohort.member_added", "cohort.workflow_enabled", "cohort.workflow_disabled", "cohort.workflow_enabled", "cohort.workflow_disabled"]);
 }
+
+// ---- Erasure and concurrency ----
+
+#[tokio::test]
+async fn erasing_a_person_takes_them_out_of_their_cohort() {
+    let (port, app, admin, _) = serve_app().await;
+    let (ana_id, _) = user_with(port, &admin, "ana@example.com", "member").await;
+    let tables = |app: &AppState| app.db.with_conn(|c| c.query_row("SELECT count(*) FROM sqlite_master WHERE name LIKE 'protocol_cohort%'", [], |r| r.get::<_, i64>(0)).unwrap());
+    assert_eq!(tables(&app), 0, "nobody has touched cohorts");
+    app.db.erase_user(&ana_id, "erased-1", None, &[]).expect("erasure works before the cohort tables exist");
+    assert_eq!(tables(&app), 0, "and makes none");
+
+    let (bo_id, _) = user_with(port, &admin, "bo@example.com", "member").await;
+    let (cy_id, _) = user_with(port, &admin, "cy@example.com", "member").await;
+    add_member(port, &admin, "pilot_a", &bo_id).await;
+    add_member(port, &admin, "pilot_a", &cy_id).await;
+    app.db.erase_user(&bo_id, "erased-2", None, &[]).unwrap();
+    let (_, list) = call(port, "GET", "/api/admin/cohorts", &admin, "").await;
+    let list = parse(&list);
+    assert_eq!(list["revision"], "3", "leaving moves the revision");
+    let members: Vec<&str> = list["cohorts"][0]["members"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap()).collect();
+    assert_eq!(members, [cy_id.as_str()], "the erased person is gone from the cohort");
+
+    // A row left by a botd from before this cleanup can still be removed.
+    app.db.with_conn(|c| c.execute("INSERT INTO protocol_cohort_members (account, cohort, revision, changed_at) VALUES (?, 'pilot_a', 3, 0)", [&ana_id])).unwrap();
+    let (code, body) = call(port, "DELETE", &format!("/api/admin/cohorts/pilot_a/members/{ana_id}"), &admin, "").await;
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(parse(&body)["cohort"]["members"].as_array().map(Vec::len), Some(1));
+}
+
+/// Admins racing each other: every request either changes something and records exactly
+/// that, or changes nothing and records nothing, so the history replays to the end state.
+#[tokio::test]
+async fn racing_admins_leave_a_history_that_adds_up() {
+    let (port, app, admin, _) = serve_app().await;
+    let (ana_id, ana) = user_with(port, &admin, "ana@example.com", "member").await;
+    add_member(port, &admin, "pilot_a", &ana_id).await;
+    let mut tasks = Vec::new();
+    for i in 0..48 {
+        let (admin, ana_id) = (admin.clone(), ana_id.clone());
+        tasks.push(tokio::spawn(async move {
+            let (method, path, body) = match i % 4 {
+                0 => ("PUT", format!("/api/admin/cohorts/pilot_a/workflows/{DAILY_BRIEFING}"), r#"{"enabled":true,"reason":"on"}"#.to_string()),
+                1 => ("PUT", format!("/api/admin/cohorts/pilot_a/workflows/{DAILY_BRIEFING}"), r#"{"enabled":false,"reason":"off"}"#.to_string()),
+                2 => ("PUT", format!("/api/admin/cohorts/{}/members/{ana_id}", if i % 8 == 2 { "pilot_a" } else { "pilot_b" }), String::new()),
+                _ => ("DELETE", format!("/api/admin/cohorts/{}/members/{ana_id}", if i % 8 == 3 { "pilot_a" } else { "pilot_b" }), String::new()),
+            };
+            let (code, res) = call(port, method, &path, &admin, &body).await;
+            assert!(code == 200 || (method == "DELETE" && code == 404), "{method} {path}: {code} {res}");
+            (code == 200).then(|| parse(&res)["changed"] == true).unwrap_or(false)
+        }));
+    }
+    let mut changed = 0;
+    for t in tasks {
+        changed += usize::from(t.await.unwrap());
+    }
+    let log = events(&app);
+    assert_eq!(log.len(), changed + 1, "one event per real change, plus the first add");
+    let mut flag = (false, "0".to_string());
+    let mut member: Option<String> = None;
+    for (i, e) in log.iter().enumerate() {
+        let d = &e.details;
+        let revision = if e.action.starts_with("cohort.workflow_") { &d["to"]["revision"] } else { &d["revision"] };
+        assert_eq!(revision, &json!((i + 1).to_string()), "{}: revisions in order, no gaps", e.action);
+        if e.action.starts_with("cohort.workflow_") {
+            assert_eq!((d["from"]["enabled"].as_bool().unwrap(), d["from"]["revision"].as_str().unwrap().to_string()), flag, "{i}: from what was there");
+            assert_ne!(d["to"]["enabled"].as_bool(), Some(flag.0), "{i}: a real change");
+            flag = (d["to"]["enabled"].as_bool().unwrap(), d["to"]["revision"].as_str().unwrap().to_string());
+        } else {
+            assert_eq!(d["from"].as_str(), member.as_deref(), "{i}: {} from where they were", e.action);
+            let to = d["to"].as_str().map(String::from);
+            assert_ne!(to, member, "{i}: a real change");
+            let want = match (&member, &to) {
+                (_, None) => "cohort.member_removed",
+                (None, Some(_)) => "cohort.member_added",
+                (Some(_), Some(_)) => "cohort.member_moved",
+            };
+            assert_eq!(e.action, want, "{i}");
+            member = to;
+        }
+    }
+    let (_, list) = call(port, "GET", "/api/admin/cohorts", &admin, "").await;
+    assert_eq!(parse(&list)["revision"], json!(log.len().to_string()));
+    let caps = capabilities(port, &ana).await;
+    assert_eq!(caps["revision"], json!(log.len().to_string()));
+    match &member {
+        Some(c) if c == "pilot_a" => assert_eq!(caps["workflows"][0]["enabled"], flag.0),
+        Some(c) => assert_eq!(caps["workflows"][0]["cohort"], c.as_str()),
+        None => assert_eq!(caps["workflows"], json!([])),
+    }
+}

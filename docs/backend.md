@@ -552,7 +552,7 @@ Pilot cohorts (Q20, [ADR 0366](adr/0366-cohort-workflow-flags.md)), admins only,
 - `GET /api/admin/cohorts` → `{revision, workflows, cohorts: [{id, members: [{id, email, name, since}], workflows: [{id, enabled, revision, changedAt, changedBy}]}]}`
 - `PUT /api/admin/cohorts/{cohort}/workflows/{workflow} {enabled, reason}`: on or off for the cohort; off is the rollback. `reason` (1 to 500 characters) is required. Audited `cohort.workflow_enabled` / `cohort.workflow_disabled`, with `{cohort, workflow, from: {enabled, revision}, to: {enabled, revision}, reason}`
 - `PUT /api/admin/cohorts/{cohort}/members/{user} {reason?}` (id or email): joins, or moves from another cohort. Audited `cohort.member_added` / `cohort.member_moved`, with `{account, from, to, revision, reason}`
-- `DELETE /api/admin/cohorts/{cohort}/members/{user}` (optional `{reason}`): leaves, so every flagged workflow is off for them. Audited `cohort.member_removed`
+- `DELETE /api/admin/cohorts/{cohort}/members/{user}` (optional `{reason}`): leaves, so every flagged workflow is off for them. Audited `cohort.member_removed`. Erasing a person also takes them out
 
 Sign-ups ([ADR 0022](adr/0022-landing-and-signups.md)). Submitting and the config are public; the rest is admin only:
 
