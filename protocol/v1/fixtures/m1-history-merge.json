@@ -1,0 +1,477 @@
+{
+  "$schema": "./fixture.schema.json",
+  "id": "m1-history-merge",
+  "scenario": "M1",
+  "title": "History: older pages merge by ID and revision",
+  "description": "History pages come from the snapshot cut that issued their token, so a page can be older than the stream. Merging by ID and revision keeps the newer edit and the deletion. Two windows paging from different cuts converge.",
+  "protocolVersion": "1.0",
+  "windows": {
+    "iphone": {
+      "server": "srv_home",
+      "account": "acct_ana",
+      "client": "ios",
+      "protocolVersion": "1.0"
+    },
+    "web": {
+      "server": "srv_home",
+      "account": "acct_ana",
+      "client": "web",
+      "protocolVersion": "1.0"
+    }
+  },
+  "steps": [
+    {
+      "window": "iphone",
+      "note": "Snapshot at 30 holds only the newest message",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/snapshot",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "protocolVersion": "1.0",
+          "scope": {
+            "serverId": "srv_home",
+            "accountId": "acct_ana"
+          },
+          "epoch": "ep_1",
+          "head": "30",
+          "cursor": "cur_9_30",
+          "generatedAt": 1797724830000,
+          "capabilities": {
+            "revision": "1",
+            "workflows": [
+              {
+                "id": "daily_briefing_v1",
+                "revision": "1",
+                "cohort": "pilot_a",
+                "enabled": false
+              }
+            ]
+          },
+          "bots": [
+            {
+              "id": "bot_scout",
+              "name": "Scout",
+              "rev": "1"
+            }
+          ],
+          "arrangement": {
+            "rev": "1",
+            "order": [
+              "bot_scout"
+            ],
+            "pins": []
+          },
+          "threads": [
+            {
+              "id": "th_9",
+              "botId": "bot_scout",
+              "title": "Archive",
+              "rev": "1",
+              "shared": false,
+              "createdAt": 1797724800000
+            }
+          ],
+          "messages": [
+            {
+              "id": "msg_h3",
+              "threadId": "th_9",
+              "botId": "bot_scout",
+              "seq": "30",
+              "rev": "1",
+              "role": "bot",
+              "state": "final",
+              "text": "Train at 9:10.",
+              "createdAt": 1797724820000
+            }
+          ],
+          "history": [
+            {
+              "threadId": "th_9",
+              "token": "hist_th_9_30"
+            }
+          ],
+          "drafts": [],
+          "readMarkers": [],
+          "unread": {
+            "total": 0,
+            "threads": [],
+            "bots": []
+          },
+          "runs": [],
+          "steps": [],
+          "replies": [],
+          "cards": []
+        }
+      }
+    },
+    {
+      "window": "iphone",
+      "note": "Opens the stream after cur_9_30",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/events",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0",
+          "Last-Event-ID": "cur_9_30"
+        }
+      },
+      "response": {
+        "status": 200
+      }
+    },
+    {
+      "window": "iphone",
+      "note": "An older message is edited, another deleted",
+      "sse": [
+        {
+          "event": "commit",
+          "id": "cur_9_31",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "31",
+            "prev": "30",
+            "at": 1797724840000,
+            "changes": [
+              {
+                "kind": "message.updated",
+                "message": {
+                  "id": "msg_h2",
+                  "threadId": "th_9",
+                  "botId": "bot_scout",
+                  "seq": "12",
+                  "rev": "2",
+                  "role": "bot",
+                  "state": "final",
+                  "text": "Lunch at one.",
+                  "createdAt": 1797724803000
+                }
+              }
+            ]
+          }
+        },
+        {
+          "event": "commit",
+          "id": "cur_9_32",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "32",
+            "prev": "31",
+            "at": 1797724841000,
+            "changes": [
+              {
+                "kind": "message.deleted",
+                "id": "msg_h1",
+                "threadId": "th_9",
+                "rev": "2"
+              }
+            ]
+          }
+        },
+        {
+          "event": "caught_up",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "32"
+          }
+        }
+      ]
+    },
+    {
+      "window": "iphone",
+      "note": "A page from the cut at 30 arrives after the edit and the deletion: the newer revisions win",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/history?token=hist_th_9_30",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "threadId": "th_9",
+          "messages": [
+            {
+              "id": "msg_h1",
+              "threadId": "th_9",
+              "botId": "bot_scout",
+              "seq": "10",
+              "rev": "1",
+              "role": "bot",
+              "state": "final",
+              "text": "Old plan: fly Tuesday.",
+              "createdAt": 1797724802000
+            },
+            {
+              "id": "msg_h2",
+              "threadId": "th_9",
+              "botId": "bot_scout",
+              "seq": "12",
+              "rev": "1",
+              "role": "bot",
+              "state": "final",
+              "text": "Lunch at noon.",
+              "createdAt": 1797724803000
+            }
+          ],
+          "next": "hist_th_9_30_p2"
+        }
+      }
+    },
+    {
+      "window": "iphone",
+      "note": "The oldest page",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/history?token=hist_th_9_30_p2",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "threadId": "th_9",
+          "messages": [
+            {
+              "id": "msg_h0",
+              "threadId": "th_9",
+              "botId": "bot_scout",
+              "seq": "5",
+              "rev": "1",
+              "role": "bot",
+              "state": "final",
+              "text": "Welcome back.",
+              "createdAt": 1797724801000
+            }
+          ]
+        }
+      }
+    },
+    {
+      "window": "web",
+      "note": "Snapshot at 32",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/snapshot",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "protocolVersion": "1.0",
+          "scope": {
+            "serverId": "srv_home",
+            "accountId": "acct_ana"
+          },
+          "epoch": "ep_1",
+          "head": "32",
+          "cursor": "cur_9_32",
+          "generatedAt": 1797724850000,
+          "capabilities": {
+            "revision": "1",
+            "workflows": [
+              {
+                "id": "daily_briefing_v1",
+                "revision": "1",
+                "cohort": "pilot_a",
+                "enabled": false
+              }
+            ]
+          },
+          "bots": [
+            {
+              "id": "bot_scout",
+              "name": "Scout",
+              "rev": "1"
+            }
+          ],
+          "arrangement": {
+            "rev": "1",
+            "order": [
+              "bot_scout"
+            ],
+            "pins": []
+          },
+          "threads": [
+            {
+              "id": "th_9",
+              "botId": "bot_scout",
+              "title": "Archive",
+              "rev": "1",
+              "shared": false,
+              "createdAt": 1797724800000
+            }
+          ],
+          "messages": [
+            {
+              "id": "msg_h3",
+              "threadId": "th_9",
+              "botId": "bot_scout",
+              "seq": "30",
+              "rev": "1",
+              "role": "bot",
+              "state": "final",
+              "text": "Train at 9:10.",
+              "createdAt": 1797724820000
+            }
+          ],
+          "history": [
+            {
+              "threadId": "th_9",
+              "token": "hist_th_9_32"
+            }
+          ],
+          "drafts": [],
+          "readMarkers": [],
+          "unread": {
+            "total": 0,
+            "threads": [],
+            "bots": []
+          },
+          "runs": [],
+          "steps": [],
+          "replies": [],
+          "cards": []
+        }
+      }
+    },
+    {
+      "window": "web",
+      "note": "Opens the stream after cur_9_32",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/events",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0",
+          "Last-Event-ID": "cur_9_32"
+        }
+      },
+      "response": {
+        "status": 200
+      }
+    },
+    {
+      "window": "web",
+      "note": "Caught up",
+      "sse": [
+        {
+          "event": "caught_up",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "32"
+          }
+        }
+      ]
+    },
+    {
+      "window": "web",
+      "note": "An expired page token is refused",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/history?token=hist_th_9_30",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        }
+      },
+      "response": {
+        "status": 410,
+        "body": {
+          "code": "page_expired",
+          "error": "This history cut expired. Page from a fresh snapshot."
+        }
+      }
+    },
+    {
+      "window": "web",
+      "note": "Pages from its own cut at 32",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/history?token=hist_th_9_32",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "threadId": "th_9",
+          "messages": [
+            {
+              "id": "msg_h0",
+              "threadId": "th_9",
+              "botId": "bot_scout",
+              "seq": "5",
+              "rev": "1",
+              "role": "bot",
+              "state": "final",
+              "text": "Welcome back.",
+              "createdAt": 1797724801000
+            },
+            {
+              "id": "msg_h2",
+              "threadId": "th_9",
+              "botId": "bot_scout",
+              "seq": "12",
+              "rev": "2",
+              "role": "bot",
+              "state": "final",
+              "text": "Lunch at one.",
+              "createdAt": 1797724803000
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "expect": {
+    "iphone": {
+      "seq": "32",
+      "stale": false,
+      "messages": {
+        "th_9": [
+          {
+            "id": "msg_h0",
+            "text": "Welcome back."
+          },
+          {
+            "id": "msg_h2",
+            "text": "Lunch at one."
+          },
+          {
+            "id": "msg_h3",
+            "text": "Train at 9:10."
+          }
+        ]
+      }
+    },
+    "web": {
+      "seq": "32",
+      "stale": false,
+      "messages": {
+        "th_9": [
+          {
+            "id": "msg_h0",
+            "text": "Welcome back."
+          },
+          {
+            "id": "msg_h2",
+            "text": "Lunch at one."
+          },
+          {
+            "id": "msg_h3",
+            "text": "Train at 9:10."
+          }
+        ]
+      }
+    }
+  }
+}

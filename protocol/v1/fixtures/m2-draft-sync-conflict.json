@@ -3,7 +3,7 @@
   "id": "m2-draft-sync-conflict",
   "scenario": "M2",
   "title": "Draft: server-side sync, send consumes, stale save conflicts",
-  "description": "The iPhone and the PC edit one server-side Draft. Each save names its base revision. The PC sends revision 4, which consumes it. The iPhone's offline save over revision 3 is rejected with the current Draft and never resent automatically; the user keeps their text with a new command. Retries by command ID get the original answer.",
+  "description": "The iPhone and the PC edit one server-side Draft. Each save names its base revision. The PC sends revision 4, which consumes it. The iPhone's offline save over revision 3 is rejected with the current Draft and never resent automatically; the user keeps their text with a new command. The send is first pending; a lookup and a retry by command ID both get the committed receipt.",
   "protocolVersion": "1.0",
   "windows": {
     "iphone": {
@@ -415,7 +415,7 @@
     },
     {
       "window": "windows",
-      "note": "Sends revision 4",
+      "note": "Sends revision 4; botd accepts it as pending",
       "request": {
         "method": "POST",
         "path": "/api/v1/commands",
@@ -432,18 +432,11 @@
         }
       },
       "response": {
-        "status": 200,
+        "status": 202,
         "body": {
           "commandId": "cmd_win_send_0001",
           "kind": "message.send",
-          "state": "committed",
-          "epoch": "ep_1",
-          "seq": "63",
-          "entity": {
-            "kind": "message",
-            "id": "msg_20",
-            "rev": "1"
-          }
+          "state": "pending"
         }
       }
     },
@@ -773,20 +766,12 @@
     },
     {
       "window": "windows",
-      "note": "A lost-response retry of the send returns the original receipt",
+      "note": "Looks the pending send up by ID: committed at 63",
       "request": {
-        "method": "POST",
-        "path": "/api/v1/commands",
+        "method": "GET",
+        "path": "/api/v1/commands/cmd_win_send_0001",
         "headers": {
           "SuperBot-Protocol-Version": "1.0"
-        },
-        "body": {
-          "protocolVersion": "1.0",
-          "commandId": "cmd_win_send_0001",
-          "kind": "message.send",
-          "threadId": "th_2",
-          "draftRev": "4",
-          "text": "Book the venue for Friday"
         }
       },
       "response": {
@@ -807,12 +792,20 @@
     },
     {
       "window": "windows",
-      "note": "Looks the send up by ID",
+      "note": "A lost-response retry of the send returns the committed receipt",
       "request": {
-        "method": "GET",
-        "path": "/api/v1/commands/cmd_win_send_0001",
+        "method": "POST",
+        "path": "/api/v1/commands",
         "headers": {
           "SuperBot-Protocol-Version": "1.0"
+        },
+        "body": {
+          "protocolVersion": "1.0",
+          "commandId": "cmd_win_send_0001",
+          "kind": "message.send",
+          "threadId": "th_2",
+          "draftRev": "4",
+          "text": "Book the venue for Friday"
         }
       },
       "response": {

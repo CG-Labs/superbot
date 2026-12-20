@@ -160,6 +160,10 @@ export interface paths {
          *     A receipt acknowledges acceptance, not execution. Wait for the stream or a snapshot to
          *     reflect the change. Never advance the mirror from a receipt. After a lost response,
          *     look the command up or resend the same body with the same ID.
+         *
+         *     Only 200, 202 and 409 answers are stored under the command ID. A refusal before the
+         *     mutation boundary (400, 403, 422) leaves no record: the same request gets the same
+         *     refusal, and lookup answers 404.
          */
         post: operations["postCommand"];
         delete?: never;
@@ -199,8 +203,8 @@ export interface paths {
         put?: never;
         /**
          * Get a fresh, short-lived review challenge for one card revision (Q8).
-         * @description Bound to this session, the card, its revision and digest. Request it only after a
-         *     local unlock, and discard it on lock or expiry. It is required by `card.decide`.
+         * @description Bound to this session, the card, its revision and digest. Request it only while live
+         *     and after a local unlock, and discard it on lock or expiry. It is required by `card.decide`.
          */
         post: operations["postCardChallenge"];
         delete?: never;
@@ -649,7 +653,7 @@ export interface components {
             offset: number;
             text: string;
         };
-        /** @description Replay reached the head. Live actions may be enabled once this arrives. */
+        /** @description Replay reached the head. Live actions, such as asking for a challenge or deciding a card, wait for this record on the open stream. */
         CaughtUp: {
             epoch: components["schemas"]["Id"];
             seq: components["schemas"]["Counter"];
@@ -715,8 +719,9 @@ export interface components {
             text: string;
         };
         /**
-         * @description Atomically create the message, start its Run, and consume Draft revision `draftRev`
-         *     with a newer empty revision. Never queued offline: an offline send stays editable text.
+         * @description Atomically create the user's message with exactly this text, start its Run, and consume
+         *     Draft revision `draftRev` with a newer empty revision whose `sent` names `draftRev` and
+         *     the new message, all in one commit. Never queued offline: an offline send stays editable text.
          */
         MessageSendCommand: {
             protocolVersion: components["schemas"]["ProtocolVersion"];
@@ -748,7 +753,9 @@ export interface components {
         };
         /**
          * @description The first valid decision from any unlocked, signed-in device on the Account wins at
-         *     botd's commit (Q8). Never queued offline, never sent from a notification.
+         *     botd's commit (Q8). Send it only while live (after `caught_up` on an open stream) and
+         *     unlocked, with a challenge this session holds. Never queued offline, never sent from a
+         *     notification.
          */
         CardDecideCommand: {
             protocolVersion: components["schemas"]["ProtocolVersion"];
@@ -1160,7 +1167,10 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description One page, oldest first. Merge by ID and revision. */
+            /**
+             * @description One page, oldest first, as of the cut that issued the token. Merge by ID and revision:
+             *     an edit or deletion already applied from the stream wins over the page.
+             */
             200: {
                 headers: {
                     [name: string]: unknown;

@@ -219,8 +219,12 @@ struct Mirror {
     stale: bool,
     update_required: bool,
     connected: bool,
+    /// `caught_up` arrived on the open stream: live actions such as decisions are enabled.
+    live: bool,
+    locked: bool,
     signed_out: bool,
     messages: BTreeMap<String, Vec<Msg>>,
+    deleted: BTreeMap<String, u64>,
     previews: BTreeMap<String, Preview>,
     fenced: HashSet<String>,
     drafts: BTreeMap<String, (u64, String)>,
@@ -278,8 +282,11 @@ impl Mirror {
     }
 
     fn upsert_message(&mut self, msg: &Value) {
-        let list = self.messages.entry(s(msg, "threadId").into()).or_default();
         let (id, rev) = (s(msg, "id"), c(msg, "rev"));
+        if self.deleted.get(id).is_some_and(|gone| *gone >= rev) {
+            return;
+        }
+        let list = self.messages.entry(s(msg, "threadId").into()).or_default();
         if let Some(at) = list.iter().position(|m| m.id == id) {
             if rev <= list[at].rev {
                 return;
@@ -327,6 +334,8 @@ impl Mirror {
                 if let Some(list) = self.messages.get_mut(s(ch, "threadId")) {
                     list.retain(|m| m.id != s(ch, "id") || m.rev >= c(ch, "rev"));
                 }
+                let gone = self.deleted.entry(s(ch, "id").into()).or_default();
+                *gone = (*gone).max(c(ch, "rev"));
             }
             "run.updated" => {
                 let r = &ch["run"];
@@ -454,12 +463,26 @@ impl Mirror {
         }
         v
     }
+
+    fn can_act(&self) -> bool {
+        self.live && self.connected && !self.stale && !self.locked && !self.signed_out
+    }
 }
 
+#[derive(Clone)]
 struct Command {
     body: Value,
     status: u64,
     response: Value,
+}
+
+/// A review challenge botd issued to one window's session.
+struct Issued {
+    window: String,
+    card: String,
+    rev: String,
+    digest: String,
+    used: bool,
 }
 
 /// What botd has committed, as far as the trace shows it so far.
@@ -471,7 +494,9 @@ struct World {
     positions: HashMap<(Scope, String, u64), String>,
     commands: HashMap<(Scope, String), Command>,
     senders: HashMap<String, HashSet<Scope>>,
-    receipts: Vec<(Scope, String, u64, String)>,
+    receipts: Vec<(Scope, String, u64, Value)>,
+    challenges: HashMap<String, Issued>,
+    history: HashMap<String, (Scope, String, u64)>,
     digests: HashMap<(String, String, u64), String>,
     card_rev: HashMap<(Scope, String), u64>,
     resolutions: HashMap<(Scope, String), Value>,
@@ -609,6 +634,8 @@ struct Run<'a> {
     fixture: &'a Value,
     windows: HashMap<String, Window>,
     mirrors: HashMap<String, Mirror>,
+    /// Challenges each window holds and hasn't discarded.
+    held: HashMap<String, HashSet<String>>,
     world: World,
 }
 
@@ -624,7 +651,7 @@ impl<'a> Run<'a> {
             })
             .collect::<HashMap<_, _>>();
         let mirrors = windows.keys().map(|k| (k.clone(), Mirror::default())).collect();
-        Run { contract, fixture, windows, mirrors, world: World::default() }
+        Run { contract, fixture, windows, mirrors, held: HashMap::new(), world: World::default() }
     }
 
     fn active(&self, server: &str) -> String {
@@ -649,11 +676,15 @@ impl<'a> Run<'a> {
             };
             res.map_err(|v| Violation { check: v.check, msg: format!("step {i} ({}): {}", s(step, "note"), v.msg) })?;
         }
-        for (scope, epoch, seq, id) in &self.world.receipts {
+        for (scope, epoch, seq, cmd) in &self.world.receipts {
+            let id = s(cmd, "commandId");
             let env = self.world.log.get(&(scope.clone(), epoch.clone(), *seq));
-            ensure(env.is_some_and(|e| s(e, "commandId") == id), "receipt_without_commit", || {
-                format!("command {id} names seq {seq}, but the log there doesn't carry it")
-            })?;
+            let Some(env) = env.filter(|e| s(e, "commandId") == id) else {
+                return fail("receipt_without_commit", format!("command {id} names seq {seq}, but the log there doesn't carry it"));
+            };
+            if s(cmd, "kind") == "message.send" {
+                send_effects(env, cmd)?;
+            }
         }
         for (name, expect) in self.fixture["expect"].as_object().unwrap() {
             let mirror = self.mirrors.get(name).ok_or_else(|| Violation { check: "window", msg: format!("no window {name}") })?;
@@ -667,8 +698,19 @@ impl<'a> Run<'a> {
     fn local(&mut self, name: &str, what: &str) {
         let m = self.mirrors.get_mut(name).unwrap();
         match what {
-            "close" | "offline" => m.connected = false,
-            "sign_out" => *m = Mirror { signed_out: true, ..Mirror::default() },
+            "close" | "offline" => {
+                m.connected = false;
+                m.live = false;
+            }
+            "lock" => {
+                m.locked = true;
+                self.held.remove(name);
+            }
+            "unlock" => m.locked = false,
+            "sign_out" => {
+                *m = Mirror { signed_out: true, ..Mirror::default() };
+                self.held.remove(name);
+            }
             _ => {}
         }
     }
@@ -759,9 +801,10 @@ impl<'a> Run<'a> {
                 self.mirrors.get_mut(name).unwrap().set_capabilities(&body);
                 Ok(())
             }
-            ("POST", "/api/v1/commands") => self.command(w, &req["body"], status, &body, &what),
+            ("GET", "/api/v1/history") if status == 200 => self.history(name, w, path, &body, &what),
+            ("POST", "/api/v1/commands") => self.command(name, w, &req["body"], status, &body, &what),
             ("GET", "/api/v1/commands/{commandId}") => self.lookup(w, path, status, &body, &what),
-            ("POST", "/api/v1/cards/{cardId}/challenges") => self.challenge(w, path, &req["body"], status, &body, &what),
+            ("POST", "/api/v1/cards/{cardId}/challenges") => self.challenge(name, w, path, &req["body"], status, &body, &what),
             _ => Ok(()),
         }
     }
@@ -797,7 +840,33 @@ impl<'a> Run<'a> {
             self.world.write_reply(&w.scope.0, s(r, "id"), generation, 0, s(r, "text"))?;
             self.world.reply_gen.insert((w.scope.0.clone(), s(r, "id").into()), generation);
         }
-        self.mirrors.insert(name.into(), Mirror::from_snapshot(snap));
+        for h in snap["history"].as_array().unwrap() {
+            self.world.history.insert(s(h, "token").into(), (w.scope.clone(), s(h, "threadId").into(), c(snap, "head")));
+        }
+        let locked = self.mirrors[name].locked;
+        self.mirrors.insert(name.into(), Mirror { locked, ..Mirror::from_snapshot(snap) });
+        Ok(())
+    }
+
+    /// A page of older messages, bound to the snapshot cut that issued its token.
+    fn history(&mut self, name: &str, w: &Window, path: &str, page: &Value, what: &str) -> Res<()> {
+        let token = path.split_once("token=").map(|(_, t)| t.split('&').next().unwrap()).unwrap_or_default();
+        let Some((scope, thread, cut)) = self.world.history.get(token).cloned() else {
+            return fail("history", format!("{what}: a page for a token nobody issued"));
+        };
+        ensure(scope == w.scope, "isolation", || format!("{what}: {name} paged another partition's history"))?;
+        ensure(s(page, "threadId") == thread, "history", || format!("{what}: a page of {} for a token of {thread}", s(page, "threadId")))?;
+        let mirror = self.mirrors.get_mut(name).unwrap();
+        for msg in page["messages"].as_array().unwrap() {
+            ensure(s(msg, "threadId") == thread && c(msg, "seq") <= cut, "history", || {
+                format!("{what}: message {} at {} of {} is outside the cut at {cut} of {thread}", s(msg, "id"), s(msg, "seq"), s(msg, "threadId"))
+            })?;
+            self.world.observe_message(&w.scope, msg)?;
+            mirror.upsert_message(msg);
+        }
+        if let Some(next) = page.get("next").and_then(Value::as_str) {
+            self.world.history.insert(next.into(), (scope, thread, cut));
+        }
         Ok(())
     }
 
@@ -813,6 +882,7 @@ impl<'a> Run<'a> {
             });
         }
         let mirror = self.mirrors.get_mut(name).unwrap();
+        mirror.live = false;
         if status == 410 {
             mirror.stale = true;
             mirror.connected = false;
@@ -864,15 +934,17 @@ impl<'a> Run<'a> {
                 self.mirrors.get_mut(name).unwrap().delta(data);
             }
             "caught_up" => {
-                let m = &self.mirrors[name];
+                let m = self.mirrors.get_mut(name).unwrap();
                 ensure(m.stale || (m.seq == Some(c(data, "seq")) && m.epoch.as_deref() == Some(s(data, "epoch"))), "caught_up", || {
                     format!("{name} caught up at {} but applied {:?}", s(data, "seq"), m.seq)
                 })?;
+                m.live = !m.stale;
             }
             "reset" => {
                 let m = self.mirrors.get_mut(name).unwrap();
                 m.stale = true;
                 m.connected = false;
+                m.live = false;
             }
             "update_required" => {
                 let sent = w.version.as_deref();
@@ -886,15 +958,19 @@ impl<'a> Run<'a> {
                 m.update_required = true;
                 m.stale = true;
                 m.connected = false;
+                m.live = false;
             }
             other => return fail("schema", format!("unknown record {other}")),
         }
         Ok(())
     }
 
-    fn command(&mut self, w: &Window, cmd: &Value, status: u64, body: &Value, what: &str) -> Res<()> {
+    fn command(&mut self, name: &str, w: &Window, cmd: &Value, status: u64, body: &Value, what: &str) -> Res<()> {
         let id = s(cmd, "commandId").to_string();
         let key = (w.scope.clone(), id.clone());
+        if s(cmd, "kind") == "card.decide" {
+            self.may_decide(name, cmd, what)?;
+        }
         if let Some(first) = self.world.commands.get(&key) {
             if first.body != *cmd {
                 return ensure(status == 409 && s(body, "code") == "command_id_reused", "commands", || {
@@ -905,12 +981,30 @@ impl<'a> Run<'a> {
             let settled = first.status == 202 && (status == 200 || status == 409);
             ensure(same || settled, "commands", || format!("{what}: retry of {id} got a different answer than {}", first.response))?;
             if settled {
+                self.receipt(w, cmd, status, body, what)?;
                 self.world.commands.insert(key, Command { body: cmd.clone(), status, response: body.clone() });
             }
             return Ok(());
         }
         ensure(s(body, "code") != "command_id_reused", "commands", || format!("{what}: {id} is new"))?;
         self.world.senders.entry(id.clone()).or_default().insert(w.scope.clone());
+        self.receipt(w, cmd, status, body, what)?;
+        let kind = s(cmd, "kind").to_string();
+        let res = match kind.as_str() {
+            "draft.save" | "message.send" => self.draft_command(w, cmd, status, body, what),
+            "read.advance" => self.read_command(w, cmd, status, body, what),
+            "card.decide" => self.decide_command(name, w, cmd, status, body, what),
+            _ => Ok(()),
+        };
+        // Refusals before the mutation boundary (400, 403, 422) leave no record.
+        if matches!(status, 200 | 202 | 409) {
+            self.world.commands.insert(key, Command { body: cmd.clone(), status, response: body.clone() });
+        }
+        res
+    }
+
+    /// Checks one answer to a command and remembers the commit a committed receipt names.
+    fn receipt(&mut self, w: &Window, cmd: &Value, status: u64, body: &Value, what: &str) -> Res<()> {
         if let Some(echo) = body.get("commandId") {
             ensure(echo == &cmd["commandId"], "receipt", || format!("{what}: answers command {echo}"))?;
         }
@@ -921,19 +1015,23 @@ impl<'a> Run<'a> {
             if status == 200 {
                 ensure(body.get("seq").is_some() && body.get("epoch").is_some(), "receipt", || format!("{what}: no position"))?;
                 if body["noop"] != true {
-                    self.world.receipts.push((w.scope.clone(), s(body, "epoch").into(), c(body, "seq"), id.clone()));
+                    self.world.receipts.push((w.scope.clone(), s(body, "epoch").into(), c(body, "seq"), cmd.clone()));
                 }
             }
         }
-        let kind = s(cmd, "kind").to_string();
-        let res = match kind.as_str() {
-            "draft.save" | "message.send" => self.draft_command(w, cmd, status, body, what),
-            "read.advance" => self.read_command(w, cmd, status, body, what),
-            "card.decide" => self.decide_command(w, cmd, status, body, what),
-            _ => Ok(()),
-        };
-        self.world.commands.insert(key, Command { body: cmd.clone(), status, response: body.clone() });
-        res
+        Ok(())
+    }
+
+    /// What a client must hold before it sends a decision (Q8).
+    fn may_decide(&self, name: &str, cmd: &Value, what: &str) -> Res<()> {
+        let m = &self.mirrors[name];
+        ensure(m.can_act(), "live_actions", || {
+            format!("{what}: {name} decided while not live (caught up {}, stream {}, stale {}, locked {})", m.live, m.connected, m.stale, m.locked)
+        })?;
+        let chal = s(cmd, "challenge");
+        ensure(self.held.get(name).is_some_and(|h| h.contains(chal)), "challenge", || {
+            format!("{what}: {name} sent challenge {chal}, which it doesn't hold")
+        })
     }
 
     fn draft_command(&mut self, w: &Window, cmd: &Value, status: u64, body: &Value, what: &str) -> Res<()> {
@@ -975,19 +1073,28 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
-    fn decide_command(&mut self, w: &Window, cmd: &Value, status: u64, body: &Value, what: &str) -> Res<()> {
+    fn decide_command(&mut self, name: &str, w: &Window, cmd: &Value, status: u64, body: &Value, what: &str) -> Res<()> {
         let card = s(cmd, "cardId").to_string();
         let key = (w.scope.clone(), card.clone());
         let latest = self.world.card_rev.get(&key).copied();
         let shown = self.world.digests.get(&(w.scope.0.clone(), card.clone(), c(cmd, "rev"))).cloned();
         let decided = self.world.winners.contains_key(&key) || self.world.resolutions.contains_key(&key);
+        let chal = s(cmd, "challenge");
+        let valid = self.world.challenges.get(chal).is_some_and(|i| {
+            i.window == name && i.card == card && i.rev == s(cmd, "rev") && i.digest == s(cmd, "digest") && !i.used
+        });
         match status {
             200 => {
                 ensure(shown.as_deref() == Some(s(cmd, "digest")), "card_digest", || format!("{what}: approved a digest nobody was shown"))?;
                 ensure(Some(c(cmd, "rev")) == latest, "first_decision_wins", || format!("{what}: decided rev {} of {latest:?}", s(cmd, "rev")))?;
                 ensure(!decided, "first_decision_wins", || format!("{what}: a second decision on {card} committed"))?;
+                ensure(valid, "challenge", || format!("{what}: accepted challenge {chal}, which wasn't issued to {name} for this review or was used"))?;
                 ensure(body.get("decisionId").is_some(), "receipt", || format!("{what}: no decisionId"))?;
+                self.world.challenges.get_mut(chal).unwrap().used = true;
                 self.world.winners.insert(key, s(cmd, "commandId").into());
+            }
+            409 if s(body, "code") == "challenge_invalid" => {
+                ensure(!valid, "challenge", || format!("{what}: refused challenge {chal}, which is valid"))?;
             }
             409 if s(body, "code") == "already_resolved" => {
                 ensure(decided, "first_decision_wins", || format!("{what}: {card} isn't resolved yet"))?;
@@ -1011,7 +1118,8 @@ impl<'a> Run<'a> {
 
     fn lookup(&mut self, w: &Window, path: &str, status: u64, body: &Value, what: &str) -> Res<()> {
         let id = path.rsplit('/').next().unwrap();
-        let stored = self.world.commands.get(&(w.scope.clone(), id.to_string()));
+        let key = (w.scope.clone(), id.to_string());
+        let stored = self.world.commands.get(&key).cloned();
         match (status, stored) {
             (404, None) => Ok(()),
             (404, Some(_)) => fail("command_lookup", format!("{what}: a sent command is unknown")),
@@ -1019,19 +1127,32 @@ impl<'a> Run<'a> {
             (200, Some(cmd)) => {
                 let ok = match cmd.status {
                     200 => *body == cmd.response,
-                    202 => s(body, "commandId") == id,
+                    202 => s(body, "commandId") == id && s(body, "kind") == s(&cmd.body, "kind"),
                     _ => s(body, "state") == "rejected" && body["rejection"] == cmd.response,
                 };
-                ensure(ok, "command_lookup", || format!("{what}: {body} differs from the original {}", cmd.response))
+                ensure(ok, "command_lookup", || format!("{what}: {body} differs from the original {}", cmd.response))?;
+                let settled = match (cmd.status, s(body, "state")) {
+                    (202, "committed") => Some((200, body.clone())),
+                    (202, "rejected") => Some((409, body["rejection"].clone())),
+                    _ => None,
+                };
+                if let Some((status, response)) = settled {
+                    self.receipt(w, &cmd.body, status, body, what)?;
+                    self.world.commands.insert(key, Command { body: cmd.body, status, response });
+                }
+                Ok(())
             }
             _ => Ok(()),
         }
     }
 
-    fn challenge(&mut self, w: &Window, path: &str, req: &Value, status: u64, body: &Value, what: &str) -> Res<()> {
+    #[allow(clippy::too_many_arguments)]
+    fn challenge(&mut self, name: &str, w: &Window, path: &str, req: &Value, status: u64, body: &Value, what: &str) -> Res<()> {
         let card = path.split('/').nth(4).unwrap().to_string();
         let key = (w.scope.clone(), card.clone());
         let latest = self.world.card_rev.get(&key).copied();
+        let m = &self.mirrors[name];
+        ensure(m.can_act(), "live_actions", || format!("{what}: {name} asked for a challenge while not live or locked"))?;
         if status == 201 {
             let digest = self.world.digests.get(&(w.scope.0.clone(), card.clone(), c(req, "rev")));
             ensure(Some(c(req, "rev")) == latest && digest.map(String::as_str) == Some(s(req, "digest")), "card_digest", || {
@@ -1040,9 +1161,41 @@ impl<'a> Run<'a> {
             ensure(s(body, "digest") == s(req, "digest") && s(body, "rev") == s(req, "rev") && s(body, "cardId") == card, "card_digest", || {
                 format!("{what}: the challenge names something else")
             })?;
+            let chal = s(body, "challenge").to_string();
+            ensure(!self.world.challenges.contains_key(&chal), "challenge", || format!("{what}: challenge {chal} issued twice"))?;
+            let issued = Issued { window: name.into(), card, rev: s(body, "rev").into(), digest: s(body, "digest").into(), used: false };
+            self.world.challenges.insert(chal.clone(), issued);
+            self.held.entry(name.into()).or_default().insert(chal);
         }
         Ok(())
     }
+}
+
+/// A committed send creates the user's message with its exact text and consumes the Draft
+/// revision it names: a newer empty revision whose tombstone names that revision and message.
+fn send_effects(env: &Value, cmd: &Value) -> Res<()> {
+    let (id, thread, text) = (s(cmd, "commandId"), s(cmd, "threadId"), s(cmd, "text"));
+    let changes = env["changes"].as_array().unwrap();
+    let created = changes.iter().find(|ch| {
+        let m = &ch["message"];
+        s(ch, "kind") == "message.created" && s(m, "threadId") == thread && s(m, "role") == "user" && s(m, "text") == text
+    });
+    let Some(created) = created else {
+        return fail("send_consumes_draft", format!("send {id} commits no message of {thread} with its text"));
+    };
+    let message = s(&created["message"], "id");
+    let consumed = changes.iter().any(|ch| {
+        let d = &ch["draft"];
+        s(ch, "kind") == "draft.updated"
+            && s(d, "threadId") == thread
+            && s(d, "text").is_empty()
+            && c(d, "rev") > c(cmd, "draftRev")
+            && d["sent"]["rev"] == cmd["draftRev"]
+            && s(&d["sent"], "messageId") == message
+    });
+    ensure(consumed, "send_consumes_draft", || {
+        format!("send {id} doesn't consume Draft rev {} of {thread} with a newer empty revision naming {message}", s(cmd, "draftRev"))
+    })
 }
 
 /// How a client version compares to the Server's, and what the client should do.
@@ -1177,7 +1330,7 @@ fn every_invalid_trace_fails_the_check_it_names() {
         }
         checks.insert(want.to_string());
     }
-    for want in ["schema", "one_log", "commands", "draft_revisions", "read_forward_only", "first_decision_wins", "card_digest", "version_gate", "isolation", "delta_consistency", "mirror"] {
+    for want in ["schema", "one_log", "commands", "draft_revisions", "read_forward_only", "first_decision_wins", "card_digest", "version_gate", "isolation", "delta_consistency", "mirror", "receipt_without_commit", "send_consumes_draft", "live_actions", "challenge", "history"] {
         assert!(checks.contains(want), "a negative trace for {want}");
     }
 }

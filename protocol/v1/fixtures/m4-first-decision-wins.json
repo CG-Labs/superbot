@@ -3,7 +3,7 @@
   "id": "m4-first-decision-wins",
   "scenario": "M4",
   "title": "Cards: the first valid decision wins",
-  "description": "Three windows show one approval. Each decision names the revision, digest and challenge it reviewed. The first valid one commits and closes the card everywhere; later ones get already_resolved with the winning outcome. A decision on an old revision gets stale_review with the current digest.",
+  "description": "Three windows show one approval. Decisions wait for the end of replay and an unlocked device; locking discards the challenge. Each decision names the revision, digest and challenge it reviewed. The first valid one commits and closes the card everywhere; later ones get already_resolved with the winning outcome. A decision on an old revision gets stale_review with the current digest.",
   "protocolVersion": "1.0",
   "windows": {
     "iphone": {
@@ -156,6 +156,19 @@
       }
     },
     {
+      "window": "iphone",
+      "note": "Replay ends: the iphone may now decide",
+      "sse": [
+        {
+          "event": "caught_up",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "100"
+          }
+        }
+      ]
+    },
+    {
       "window": "mac",
       "note": "Snapshot at 100 with an open approval card",
       "request": {
@@ -285,6 +298,19 @@
       }
     },
     {
+      "window": "mac",
+      "note": "Replay ends: the mac may now decide",
+      "sse": [
+        {
+          "event": "caught_up",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "100"
+          }
+        }
+      ]
+    },
+    {
       "window": "web",
       "note": "Snapshot at 100 with an open approval card",
       "request": {
@@ -412,6 +438,19 @@
       "response": {
         "status": 200
       }
+    },
+    {
+      "window": "web",
+      "note": "Replay ends: the web may now decide",
+      "sse": [
+        {
+          "event": "caught_up",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "100"
+          }
+        }
+      ]
     },
     {
       "window": "iphone",
@@ -436,6 +475,42 @@
           "rev": "6",
           "digest": "sha256:9a391cb4a6799de620117961e52ef0e7ad8c26ab6dcfeea5e0aabdf50d63b4b9",
           "expiresAt": 1797725210000
+        }
+      }
+    },
+    {
+      "window": "iphone",
+      "note": "The phone locks and discards its challenge",
+      "local": "lock"
+    },
+    {
+      "window": "iphone",
+      "note": "Unlocked again",
+      "local": "unlock"
+    },
+    {
+      "window": "iphone",
+      "note": "A fresh challenge after the unlock",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/cards/card_rpt/challenges",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        },
+        "body": {
+          "protocolVersion": "1.0",
+          "rev": "6",
+          "digest": "sha256:9a391cb4a6799de620117961e52ef0e7ad8c26ab6dcfeea5e0aabdf50d63b4b9"
+        }
+      },
+      "response": {
+        "status": 201,
+        "body": {
+          "challenge": "chl_ios_2",
+          "cardId": "card_rpt",
+          "rev": "6",
+          "digest": "sha256:9a391cb4a6799de620117961e52ef0e7ad8c26ab6dcfeea5e0aabdf50d63b4b9",
+          "expiresAt": 1797725212000
         }
       }
     },
@@ -612,7 +687,7 @@
           "rev": "6",
           "digest": "sha256:9a391cb4a6799de620117961e52ef0e7ad8c26ab6dcfeea5e0aabdf50d63b4b9",
           "optionId": "deny",
-          "challenge": "chl_ios_1"
+          "challenge": "chl_ios_2"
         }
       },
       "response": {
@@ -650,7 +725,7 @@
           "rev": "6",
           "digest": "sha256:9a391cb4a6799de620117961e52ef0e7ad8c26ab6dcfeea5e0aabdf50d63b4b9",
           "optionId": "deny",
-          "challenge": "chl_ios_1"
+          "challenge": "chl_ios_2"
         }
       },
       "response": {

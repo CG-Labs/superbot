@@ -529,6 +529,24 @@
     },
     {
       "window": "iphone",
+      "note": "The refused read left no record",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/commands/cmd_ios_read_0002",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        }
+      },
+      "response": {
+        "status": 404,
+        "body": {
+          "code": "not_found",
+          "error": "No such command."
+        }
+      }
+    },
+    {
+      "window": "iphone",
       "note": "Reads the new message",
       "request": {
         "method": "POST",
