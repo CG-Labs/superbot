@@ -66,6 +66,7 @@
     "build:web:server": "SUPERBOT_WEB_BASE_URL=/app expo export --platform web --output-dir dist-app",
     "desktop": "npm run build:web && electron electron/main.mjs",
     "desktop:pack": "npm run build:web && electron-builder --linux dir --win dir",
+    "desktop:test": "node --test electron/security.test.mjs electron/preload.test.mjs electron/desktop.test.mjs",
     "test": "jest",
     "brand": "node scripts/brand.mjs",
     "brand:check": "node scripts/brand.mjs --check",
@@ -87,13 +88,14 @@
     },
     "files": [
       "dist/**/*",
-      "electron/**/*"
+      "electron/**/*",
+      "!electron/**/*.test.mjs"
     ]
   },
   "private": true,
   "jest": {
     "preset": "jest-expo",
-    "testPathIgnorePatterns": ["/node_modules/", "<rootDir>/scripts/"],
+    "testPathIgnorePatterns": ["/node_modules/", "<rootDir>/scripts/", "<rootDir>/electron/"],
     "moduleNameMapper": { "^marked$": "<rootDir>/node_modules/marked/lib/marked.umd.js" }
   }
 }
