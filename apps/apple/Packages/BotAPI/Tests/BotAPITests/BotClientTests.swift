@@ -162,7 +162,7 @@ private func failure(_ call: () async throws -> Void) async -> BotAPIError? {
 
     @Test(arguments: [
         "",
-        #","compatibility":{"clientVersion":"9.9","match":"client_newer"}"#,
+        #","compatibility":{"clientVersion":"9.9","match":"client_newer","action":"contact_server_admin"}"#,
         #","compatibility":{"clientVersion":"1.0","match":"exact"}"#,
     ])
     func discoveryKeepsTheReadOnlyFormatsOfEveryMismatch(verdict: String) async throws {
@@ -175,6 +175,32 @@ private func failure(_ call: () async throws -> Void) async -> BotAPIError? {
         #expect(update.readOnlyFormats == ["markdown"])
         #expect(update.direction == .clientOlder)
         #expect(update.origin == .discovery)
+    }
+
+    /// protocol/v1/fixtures/invalid/mismatch-served.json: never partly served (Q21).
+    @Test func aSnapshotOfAnotherVersionIsRefused() async throws {
+        let fixture = try Fixtures.load("q21-version-mismatch.json")
+        let steps = try #require(fixture["steps"] as? [[String: Any]])
+        let snapshots = steps.compactMap { step -> [String: Any]? in
+            let request = step["request"] as? [String: Any]
+            let response = step["response"] as? [String: Any]
+            guard request?["path"] as? String == "/api/v1/snapshot", response?["status"] as? Int == 200 else { return nil }
+            return response?["body"] as? [String: Any]
+        }
+        let snapshot = try #require(snapshots.first)
+        var other = snapshot
+        other["protocolVersion"] = "1.1"
+        let client = try BotClient.scripted(ScriptedTransport(status: 200, json: try Fixtures.json(other)))
+        guard case .updateRequired(let update) = await failure({ _ = try await client.snapshot() }) else {
+            Issue.record("expected update_required")
+            return
+        }
+        #expect(update.serverVersion == ProtocolVersion("1.1"))
+        #expect(update.direction == .clientOlder)
+        #expect(update.route == .updateClient)
+        #expect(update.origin == .response(path: "/api/v1/snapshot"))
+        let same = try BotClient.scripted(ScriptedTransport(status: 200, json: try Fixtures.json(snapshot)))
+        #expect(try await same.snapshot().protocolVersion == "1.0")
     }
 
     @Test func aMissingVersionNamesNoClientVersion() async throws {
@@ -321,18 +347,32 @@ private func failure(_ call: () async throws -> Void) async -> BotAPIError? {
         #expect(found.compatibility == .compatible)
     }
 
-    @Test func theServersVerdictAndActionWin() async throws {
+    @Test func theServersVerdictWins() async throws {
         let found = try await discover(
-            #"{"protocolVersion":"1.0","server":{"id":"srv_1"},"readOnlyFormats":["markdown"],"compatibility":{"clientVersion":"0.9","match":"client_older","action":"contact_server_admin"}}"#,
+            #"{"protocolVersion":"1.0","server":{"id":"srv_1"},"readOnlyFormats":["markdown"],"compatibility":{"clientVersion":"0.9","match":"client_older","action":"update_client"}}"#,
             as: "0.9")
         guard case .updateRequired(let update) = found.compatibility else {
             Issue.record("expected update")
             return
         }
         #expect(update.direction == .clientOlder)
-        #expect(update.route == .contactServerAdmin)
+        #expect(update.route == .updateClient)
         #expect(update.readOnlyFormats == ["markdown"])
         #expect(update.origin == .discovery)
+    }
+
+    /// protocol/v1/fixtures/invalid/wrong-update-action.json: the action follows from the match.
+    @Test(arguments: [
+        ("0.9", #"{"clientVersion":"0.9","match":"client_older","action":"contact_server_admin"}"#, "client_older"),
+        ("1.1", #"{"clientVersion":"1.1","match":"client_newer","action":"update_client"}"#, "client_newer"),
+        ("1.1", #"{"clientVersion":"1.1","match":"client_newer"}"#, "client_newer"),
+        ("1.0", #"{"clientVersion":"1.0","match":"exact","action":"update_client"}"#, "exact"),
+    ])
+    func anActionThatDoesntFitItsMatchIsRefused(version: String, verdict: String, match: String) async throws {
+        let body = #"{"protocolVersion":"1.0","server":{"id":"srv_1"},"readOnlyFormats":[],"compatibility":"# + verdict + "}"
+        let client = try BotClient.scripted(
+            ScriptedTransport(status: 200, json: body), version: #require(ProtocolVersion(version)))
+        #expect(await failure { _ = try await client.discover() } == .malformedResponse("compatibility.action doesn't fit \(match)"))
     }
 
     @Test func withoutAVerdictTheVersionsAreCompared() async throws {
