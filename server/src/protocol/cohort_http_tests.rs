@@ -104,8 +104,8 @@ async fn enable_disable_and_rollback_are_audited_in_order() {
         summary,
         [
             ("cohort.member_added", Some("operator"), Some("user"), Some(ana_id.as_str())),
-            ("cohort.workflow_enabled", Some("operator"), Some("workflow_flag"), Some("pilot_a/daily_briefing_v1")),
-            ("cohort.workflow_disabled", Some("operator"), Some("workflow_flag"), Some("pilot_a/daily_briefing_v1")),
+            ("cohort.workflow_enabled", Some("operator"), Some("cohort"), Some("pilot_a")),
+            ("cohort.workflow_disabled", Some("operator"), Some("cohort"), Some("pilot_a")),
         ],
         "one event per change, none for the repeat"
     );
@@ -124,6 +124,26 @@ async fn enable_disable_and_rollback_are_audited_in_order() {
     let (code, body) = call(port, "GET", "/api/audit?action=cohort.*", &admin, "").await;
     assert_eq!(code, 200, "{body}");
     assert_eq!(parse(&body)["events"].as_array().map(Vec::len), Some(3), "and in the audit log admins read: {body}");
+}
+
+#[tokio::test]
+async fn one_cohorts_flag_history_can_be_asked_for_in_full() {
+    let (port, _, admin, _) = serve_app().await;
+    let long = format!("pilot.{}", "a".repeat(122));
+    for cohort in ["pilot_a", long.as_str(), "pilot_b"] {
+        set_flag(port, &admin, cohort, true, "Go").await;
+    }
+    set_flag(port, &admin, &long, false, "Rollback").await;
+    let (code, body) = call(port, "GET", &format!("/api/audit?target=cohort:{long}"), &admin, "").await;
+    assert_eq!(code, 200, "{body}");
+    let got: Vec<(String, String)> = parse(&body)["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (e["action"].as_str().unwrap().into(), e["targetId"].as_str().unwrap().into()))
+        .collect();
+    let want = |a: &str| (a.to_string(), long.clone());
+    assert_eq!(got, [want("cohort.workflow_disabled"), want("cohort.workflow_enabled")], "newest first, nothing from other cohorts, the id in full");
 }
 
 #[tokio::test]

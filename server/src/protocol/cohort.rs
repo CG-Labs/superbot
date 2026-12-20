@@ -390,14 +390,13 @@ pub async fn set_flag(State(app): State<AppState>, Extension(by): Extension<Who>
     let enabled = body.get("enabled").and_then(Value::as_bool).ok_or_else(|| bad("enabled must be true or false"))?;
     let reason = reason(&body, true)?;
     let action = if enabled { "cohort.workflow_enabled" } else { "cohort.workflow_disabled" };
-    let target = format!("{cohort}/{workflow}");
     let actor = by.actor.id.clone();
     let now = crate::db::now();
     let changed = change(
         &app,
         &by,
         |c| flag(c, workflow, &cohort),
-        |&(was, _)| Ok((was != enabled).then(|| (action, ("workflow_flag", target.clone())))),
+        |&(was, _)| Ok((was != enabled).then(|| (action, ("cohort", cohort.clone())))),
         |c, &(from, from_rev), revision| {
             c.execute(
                 "INSERT INTO protocol_cohort_flags (workflow, cohort, enabled, revision, changed_at, changed_by) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -572,7 +571,7 @@ mod tests {
             |c| flag(c, DAILY_BRIEFING, "pilot_a"),
             |&(on, _)| {
                 competing(&once, &app, "INSERT INTO protocol_cohort_revision VALUES (1, 1); INSERT INTO protocol_cohort_flags (workflow, cohort, enabled, revision, changed_at) VALUES ('daily_briefing_v1', 'pilot_a', 1, 1, 0);");
-                Ok((!on).then(|| ("cohort.workflow_enabled", ("workflow_flag", "pilot_a/daily_briefing_v1".into()))))
+                Ok((!on).then(|| ("cohort.workflow_enabled", ("cohort", "pilot_a".into()))))
             },
             |_, _, _| panic!("nothing to write"),
         );
