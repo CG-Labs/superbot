@@ -30,6 +30,16 @@ import Testing
         }
     }
 
+    @Test(arguments: [
+        "http://127.attacker.example", "http://127.0.0.1.attacker.example", "http://127.0.0.256",
+        "http://localhost.attacker.example",
+    ])
+    func refusesPlainHTTPToHostsThatOnlyLookLikeLoopback(_ url: String) {
+        #expect(throws: ServerEndpointError.insecureScheme("http")) { try ServerEndpoint(url) }
+        let saved = Data("\"\(url)\"".utf8)
+        #expect(throws: DecodingError.self) { try JSONDecoder().decode(ServerEndpoint.self, from: saved) }
+    }
+
     @Test func refusesOtherSchemes() {
         #expect(throws: ServerEndpointError.insecureScheme("ftp")) {
             try ServerEndpoint("ftp://bots.example.com")
