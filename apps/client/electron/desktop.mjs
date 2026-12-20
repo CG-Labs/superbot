@@ -1,6 +1,8 @@
 // Applies security.mjs to the running app. Electron is passed in, so tests can drive this
 // with fakes and check what every window and the main process actually get.
+import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { safeStorageStore } from "./credentials.mjs";
 import {
   APP_ENTRY,
   APP_SCHEME,
@@ -11,9 +13,10 @@ import {
   resolveAppFile,
   windowOptions,
 } from "./security.mjs";
+import { createVault, sessionActions } from "./sessions.mjs";
 
 export function startDesktop(electron, { dist, preload, platform = process.platform }) {
-  const { app, BrowserWindow, ipcMain, net, protocol, shell } = electron;
+  const { app, BrowserWindow, ipcMain, net, protocol, safeStorage, shell } = electron;
 
   app.enableSandbox();
   protocol.registerSchemesAsPrivileged([PRIVILEGED_SCHEME]);
@@ -44,7 +47,12 @@ export function startDesktop(electron, { dist, preload, platform = process.platf
       return file ? net.fetch(pathToFileURL(file).href) : new Response("Not found", { status: 404 });
     });
     const appInfo = () => ({ name: app.getName(), version: app.getVersion(), platform });
-    registerIpc(ipcMain, ipcHandlers({ appInfo, openExternal }), isAppContents);
+    // Sessions live in the OS credential store and only the main process reads them (ADR 0372).
+    const credentials = safeStorageStore({ safeStorage, dir: path.join(app.getPath("userData"), "credentials"), platform });
+    const fetch = (url, init) => net.fetch(url, init);
+    const vault = createVault({ store: credentials, fetch });
+    const session = sessionActions({ vault, openExternal, fetch });
+    registerIpc(ipcMain, ipcHandlers({ appInfo, openExternal, session }), isAppContents);
     createWindow();
     app.on("activate", () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow();
