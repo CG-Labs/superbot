@@ -180,6 +180,9 @@ mod plans_http_tests;
 mod price_check;
 #[cfg(test)]
 mod price_check_http_tests;
+// Protocol v1's ordered log (ADR 0363); slice R6 serves it.
+#[allow(dead_code)]
+mod protocol_log;
 mod signin_admin;
 #[cfg(test)]
 mod signin_admin_http_tests;
