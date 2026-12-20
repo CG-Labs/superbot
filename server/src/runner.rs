@@ -314,6 +314,8 @@ pub struct App {
     pub audit_export: OnceLock<Arc<crate::audit_export::Exports>>,
     /// Signed checkpoints of the audit chain, and their timestamps (ADR 0149).
     pub audit_checkpoints: OnceLock<Arc<crate::audit_checkpoint::Checkpoints>>,
+    /// The Window Client protocol version this Server speaks, and its ID there (ADR 0362).
+    pub protocol: crate::protocol::Gate,
     closing: AtomicBool,
 }
 
@@ -363,6 +365,7 @@ impl App {
             database: OnceLock::new(),
             audit_export: OnceLock::new(),
             audit_checkpoints: OnceLock::new(),
+            protocol: crate::protocol::Gate::default(),
             closing: AtomicBool::new(false),
         })
     }
