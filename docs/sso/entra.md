@@ -117,6 +117,7 @@ Every other tenant is refused, even though Microsoft would sign its people in. L
 - **iOS and Android**: the app opens Microsoft's page in the system browser and comes back on `superbot://auth`. Nothing to register in Entra: Entra only talks to botd. Expo Go uses an `exp://…` address instead; add the one the app shows to `SSO_APP_REDIRECTS` while developing.
 - **Web client** (Expo web): sign-in opens in a popup and returns to `{web client}/auth`. The one botd's installer or Compose serves returns to `{SSO_PUBLIC_URL}/app/auth`, which is allowed by default; add any other web client's address to `SSO_APP_REDIRECTS`.
 - **Desktop (Electron)**: not yet; it loads from `file://`, which Microsoft can't return to. Use a sign-in code (`botctl user code <user>`).
+- **Window Clients** (the native iPhone, Mac and Windows apps, and the protocol v1 web app): they use the [session exchange](../adr/0367-window-client-session-exchange.md). Add each app's redirect to `SSO_APP_REDIRECTS`: its custom scheme (or universal link) for iPhone and Mac, its custom scheme or `http://127.0.0.1/<path>` with no port for Windows (any port then matches). The web app at `{SSO_PUBLIC_URL}/app/auth` needs nothing new. Still nothing to register in Entra.
 
 ## Require MFA at the IdP
 
