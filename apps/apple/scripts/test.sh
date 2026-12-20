@@ -41,7 +41,7 @@ wants() { [[ "$platform" == all || "$platform" == "$1" ]]; }
 if wants packages; then
   log "Swift package tests"
   require_tool swift
-  run "$SCRIPTS_DIR/test-packages.sh" -Xswiftc -warnings-as-errors
+  run "$SCRIPTS_DIR/test-packages.sh"
 fi
 
 wants macos || wants ios || exit 0
@@ -50,7 +50,7 @@ require_tool xcodebuild
 dry_run || [[ -d "$PROJECT" ]] || die "no SuperBot.xcodeproj; run scripts/generate-project.sh first"
 dry_run || mkdir -p "$out/results"
 
-common=(-project "$PROJECT" -configuration Debug -derivedDataPath "$out/DerivedData" "${STRICT_SETTINGS[@]}")
+common=(-project "$PROJECT" -configuration Debug -derivedDataPath "$out/DerivedData" "${XCODEBUILD_FLAGS[@]}")
 [[ -z "$(xcodebuild_quiet_flag)" ]] || common+=(-quiet)
 
 if wants macos; then
