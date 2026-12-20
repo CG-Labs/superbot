@@ -269,8 +269,8 @@ fn body_json(body: &Bytes) -> Result<Value, ApiError> {
     if body.iter().all(u8::is_ascii_whitespace) {
         return Ok(json!({}));
     }
-    match serde_json::from_slice::<Value>(body) {
-        Ok(v @ Value::Object(_)) => Ok(v),
+    match Json::<Value>::from_bytes(body) {
+        Ok(Json(v @ Value::Object(_))) => Ok(v),
         _ => Err(bad("The body must be a JSON object")),
     }
 }
