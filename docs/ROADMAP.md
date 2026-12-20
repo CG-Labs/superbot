@@ -237,6 +237,8 @@ Asked for by the owner on 9 Dec 2026: an account-first sign-in instead of the de
 
 Locked by the owner on 20 Dec 2026 ([product decisions](product-decisions.md)): native SwiftUI apps for iPhone, iPad and Mac, with Windows (Electron) and web as equal core clients, all windows onto one server-side brain that owns every chat session ([glossary](GLOSSARY.md)). The first Pilot Release is a Daily Briefing from the reader's own Microsoft 365 inbox, turned on for all four clients together once each passes the same journey. Plan and its 35 Phase 1 slices, each one pull request: [product plan](product-plan.md). Decisions: [ADR 0354](adr/0354-shared-client-protocol-one-brain-window-clients.md) (one versioned client protocol), [ADR 0355](adr/0355-apple-native-swiftui-and-windows-web-clients.md) (Apple and Windows/web clients; amends decision 1 of [ADR 0027](adr/0027-expo-primary-hermes-default.md) for end-user clients), [ADR 0356](adr/0356-standing-rules-and-vault-isolation.md) (Standing Rules and Vault) and [ADR 0357](adr/0357-live-mode-and-local-companion-sessions.md) (Live Mode and Local Companion Sessions).
 
+**R1 Contract done** ([ADR 0360](adr/0360-protocol-v1-contract.md)): `protocol/v1/` holds the OpenAPI 3.1 contract, fixture traces for M1 to M5, Q20 and Q21 checked by `cargo test`, and pinned TypeScript and Swift codegen.
+
 ---
 
 ## Deployment & hosting

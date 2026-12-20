@@ -1,0 +1,59 @@
+name: protocol
+
+# ADR 0360: the protocol v1 contract holds together, every fixture trace follows it, and the
+# generated TypeScript and Swift bindings stay in step with it.
+on:
+  push:
+    paths:
+      - 'protocol/**'
+      - 'server/tests/protocol_v1.rs'
+      - 'server/Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/protocol.yml'
+  pull_request:
+    paths:
+      - 'protocol/**'
+      - 'server/tests/protocol_v1.rs'
+      - 'server/Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/protocol.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo test --locked --test protocol_v1
+
+  typescript:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: protocol/v1/codegen/typescript
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "20"
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      # Fails when generated/typescript/schema.d.ts differs from what openapi.yaml generates.
+      - run: npm run check
+
+  swift:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: protocol/v1/codegen/swift
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: swift --version
+      # Generates the types and client, then decodes every canonical fixture with them.
+      - run: swift test --force-resolved-versions

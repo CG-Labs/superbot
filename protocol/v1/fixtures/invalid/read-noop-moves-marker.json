@@ -1,0 +1,678 @@
+{
+  "$schema": "../fixture.schema.json",
+  "id": "read-noop-moves-marker",
+  "scenario": "M3",
+  "title": "An older read is answered as a new commit",
+  "description": "Negative trace: an older read is answered as a new commit",
+  "protocolVersion": "1.0",
+  "windows": {
+    "iphone": {
+      "server": "srv_home",
+      "account": "acct_ana",
+      "client": "ios",
+      "protocolVersion": "1.0"
+    },
+    "web": {
+      "server": "srv_home",
+      "account": "acct_ana",
+      "client": "web",
+      "protocolVersion": "1.0"
+    }
+  },
+  "steps": [
+    {
+      "window": "iphone",
+      "note": "Snapshot at 80, marker at 76, one unread",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/snapshot",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "protocolVersion": "1.0",
+          "scope": {
+            "serverId": "srv_home",
+            "accountId": "acct_ana"
+          },
+          "epoch": "ep_1",
+          "head": "80",
+          "cursor": "cur_3_80",
+          "generatedAt": 1797724900000,
+          "capabilities": {
+            "revision": "1",
+            "workflows": [
+              {
+                "id": "daily_briefing_v1",
+                "revision": "1",
+                "cohort": "pilot_a",
+                "enabled": false
+              }
+            ]
+          },
+          "bots": [
+            {
+              "id": "bot_news",
+              "name": "Newsdesk",
+              "rev": "1"
+            }
+          ],
+          "arrangement": {
+            "rev": "1",
+            "order": [
+              "bot_news"
+            ],
+            "pins": []
+          },
+          "threads": [
+            {
+              "id": "th_3",
+              "botId": "bot_news",
+              "title": "Headlines",
+              "rev": "1",
+              "shared": false,
+              "createdAt": 1797724800000
+            }
+          ],
+          "messages": [
+            {
+              "id": "msg_b1",
+              "threadId": "th_3",
+              "botId": "bot_news",
+              "seq": "76",
+              "rev": "1",
+              "role": "bot",
+              "state": "final",
+              "text": "Markets opened flat.",
+              "createdAt": 1797724860000
+            },
+            {
+              "id": "msg_b2",
+              "threadId": "th_3",
+              "botId": "bot_news",
+              "seq": "80",
+              "rev": "1",
+              "role": "bot",
+              "state": "final",
+              "text": "Rates unchanged.",
+              "createdAt": 1797724870000
+            }
+          ],
+          "history": [
+            {
+              "threadId": "th_3",
+              "token": "hist_th_3_80"
+            }
+          ],
+          "drafts": [],
+          "readMarkers": [
+            {
+              "threadId": "th_3",
+              "seq": "76",
+              "messageId": "msg_b1"
+            }
+          ],
+          "unread": {
+            "total": 1,
+            "threads": [
+              {
+                "threadId": "th_3",
+                "count": 1
+              }
+            ],
+            "bots": [
+              {
+                "botId": "bot_news",
+                "count": 1
+              }
+            ]
+          },
+          "runs": [],
+          "steps": [],
+          "replies": [],
+          "cards": []
+        }
+      }
+    },
+    {
+      "window": "iphone",
+      "note": "Opens the stream after cur_3_80",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/events",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0",
+          "Last-Event-ID": "cur_3_80"
+        }
+      },
+      "response": {
+        "status": 200
+      }
+    },
+    {
+      "window": "web",
+      "note": "Snapshot at 80",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/snapshot",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "protocolVersion": "1.0",
+          "scope": {
+            "serverId": "srv_home",
+            "accountId": "acct_ana"
+          },
+          "epoch": "ep_1",
+          "head": "80",
+          "cursor": "cur_3_80",
+          "generatedAt": 1797724900000,
+          "capabilities": {
+            "revision": "1",
+            "workflows": [
+              {
+                "id": "daily_briefing_v1",
+                "revision": "1",
+                "cohort": "pilot_a",
+                "enabled": false
+              }
+            ]
+          },
+          "bots": [
+            {
+              "id": "bot_news",
+              "name": "Newsdesk",
+              "rev": "1"
+            }
+          ],
+          "arrangement": {
+            "rev": "1",
+            "order": [
+              "bot_news"
+            ],
+            "pins": []
+          },
+          "threads": [
+            {
+              "id": "th_3",
+              "botId": "bot_news",
+              "title": "Headlines",
+              "rev": "1",
+              "shared": false,
+              "createdAt": 1797724800000
+            }
+          ],
+          "messages": [
+            {
+              "id": "msg_b1",
+              "threadId": "th_3",
+              "botId": "bot_news",
+              "seq": "76",
+              "rev": "1",
+              "role": "bot",
+              "state": "final",
+              "text": "Markets opened flat.",
+              "createdAt": 1797724860000
+            },
+            {
+              "id": "msg_b2",
+              "threadId": "th_3",
+              "botId": "bot_news",
+              "seq": "80",
+              "rev": "1",
+              "role": "bot",
+              "state": "final",
+              "text": "Rates unchanged.",
+              "createdAt": 1797724870000
+            }
+          ],
+          "history": [
+            {
+              "threadId": "th_3",
+              "token": "hist_th_3_80"
+            }
+          ],
+          "drafts": [],
+          "readMarkers": [
+            {
+              "threadId": "th_3",
+              "seq": "76",
+              "messageId": "msg_b1"
+            }
+          ],
+          "unread": {
+            "total": 1,
+            "threads": [
+              {
+                "threadId": "th_3",
+                "count": 1
+              }
+            ],
+            "bots": [
+              {
+                "botId": "bot_news",
+                "count": 1
+              }
+            ]
+          },
+          "runs": [],
+          "steps": [],
+          "replies": [],
+          "cards": []
+        }
+      }
+    },
+    {
+      "window": "web",
+      "note": "Opens the stream after cur_3_80",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/events",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0",
+          "Last-Event-ID": "cur_3_80"
+        }
+      },
+      "response": {
+        "status": 200
+      }
+    },
+    {
+      "window": "web",
+      "note": "Reads through msg_b2",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/commands",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        },
+        "body": {
+          "protocolVersion": "1.0",
+          "commandId": "cmd_web_read_0001",
+          "kind": "read.advance",
+          "threadId": "th_3",
+          "messageId": "msg_b2",
+          "seq": "80"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "commandId": "cmd_web_read_0001",
+          "kind": "read.advance",
+          "state": "committed",
+          "epoch": "ep_1",
+          "seq": "81"
+        }
+      }
+    },
+    {
+      "window": "web",
+      "note": "The marker advances and unread clears",
+      "sse": [
+        {
+          "event": "commit",
+          "id": "cur_3_81",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "81",
+            "prev": "80",
+            "at": 1797724910000,
+            "commandId": "cmd_web_read_0001",
+            "changes": [
+              {
+                "kind": "read.advanced",
+                "marker": {
+                  "threadId": "th_3",
+                  "seq": "80",
+                  "messageId": "msg_b2"
+                }
+              },
+              {
+                "kind": "unread.updated",
+                "unread": {
+                  "total": 0,
+                  "threads": [],
+                  "bots": []
+                }
+              }
+            ]
+          }
+        },
+        {
+          "event": "commit",
+          "id": "cur_3_82",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "82",
+            "prev": "81",
+            "at": 1797724930000,
+            "changes": [
+              {
+                "kind": "message.created",
+                "message": {
+                  "id": "msg_b3",
+                  "threadId": "th_3",
+                  "botId": "bot_news",
+                  "seq": "82",
+                  "rev": "1",
+                  "role": "bot",
+                  "state": "final",
+                  "text": "Rain this afternoon.",
+                  "createdAt": 1797724930000
+                }
+              },
+              {
+                "kind": "unread.updated",
+                "unread": {
+                  "total": 1,
+                  "threads": [
+                    {
+                      "threadId": "th_3",
+                      "count": 1
+                    }
+                  ],
+                  "bots": [
+                    {
+                      "botId": "bot_news",
+                      "count": 1
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "window": "iphone",
+      "note": "Same commits on the phone",
+      "sse": [
+        {
+          "event": "commit",
+          "id": "cur_3_81",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "81",
+            "prev": "80",
+            "at": 1797724910000,
+            "commandId": "cmd_web_read_0001",
+            "changes": [
+              {
+                "kind": "read.advanced",
+                "marker": {
+                  "threadId": "th_3",
+                  "seq": "80",
+                  "messageId": "msg_b2"
+                }
+              },
+              {
+                "kind": "unread.updated",
+                "unread": {
+                  "total": 0,
+                  "threads": [],
+                  "bots": []
+                }
+              }
+            ]
+          }
+        },
+        {
+          "event": "commit",
+          "id": "cur_3_82",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "82",
+            "prev": "81",
+            "at": 1797724930000,
+            "changes": [
+              {
+                "kind": "message.created",
+                "message": {
+                  "id": "msg_b3",
+                  "threadId": "th_3",
+                  "botId": "bot_news",
+                  "seq": "82",
+                  "rev": "1",
+                  "role": "bot",
+                  "state": "final",
+                  "text": "Rain this afternoon.",
+                  "createdAt": 1797724930000
+                }
+              },
+              {
+                "kind": "unread.updated",
+                "unread": {
+                  "total": 1,
+                  "threads": [
+                    {
+                      "threadId": "th_3",
+                      "count": 1
+                    }
+                  ],
+                  "bots": [
+                    {
+                      "botId": "bot_news",
+                      "count": 1
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "window": "iphone",
+      "note": "A late read of an older message is a no-op naming the sequence that already covers it",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/commands",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        },
+        "body": {
+          "protocolVersion": "1.0",
+          "commandId": "cmd_ios_read_0001",
+          "kind": "read.advance",
+          "threadId": "th_3",
+          "messageId": "msg_b1",
+          "seq": "76"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "commandId": "cmd_ios_read_0001",
+          "kind": "read.advance",
+          "state": "committed",
+          "epoch": "ep_1",
+          "seq": "81"
+        }
+      }
+    },
+    {
+      "window": "iphone",
+      "note": "A message ID with another message's sequence is refused",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/commands",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        },
+        "body": {
+          "protocolVersion": "1.0",
+          "commandId": "cmd_ios_read_0002",
+          "kind": "read.advance",
+          "threadId": "th_3",
+          "messageId": "msg_b2",
+          "seq": "82"
+        }
+      },
+      "response": {
+        "status": 422,
+        "body": {
+          "code": "invalid_target",
+          "error": "msg_b2 is at a different sequence."
+        }
+      }
+    },
+    {
+      "window": "iphone",
+      "note": "The refused read left no record",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/commands/cmd_ios_read_0002",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        }
+      },
+      "response": {
+        "status": 404,
+        "body": {
+          "code": "not_found",
+          "error": "No such command."
+        }
+      }
+    },
+    {
+      "window": "iphone",
+      "note": "Reads the new message",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/commands",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        },
+        "body": {
+          "protocolVersion": "1.0",
+          "commandId": "cmd_ios_read_0003",
+          "kind": "read.advance",
+          "threadId": "th_3",
+          "messageId": "msg_b3",
+          "seq": "82"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "commandId": "cmd_ios_read_0003",
+          "kind": "read.advance",
+          "state": "committed",
+          "epoch": "ep_1",
+          "seq": "83"
+        }
+      }
+    },
+    {
+      "window": "iphone",
+      "note": "Marker 82",
+      "sse": [
+        {
+          "event": "commit",
+          "id": "cur_3_83",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "83",
+            "prev": "82",
+            "at": 1797724950000,
+            "commandId": "cmd_ios_read_0003",
+            "changes": [
+              {
+                "kind": "read.advanced",
+                "marker": {
+                  "threadId": "th_3",
+                  "seq": "82",
+                  "messageId": "msg_b3"
+                }
+              },
+              {
+                "kind": "unread.updated",
+                "unread": {
+                  "total": 0,
+                  "threads": [],
+                  "bots": []
+                }
+              }
+            ]
+          }
+        },
+        {
+          "event": "caught_up",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "83"
+          }
+        }
+      ]
+    },
+    {
+      "window": "web",
+      "note": "Marker 82 reaches the web",
+      "sse": [
+        {
+          "event": "commit",
+          "id": "cur_3_83",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "83",
+            "prev": "82",
+            "at": 1797724950000,
+            "commandId": "cmd_ios_read_0003",
+            "changes": [
+              {
+                "kind": "read.advanced",
+                "marker": {
+                  "threadId": "th_3",
+                  "seq": "82",
+                  "messageId": "msg_b3"
+                }
+              },
+              {
+                "kind": "unread.updated",
+                "unread": {
+                  "total": 0,
+                  "threads": [],
+                  "bots": []
+                }
+              }
+            ]
+          }
+        },
+        {
+          "event": "caught_up",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "83"
+          }
+        }
+      ]
+    }
+  ],
+  "expect": {
+    "iphone": {
+      "seq": "83",
+      "readMarkers": {
+        "th_3": "82"
+      },
+      "unreadTotal": 0
+    },
+    "web": {
+      "seq": "83",
+      "readMarkers": {
+        "th_3": "82"
+      },
+      "unreadTotal": 0
+    }
+  },
+  "violates": "read_forward_only"
+}

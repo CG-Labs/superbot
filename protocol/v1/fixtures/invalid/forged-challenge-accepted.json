@@ -1,0 +1,1436 @@
+{
+  "$schema": "../fixture.schema.json",
+  "id": "forged-challenge-accepted",
+  "scenario": "M4",
+  "title": "A decision with a challenge nobody issued",
+  "description": "Negative trace: a decision with a challenge nobody issued",
+  "protocolVersion": "1.0",
+  "windows": {
+    "iphone": {
+      "server": "srv_home",
+      "account": "acct_ana",
+      "client": "ios",
+      "protocolVersion": "1.0"
+    },
+    "mac": {
+      "server": "srv_home",
+      "account": "acct_ana",
+      "client": "macos",
+      "protocolVersion": "1.0"
+    },
+    "web": {
+      "server": "srv_home",
+      "account": "acct_ana",
+      "client": "web",
+      "protocolVersion": "1.0"
+    }
+  },
+  "steps": [
+    {
+      "window": "iphone",
+      "note": "Snapshot at 100 with an open approval card",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/snapshot",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "protocolVersion": "1.0",
+          "scope": {
+            "serverId": "srv_home",
+            "accountId": "acct_ana"
+          },
+          "epoch": "ep_1",
+          "head": "100",
+          "cursor": "cur_4_100",
+          "generatedAt": 1797724900000,
+          "capabilities": {
+            "revision": "1",
+            "workflows": [
+              {
+                "id": "daily_briefing_v1",
+                "revision": "1",
+                "cohort": "pilot_a",
+                "enabled": false
+              }
+            ]
+          },
+          "bots": [
+            {
+              "id": "bot_ops",
+              "name": "Ops",
+              "rev": "1"
+            }
+          ],
+          "arrangement": {
+            "rev": "1",
+            "order": [
+              "bot_ops"
+            ],
+            "pins": []
+          },
+          "threads": [
+            {
+              "id": "th_4",
+              "botId": "bot_ops",
+              "title": "Expenses",
+              "rev": "1",
+              "shared": false,
+              "createdAt": 1797724800000
+            }
+          ],
+          "messages": [],
+          "history": [
+            {
+              "threadId": "th_4",
+              "token": "hist_th_4_100"
+            }
+          ],
+          "drafts": [],
+          "readMarkers": [],
+          "unread": {
+            "total": 0,
+            "threads": [],
+            "bots": []
+          },
+          "runs": [],
+          "steps": [],
+          "replies": [],
+          "cards": [
+            {
+              "id": "card_rpt",
+              "kind": "approval",
+              "threadId": "th_4",
+              "botId": "bot_ops",
+              "runId": "run_4",
+              "rev": "6",
+              "state": "open",
+              "title": "Send the Q4 expense report",
+              "terms": [
+                {
+                  "label": "To",
+                  "value": "finance@example.com"
+                },
+                {
+                  "label": "Total",
+                  "value": "€1,240.00"
+                }
+              ],
+              "options": [
+                {
+                  "id": "approve",
+                  "label": "Approve",
+                  "effect": "approve"
+                },
+                {
+                  "id": "deny",
+                  "label": "Deny",
+                  "effect": "deny"
+                }
+              ],
+              "digest": "sha256:9a391cb4a6799de620117961e52ef0e7ad8c26ab6dcfeea5e0aabdf50d63b4b9",
+              "expiresAt": 1797728440000,
+              "createdAt": 1797724840000
+            }
+          ]
+        }
+      }
+    },
+    {
+      "window": "iphone",
+      "note": "Opens the stream after cur_4_100",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/events",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0",
+          "Last-Event-ID": "cur_4_100"
+        }
+      },
+      "response": {
+        "status": 200
+      }
+    },
+    {
+      "window": "iphone",
+      "note": "Replay ends: the iphone may now decide",
+      "sse": [
+        {
+          "event": "caught_up",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "100"
+          }
+        }
+      ]
+    },
+    {
+      "window": "mac",
+      "note": "Snapshot at 100 with an open approval card",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/snapshot",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "protocolVersion": "1.0",
+          "scope": {
+            "serverId": "srv_home",
+            "accountId": "acct_ana"
+          },
+          "epoch": "ep_1",
+          "head": "100",
+          "cursor": "cur_4_100",
+          "generatedAt": 1797724900000,
+          "capabilities": {
+            "revision": "1",
+            "workflows": [
+              {
+                "id": "daily_briefing_v1",
+                "revision": "1",
+                "cohort": "pilot_a",
+                "enabled": false
+              }
+            ]
+          },
+          "bots": [
+            {
+              "id": "bot_ops",
+              "name": "Ops",
+              "rev": "1"
+            }
+          ],
+          "arrangement": {
+            "rev": "1",
+            "order": [
+              "bot_ops"
+            ],
+            "pins": []
+          },
+          "threads": [
+            {
+              "id": "th_4",
+              "botId": "bot_ops",
+              "title": "Expenses",
+              "rev": "1",
+              "shared": false,
+              "createdAt": 1797724800000
+            }
+          ],
+          "messages": [],
+          "history": [
+            {
+              "threadId": "th_4",
+              "token": "hist_th_4_100"
+            }
+          ],
+          "drafts": [],
+          "readMarkers": [],
+          "unread": {
+            "total": 0,
+            "threads": [],
+            "bots": []
+          },
+          "runs": [],
+          "steps": [],
+          "replies": [],
+          "cards": [
+            {
+              "id": "card_rpt",
+              "kind": "approval",
+              "threadId": "th_4",
+              "botId": "bot_ops",
+              "runId": "run_4",
+              "rev": "6",
+              "state": "open",
+              "title": "Send the Q4 expense report",
+              "terms": [
+                {
+                  "label": "To",
+                  "value": "finance@example.com"
+                },
+                {
+                  "label": "Total",
+                  "value": "€1,240.00"
+                }
+              ],
+              "options": [
+                {
+                  "id": "approve",
+                  "label": "Approve",
+                  "effect": "approve"
+                },
+                {
+                  "id": "deny",
+                  "label": "Deny",
+                  "effect": "deny"
+                }
+              ],
+              "digest": "sha256:9a391cb4a6799de620117961e52ef0e7ad8c26ab6dcfeea5e0aabdf50d63b4b9",
+              "expiresAt": 1797728440000,
+              "createdAt": 1797724840000
+            }
+          ]
+        }
+      }
+    },
+    {
+      "window": "mac",
+      "note": "Opens the stream after cur_4_100",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/events",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0",
+          "Last-Event-ID": "cur_4_100"
+        }
+      },
+      "response": {
+        "status": 200
+      }
+    },
+    {
+      "window": "mac",
+      "note": "Replay ends: the mac may now decide",
+      "sse": [
+        {
+          "event": "caught_up",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "100"
+          }
+        }
+      ]
+    },
+    {
+      "window": "web",
+      "note": "Snapshot at 100 with an open approval card",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/snapshot",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "protocolVersion": "1.0",
+          "scope": {
+            "serverId": "srv_home",
+            "accountId": "acct_ana"
+          },
+          "epoch": "ep_1",
+          "head": "100",
+          "cursor": "cur_4_100",
+          "generatedAt": 1797724900000,
+          "capabilities": {
+            "revision": "1",
+            "workflows": [
+              {
+                "id": "daily_briefing_v1",
+                "revision": "1",
+                "cohort": "pilot_a",
+                "enabled": false
+              }
+            ]
+          },
+          "bots": [
+            {
+              "id": "bot_ops",
+              "name": "Ops",
+              "rev": "1"
+            }
+          ],
+          "arrangement": {
+            "rev": "1",
+            "order": [
+              "bot_ops"
+            ],
+            "pins": []
+          },
+          "threads": [
+            {
+              "id": "th_4",
+              "botId": "bot_ops",
+              "title": "Expenses",
+              "rev": "1",
+              "shared": false,
+              "createdAt": 1797724800000
+            }
+          ],
+          "messages": [],
+          "history": [
+            {
+              "threadId": "th_4",
+              "token": "hist_th_4_100"
+            }
+          ],
+          "drafts": [],
+          "readMarkers": [],
+          "unread": {
+            "total": 0,
+            "threads": [],
+            "bots": []
+          },
+          "runs": [],
+          "steps": [],
+          "replies": [],
+          "cards": [
+            {
+              "id": "card_rpt",
+              "kind": "approval",
+              "threadId": "th_4",
+              "botId": "bot_ops",
+              "runId": "run_4",
+              "rev": "6",
+              "state": "open",
+              "title": "Send the Q4 expense report",
+              "terms": [
+                {
+                  "label": "To",
+                  "value": "finance@example.com"
+                },
+                {
+                  "label": "Total",
+                  "value": "€1,240.00"
+                }
+              ],
+              "options": [
+                {
+                  "id": "approve",
+                  "label": "Approve",
+                  "effect": "approve"
+                },
+                {
+                  "id": "deny",
+                  "label": "Deny",
+                  "effect": "deny"
+                }
+              ],
+              "digest": "sha256:9a391cb4a6799de620117961e52ef0e7ad8c26ab6dcfeea5e0aabdf50d63b4b9",
+              "expiresAt": 1797728440000,
+              "createdAt": 1797724840000
+            }
+          ]
+        }
+      }
+    },
+    {
+      "window": "web",
+      "note": "Opens the stream after cur_4_100",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/events",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0",
+          "Last-Event-ID": "cur_4_100"
+        }
+      },
+      "response": {
+        "status": 200
+      }
+    },
+    {
+      "window": "web",
+      "note": "Replay ends: the web may now decide",
+      "sse": [
+        {
+          "event": "caught_up",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "100"
+          }
+        }
+      ]
+    },
+    {
+      "window": "iphone",
+      "note": "Gets a challenge for what it shows",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/cards/card_rpt/challenges",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        },
+        "body": {
+          "protocolVersion": "1.0",
+          "rev": "6",
+          "digest": "sha256:9a391cb4a6799de620117961e52ef0e7ad8c26ab6dcfeea5e0aabdf50d63b4b9"
+        }
+      },
+      "response": {
+        "status": 201,
+        "body": {
+          "challenge": "chl_ios_1",
+          "cardId": "card_rpt",
+          "rev": "6",
+          "digest": "sha256:9a391cb4a6799de620117961e52ef0e7ad8c26ab6dcfeea5e0aabdf50d63b4b9",
+          "expiresAt": 1797725210000
+        }
+      }
+    },
+    {
+      "window": "iphone",
+      "note": "The phone locks and discards its challenge",
+      "local": "lock"
+    },
+    {
+      "window": "iphone",
+      "note": "Unlocked again",
+      "local": "unlock"
+    },
+    {
+      "window": "iphone",
+      "note": "A fresh challenge after the unlock",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/cards/card_rpt/challenges",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        },
+        "body": {
+          "protocolVersion": "1.0",
+          "rev": "6",
+          "digest": "sha256:9a391cb4a6799de620117961e52ef0e7ad8c26ab6dcfeea5e0aabdf50d63b4b9"
+        }
+      },
+      "response": {
+        "status": 201,
+        "body": {
+          "challenge": "chl_ios_2",
+          "cardId": "card_rpt",
+          "rev": "6",
+          "digest": "sha256:9a391cb4a6799de620117961e52ef0e7ad8c26ab6dcfeea5e0aabdf50d63b4b9",
+          "expiresAt": 1797725212000
+        }
+      }
+    },
+    {
+      "window": "web",
+      "note": "Gets a challenge for what it shows",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/cards/card_rpt/challenges",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        },
+        "body": {
+          "protocolVersion": "1.0",
+          "rev": "6",
+          "digest": "sha256:9a391cb4a6799de620117961e52ef0e7ad8c26ab6dcfeea5e0aabdf50d63b4b9"
+        }
+      },
+      "response": {
+        "status": 201,
+        "body": {
+          "challenge": "chl_web_1",
+          "cardId": "card_rpt",
+          "rev": "6",
+          "digest": "sha256:9a391cb4a6799de620117961e52ef0e7ad8c26ab6dcfeea5e0aabdf50d63b4b9",
+          "expiresAt": 1797725215000
+        }
+      }
+    },
+    {
+      "window": "web",
+      "note": "Approves first: the decision commits",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/commands",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        },
+        "body": {
+          "protocolVersion": "1.0",
+          "commandId": "cmd_web_decide_01",
+          "kind": "card.decide",
+          "cardId": "card_rpt",
+          "rev": "6",
+          "digest": "sha256:9a391cb4a6799de620117961e52ef0e7ad8c26ab6dcfeea5e0aabdf50d63b4b9",
+          "optionId": "approve",
+          "challenge": "chl_forged_1"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "commandId": "cmd_web_decide_01",
+          "kind": "card.decide",
+          "state": "committed",
+          "epoch": "ep_1",
+          "seq": "101",
+          "entity": {
+            "kind": "card",
+            "id": "card_rpt",
+            "rev": "7"
+          },
+          "decisionId": "dec_1"
+        }
+      }
+    },
+    {
+      "window": "iphone",
+      "note": "The card closes everywhere",
+      "sse": [
+        {
+          "event": "commit",
+          "id": "cur_4_101",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "101",
+            "prev": "100",
+            "at": 1797724930000,
+            "commandId": "cmd_web_decide_01",
+            "changes": [
+              {
+                "kind": "card.closed",
+                "cardId": "card_rpt",
+                "rev": "7",
+                "resolution": {
+                  "outcome": "approved",
+                  "optionId": "approve",
+                  "decisionId": "dec_1",
+                  "decidedAt": 1797724930000,
+                  "by": "account"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "window": "mac",
+      "note": "The card closes everywhere",
+      "sse": [
+        {
+          "event": "commit",
+          "id": "cur_4_101",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "101",
+            "prev": "100",
+            "at": 1797724930000,
+            "commandId": "cmd_web_decide_01",
+            "changes": [
+              {
+                "kind": "card.closed",
+                "cardId": "card_rpt",
+                "rev": "7",
+                "resolution": {
+                  "outcome": "approved",
+                  "optionId": "approve",
+                  "decisionId": "dec_1",
+                  "decidedAt": 1797724930000,
+                  "by": "account"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "window": "web",
+      "note": "The card closes everywhere",
+      "sse": [
+        {
+          "event": "commit",
+          "id": "cur_4_101",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "101",
+            "prev": "100",
+            "at": 1797724930000,
+            "commandId": "cmd_web_decide_01",
+            "changes": [
+              {
+                "kind": "card.closed",
+                "cardId": "card_rpt",
+                "rev": "7",
+                "resolution": {
+                  "outcome": "approved",
+                  "optionId": "approve",
+                  "decisionId": "dec_1",
+                  "decidedAt": 1797724930000,
+                  "by": "account"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "window": "iphone",
+      "note": "Denies second: told who won, nothing commits",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/commands",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        },
+        "body": {
+          "protocolVersion": "1.0",
+          "commandId": "cmd_ios_decide_01",
+          "kind": "card.decide",
+          "cardId": "card_rpt",
+          "rev": "6",
+          "digest": "sha256:9a391cb4a6799de620117961e52ef0e7ad8c26ab6dcfeea5e0aabdf50d63b4b9",
+          "optionId": "deny",
+          "challenge": "chl_ios_2"
+        }
+      },
+      "response": {
+        "status": 409,
+        "body": {
+          "code": "already_resolved",
+          "error": "Approved on another device.",
+          "commandId": "cmd_ios_decide_01",
+          "cardId": "card_rpt",
+          "rev": "7",
+          "resolution": {
+            "outcome": "approved",
+            "optionId": "approve",
+            "decisionId": "dec_1",
+            "decidedAt": 1797724930000,
+            "by": "account"
+          }
+        }
+      }
+    },
+    {
+      "window": "iphone",
+      "note": "The retry gets the same rejection",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/commands",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        },
+        "body": {
+          "protocolVersion": "1.0",
+          "commandId": "cmd_ios_decide_01",
+          "kind": "card.decide",
+          "cardId": "card_rpt",
+          "rev": "6",
+          "digest": "sha256:9a391cb4a6799de620117961e52ef0e7ad8c26ab6dcfeea5e0aabdf50d63b4b9",
+          "optionId": "deny",
+          "challenge": "chl_ios_2"
+        }
+      },
+      "response": {
+        "status": 409,
+        "body": {
+          "code": "already_resolved",
+          "error": "Approved on another device.",
+          "commandId": "cmd_ios_decide_01",
+          "cardId": "card_rpt",
+          "rev": "7",
+          "resolution": {
+            "outcome": "approved",
+            "optionId": "approve",
+            "decisionId": "dec_1",
+            "decidedAt": 1797724930000,
+            "by": "account"
+          }
+        }
+      }
+    },
+    {
+      "window": "iphone",
+      "note": "Lookup holds the rejection",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/commands/cmd_ios_decide_01",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "commandId": "cmd_ios_decide_01",
+          "kind": "card.decide",
+          "state": "rejected",
+          "rejection": {
+            "code": "already_resolved",
+            "error": "Approved on another device.",
+            "commandId": "cmd_ios_decide_01",
+            "cardId": "card_rpt",
+            "rev": "7",
+            "resolution": {
+              "outcome": "approved",
+              "optionId": "approve",
+              "decisionId": "dec_1",
+              "decidedAt": 1797724930000,
+              "by": "account"
+            }
+          }
+        }
+      }
+    },
+    {
+      "window": "iphone",
+      "note": "A refund card opens",
+      "sse": [
+        {
+          "event": "commit",
+          "id": "cur_4_102",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "102",
+            "prev": "101",
+            "at": 1797725000000,
+            "changes": [
+              {
+                "kind": "card.upserted",
+                "card": {
+                  "id": "card_rpt2",
+                  "kind": "approval",
+                  "threadId": "th_4",
+                  "botId": "bot_ops",
+                  "rev": "1",
+                  "state": "open",
+                  "title": "Refund a customer",
+                  "terms": [
+                    {
+                      "label": "Amount",
+                      "value": "$120.00"
+                    }
+                  ],
+                  "options": [
+                    {
+                      "id": "approve",
+                      "label": "Approve",
+                      "effect": "approve"
+                    },
+                    {
+                      "id": "deny",
+                      "label": "Deny",
+                      "effect": "deny"
+                    }
+                  ],
+                  "digest": "sha256:5f060fb9e630b2e7067d38d9b3daee7e54e61aac6da59756049b32dd6b9096d9",
+                  "expiresAt": 1797728600000,
+                  "createdAt": 1797725000000
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "window": "mac",
+      "note": "A refund card opens",
+      "sse": [
+        {
+          "event": "commit",
+          "id": "cur_4_102",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "102",
+            "prev": "101",
+            "at": 1797725000000,
+            "changes": [
+              {
+                "kind": "card.upserted",
+                "card": {
+                  "id": "card_rpt2",
+                  "kind": "approval",
+                  "threadId": "th_4",
+                  "botId": "bot_ops",
+                  "rev": "1",
+                  "state": "open",
+                  "title": "Refund a customer",
+                  "terms": [
+                    {
+                      "label": "Amount",
+                      "value": "$120.00"
+                    }
+                  ],
+                  "options": [
+                    {
+                      "id": "approve",
+                      "label": "Approve",
+                      "effect": "approve"
+                    },
+                    {
+                      "id": "deny",
+                      "label": "Deny",
+                      "effect": "deny"
+                    }
+                  ],
+                  "digest": "sha256:5f060fb9e630b2e7067d38d9b3daee7e54e61aac6da59756049b32dd6b9096d9",
+                  "expiresAt": 1797728600000,
+                  "createdAt": 1797725000000
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "window": "web",
+      "note": "A refund card opens",
+      "sse": [
+        {
+          "event": "commit",
+          "id": "cur_4_102",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "102",
+            "prev": "101",
+            "at": 1797725000000,
+            "changes": [
+              {
+                "kind": "card.upserted",
+                "card": {
+                  "id": "card_rpt2",
+                  "kind": "approval",
+                  "threadId": "th_4",
+                  "botId": "bot_ops",
+                  "rev": "1",
+                  "state": "open",
+                  "title": "Refund a customer",
+                  "terms": [
+                    {
+                      "label": "Amount",
+                      "value": "$120.00"
+                    }
+                  ],
+                  "options": [
+                    {
+                      "id": "approve",
+                      "label": "Approve",
+                      "effect": "approve"
+                    },
+                    {
+                      "id": "deny",
+                      "label": "Deny",
+                      "effect": "deny"
+                    }
+                  ],
+                  "digest": "sha256:5f060fb9e630b2e7067d38d9b3daee7e54e61aac6da59756049b32dd6b9096d9",
+                  "expiresAt": 1797728600000,
+                  "createdAt": 1797725000000
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "window": "web",
+      "note": "Challenge for revision 1",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/cards/card_rpt2/challenges",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        },
+        "body": {
+          "protocolVersion": "1.0",
+          "rev": "1",
+          "digest": "sha256:5f060fb9e630b2e7067d38d9b3daee7e54e61aac6da59756049b32dd6b9096d9"
+        }
+      },
+      "response": {
+        "status": 201,
+        "body": {
+          "challenge": "chl_web_2",
+          "cardId": "card_rpt2",
+          "rev": "1",
+          "digest": "sha256:5f060fb9e630b2e7067d38d9b3daee7e54e61aac6da59756049b32dd6b9096d9",
+          "expiresAt": 1797725305000
+        }
+      }
+    },
+    {
+      "window": "iphone",
+      "note": "The bot revises the amount: revision 2, new digest",
+      "sse": [
+        {
+          "event": "commit",
+          "id": "cur_4_103",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "103",
+            "prev": "102",
+            "at": 1797725020000,
+            "changes": [
+              {
+                "kind": "card.upserted",
+                "card": {
+                  "id": "card_rpt2",
+                  "kind": "approval",
+                  "threadId": "th_4",
+                  "botId": "bot_ops",
+                  "rev": "2",
+                  "state": "open",
+                  "title": "Refund a customer",
+                  "terms": [
+                    {
+                      "label": "Amount",
+                      "value": "$1,200.00"
+                    }
+                  ],
+                  "options": [
+                    {
+                      "id": "approve",
+                      "label": "Approve",
+                      "effect": "approve"
+                    },
+                    {
+                      "id": "deny",
+                      "label": "Deny",
+                      "effect": "deny"
+                    }
+                  ],
+                  "digest": "sha256:c0fbd7f21982ba85d650aa0ed2f9e0bba4c5c92a0274fac34598cea765424599",
+                  "expiresAt": 1797728600000,
+                  "createdAt": 1797725000000
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "window": "mac",
+      "note": "The bot revises the amount: revision 2, new digest",
+      "sse": [
+        {
+          "event": "commit",
+          "id": "cur_4_103",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "103",
+            "prev": "102",
+            "at": 1797725020000,
+            "changes": [
+              {
+                "kind": "card.upserted",
+                "card": {
+                  "id": "card_rpt2",
+                  "kind": "approval",
+                  "threadId": "th_4",
+                  "botId": "bot_ops",
+                  "rev": "2",
+                  "state": "open",
+                  "title": "Refund a customer",
+                  "terms": [
+                    {
+                      "label": "Amount",
+                      "value": "$1,200.00"
+                    }
+                  ],
+                  "options": [
+                    {
+                      "id": "approve",
+                      "label": "Approve",
+                      "effect": "approve"
+                    },
+                    {
+                      "id": "deny",
+                      "label": "Deny",
+                      "effect": "deny"
+                    }
+                  ],
+                  "digest": "sha256:c0fbd7f21982ba85d650aa0ed2f9e0bba4c5c92a0274fac34598cea765424599",
+                  "expiresAt": 1797728600000,
+                  "createdAt": 1797725000000
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "window": "web",
+      "note": "The bot revises the amount: revision 2, new digest",
+      "sse": [
+        {
+          "event": "commit",
+          "id": "cur_4_103",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "103",
+            "prev": "102",
+            "at": 1797725020000,
+            "changes": [
+              {
+                "kind": "card.upserted",
+                "card": {
+                  "id": "card_rpt2",
+                  "kind": "approval",
+                  "threadId": "th_4",
+                  "botId": "bot_ops",
+                  "rev": "2",
+                  "state": "open",
+                  "title": "Refund a customer",
+                  "terms": [
+                    {
+                      "label": "Amount",
+                      "value": "$1,200.00"
+                    }
+                  ],
+                  "options": [
+                    {
+                      "id": "approve",
+                      "label": "Approve",
+                      "effect": "approve"
+                    },
+                    {
+                      "id": "deny",
+                      "label": "Deny",
+                      "effect": "deny"
+                    }
+                  ],
+                  "digest": "sha256:c0fbd7f21982ba85d650aa0ed2f9e0bba4c5c92a0274fac34598cea765424599",
+                  "expiresAt": 1797728600000,
+                  "createdAt": 1797725000000
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "window": "web",
+      "note": "Approving what it reviewed at revision 1 is stale",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/commands",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        },
+        "body": {
+          "protocolVersion": "1.0",
+          "commandId": "cmd_web_decide_02",
+          "kind": "card.decide",
+          "cardId": "card_rpt2",
+          "rev": "1",
+          "digest": "sha256:5f060fb9e630b2e7067d38d9b3daee7e54e61aac6da59756049b32dd6b9096d9",
+          "optionId": "approve",
+          "challenge": "chl_web_2"
+        }
+      },
+      "response": {
+        "status": 409,
+        "body": {
+          "code": "stale_review",
+          "error": "The card changed. Review it again.",
+          "commandId": "cmd_web_decide_02",
+          "cardId": "card_rpt2",
+          "rev": "2",
+          "digest": "sha256:c0fbd7f21982ba85d650aa0ed2f9e0bba4c5c92a0274fac34598cea765424599"
+        }
+      }
+    },
+    {
+      "window": "web",
+      "note": "Challenge for revision 2",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/cards/card_rpt2/challenges",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        },
+        "body": {
+          "protocolVersion": "1.0",
+          "rev": "2",
+          "digest": "sha256:c0fbd7f21982ba85d650aa0ed2f9e0bba4c5c92a0274fac34598cea765424599"
+        }
+      },
+      "response": {
+        "status": 201,
+        "body": {
+          "challenge": "chl_web_3",
+          "cardId": "card_rpt2",
+          "rev": "2",
+          "digest": "sha256:c0fbd7f21982ba85d650aa0ed2f9e0bba4c5c92a0274fac34598cea765424599",
+          "expiresAt": 1797725330000
+        }
+      }
+    },
+    {
+      "window": "mac",
+      "note": "Challenge for revision 2",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/cards/card_rpt2/challenges",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        },
+        "body": {
+          "protocolVersion": "1.0",
+          "rev": "2",
+          "digest": "sha256:c0fbd7f21982ba85d650aa0ed2f9e0bba4c5c92a0274fac34598cea765424599"
+        }
+      },
+      "response": {
+        "status": 201,
+        "body": {
+          "challenge": "chl_mac_1",
+          "cardId": "card_rpt2",
+          "rev": "2",
+          "digest": "sha256:c0fbd7f21982ba85d650aa0ed2f9e0bba4c5c92a0274fac34598cea765424599",
+          "expiresAt": 1797725340000
+        }
+      }
+    },
+    {
+      "window": "mac",
+      "note": "Denies first: the decision commits",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/commands",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        },
+        "body": {
+          "protocolVersion": "1.0",
+          "commandId": "cmd_mac_decide_01",
+          "kind": "card.decide",
+          "cardId": "card_rpt2",
+          "rev": "2",
+          "digest": "sha256:c0fbd7f21982ba85d650aa0ed2f9e0bba4c5c92a0274fac34598cea765424599",
+          "optionId": "deny",
+          "challenge": "chl_mac_1"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "commandId": "cmd_mac_decide_01",
+          "kind": "card.decide",
+          "state": "committed",
+          "epoch": "ep_1",
+          "seq": "104",
+          "entity": {
+            "kind": "card",
+            "id": "card_rpt2",
+            "rev": "3"
+          },
+          "decisionId": "dec_2"
+        }
+      }
+    },
+    {
+      "window": "iphone",
+      "note": "The refund card closes everywhere",
+      "sse": [
+        {
+          "event": "commit",
+          "id": "cur_4_104",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "104",
+            "prev": "103",
+            "at": 1797725060000,
+            "commandId": "cmd_mac_decide_01",
+            "changes": [
+              {
+                "kind": "card.closed",
+                "cardId": "card_rpt2",
+                "rev": "3",
+                "resolution": {
+                  "outcome": "denied",
+                  "optionId": "deny",
+                  "decisionId": "dec_2",
+                  "decidedAt": 1797725060000,
+                  "by": "account"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "event": "caught_up",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "104"
+          }
+        }
+      ]
+    },
+    {
+      "window": "mac",
+      "note": "The refund card closes everywhere",
+      "sse": [
+        {
+          "event": "commit",
+          "id": "cur_4_104",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "104",
+            "prev": "103",
+            "at": 1797725060000,
+            "commandId": "cmd_mac_decide_01",
+            "changes": [
+              {
+                "kind": "card.closed",
+                "cardId": "card_rpt2",
+                "rev": "3",
+                "resolution": {
+                  "outcome": "denied",
+                  "optionId": "deny",
+                  "decisionId": "dec_2",
+                  "decidedAt": 1797725060000,
+                  "by": "account"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "event": "caught_up",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "104"
+          }
+        }
+      ]
+    },
+    {
+      "window": "web",
+      "note": "The refund card closes everywhere",
+      "sse": [
+        {
+          "event": "commit",
+          "id": "cur_4_104",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "104",
+            "prev": "103",
+            "at": 1797725060000,
+            "commandId": "cmd_mac_decide_01",
+            "changes": [
+              {
+                "kind": "card.closed",
+                "cardId": "card_rpt2",
+                "rev": "3",
+                "resolution": {
+                  "outcome": "denied",
+                  "optionId": "deny",
+                  "decisionId": "dec_2",
+                  "decidedAt": 1797725060000,
+                  "by": "account"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "event": "caught_up",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "104"
+          }
+        }
+      ]
+    },
+    {
+      "window": "web",
+      "note": "Its approval arrives late",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/commands",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        },
+        "body": {
+          "protocolVersion": "1.0",
+          "commandId": "cmd_web_decide_03",
+          "kind": "card.decide",
+          "cardId": "card_rpt2",
+          "rev": "2",
+          "digest": "sha256:c0fbd7f21982ba85d650aa0ed2f9e0bba4c5c92a0274fac34598cea765424599",
+          "optionId": "approve",
+          "challenge": "chl_web_3"
+        }
+      },
+      "response": {
+        "status": 409,
+        "body": {
+          "code": "already_resolved",
+          "error": "Denied on another device.",
+          "commandId": "cmd_web_decide_03",
+          "cardId": "card_rpt2",
+          "rev": "3",
+          "resolution": {
+            "outcome": "denied",
+            "optionId": "deny",
+            "decisionId": "dec_2",
+            "decidedAt": 1797725060000,
+            "by": "account"
+          }
+        }
+      }
+    }
+  ],
+  "expect": {
+    "iphone": {
+      "seq": "104",
+      "cards": {
+        "card_rpt": {
+          "state": "closed",
+          "rev": "7",
+          "outcome": "approved"
+        },
+        "card_rpt2": {
+          "state": "closed",
+          "rev": "3",
+          "outcome": "denied"
+        }
+      }
+    },
+    "mac": {
+      "seq": "104",
+      "cards": {
+        "card_rpt": {
+          "state": "closed",
+          "rev": "7",
+          "outcome": "approved"
+        },
+        "card_rpt2": {
+          "state": "closed",
+          "rev": "3",
+          "outcome": "denied"
+        }
+      }
+    },
+    "web": {
+      "seq": "104",
+      "cards": {
+        "card_rpt": {
+          "state": "closed",
+          "rev": "7",
+          "outcome": "approved"
+        },
+        "card_rpt2": {
+          "state": "closed",
+          "rev": "3",
+          "outcome": "denied"
+        }
+      }
+    }
+  },
+  "violates": "challenge"
+}

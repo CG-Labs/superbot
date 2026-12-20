@@ -1,0 +1,1738 @@
+openapi: 3.1.1
+info:
+  title: SuperBot Window Client protocol
+  version: "1.0"
+  summary: One Brain, Window Clients. botd owns committed session state; every window mirrors it.
+  description: |
+    The contract between botd (the One Brain on each Server) and its Window Clients
+    (SwiftUI iPhone and Mac, Windows Electron and the web app at `/app/`).
+
+    * `info.version` is the **Protocol Version**. Server and client must match it exactly
+      before any interactive request or live stream (Q21). Build numbers may differ.
+    * Counters (sequences and revisions) are decimal strings. Compare them numerically.
+    * Each (Server, Account, epoch) has one contiguous, ordered event sequence across all
+      Bots and threads. A window applies a snapshot and its cursor, then resumes
+      `GET /api/v1/events` with `Last-Event-ID`.
+    * Commands carry a client command ID made once per intent. A retry returns the original
+      receipt. The same ID with a different body is a conflict.
+    * Cursors, challenges, history tokens and citation references are opaque. Never parse them.
+    * The canonical traces in `fixtures/` (M1 to M5, Q20, Q21) are part of this contract.
+
+    The existing `/api/*` routes are unchanged by this document.
+  license:
+    name: MIT
+    identifier: MIT
+servers:
+  - url: https://{server}
+    variables:
+      server:
+        default: superbot.example.com
+security:
+  - session: []
+  - sessionCookie: []
+tags:
+  - name: Bootstrap
+  - name: Mirror
+  - name: Commands
+  - name: Cards
+paths:
+  /api/protocol:
+    get:
+      operationId: getProtocol
+      tags: [Bootstrap]
+      summary: Discover the Server's exact Protocol Version.
+      description: |
+        Public, stable and version-independent. Every client build ever shipped must be able to
+        decode this response, so it only ever gains optional fields. When the client sends its
+        own version, `compatibility` says whether it may interact and what to do if not.
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/ClientProtocolVersionOptional"
+        - $ref: "#/components/parameters/ClientBuild"
+      responses:
+        "200":
+          description: The Server's protocol details.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProtocolInfo"
+  /api/v1/capabilities:
+    get:
+      operationId: getCapabilities
+      tags: [Bootstrap]
+      summary: Workflow flags for this Account's pilot cohort (Q20).
+      description: Capabilities describe what is switched on. They never grant rights; botd rechecks every command.
+      parameters:
+        - $ref: "#/components/parameters/ClientProtocolVersion"
+        - $ref: "#/components/parameters/ClientBuild"
+      responses:
+        "200":
+          description: Current capabilities.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Capabilities"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "426":
+          $ref: "#/components/responses/UpdateRequired"
+  /api/v1/snapshot:
+    get:
+      operationId: getSnapshot
+      tags: [Mirror]
+      summary: A consistent snapshot of this Account's sessions at one head sequence.
+      description: |
+        Read in one consistent cut at `head`. Replace the scoped mirror and cursor together,
+        then open `GET /api/v1/events` with `Last-Event-ID` set to `cursor`.
+      parameters:
+        - $ref: "#/components/parameters/ClientProtocolVersion"
+        - $ref: "#/components/parameters/ClientBuild"
+      responses:
+        "200":
+          description: The snapshot.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Snapshot"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "426":
+          $ref: "#/components/responses/UpdateRequired"
+  /api/v1/history:
+    get:
+      operationId: getHistory
+      tags: [Mirror]
+      summary: Older messages of one thread, bound to the snapshot cut that issued the token.
+      parameters:
+        - $ref: "#/components/parameters/ClientProtocolVersion"
+        - $ref: "#/components/parameters/ClientBuild"
+        - name: token
+          in: query
+          required: true
+          description: A history token from a snapshot or a previous page.
+          schema:
+            $ref: "#/components/schemas/OpaqueToken"
+      responses:
+        "200":
+          description: |
+            One page, oldest first, as of the cut that issued the token. Merge by ID and revision:
+            an edit or deletion already applied from the stream wins over the page.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HistoryPage"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "410":
+          description: The token's cut expired. Restart paging from a fresh snapshot's token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BasicError"
+        "426":
+          $ref: "#/components/responses/UpdateRequired"
+  /api/v1/events:
+    get:
+      operationId: getEvents
+      tags: [Mirror]
+      summary: The Account's ordered event stream as Server-Sent Events.
+      description: |
+        Replays every durable envelope strictly after the cursor, sends one `caught_up` record
+        at the replay boundary, then tails the same durable log.
+
+        Wire format of each record in `SseRecord`:
+
+        ```text
+        event: commit
+        id: <cursor>
+        data: <Envelope as one line of JSON>
+
+        ```
+
+        Only `commit` records carry an `id`. `delta` records are provisional and never move
+        the cursor. Lines starting with `:` are keep-alive comments. Clients must accept CRLF,
+        LF and CR line endings, multi-line `data`, and UTF-8 split across reads.
+
+        After `reset` or `update_required` the server closes the stream. On a gap, a foreign
+        or expired cursor, or HTTP 410, freeze interaction and fetch a fresh snapshot.
+      parameters:
+        - $ref: "#/components/parameters/ClientProtocolVersion"
+        - $ref: "#/components/parameters/ClientBuild"
+        - name: Last-Event-ID
+          in: header
+          required: false
+          description: The cursor of the last applied `commit` record, or the snapshot's cursor.
+          schema:
+            $ref: "#/components/schemas/Cursor"
+        - name: cursor
+          in: query
+          required: false
+          description: Same as `Last-Event-ID`, for transports that can't set headers. The header wins when both are sent.
+          schema:
+            $ref: "#/components/schemas/Cursor"
+      responses:
+        "200":
+          description: The event stream. Each record is described by `SseRecord`.
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "410":
+          description: The cursor can't be resumed. Fetch a fresh snapshot.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResnapshotRequired"
+        "426":
+          $ref: "#/components/responses/UpdateRequired"
+  /api/v1/replies/{replyId}:
+    get:
+      operationId: getReply
+      tags: [Mirror]
+      summary: The full current prefix of a streaming reply.
+      description: Used after a delta hole, an overlapping disagreement or a reconnect. Append later deltas from `nextOffset`.
+      parameters:
+        - $ref: "#/components/parameters/ClientProtocolVersion"
+        - $ref: "#/components/parameters/ClientBuild"
+        - name: replyId
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/Id"
+      responses:
+        "200":
+          description: The reply's prefix, or its closed state.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReplyState"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "426":
+          $ref: "#/components/responses/UpdateRequired"
+  /api/v1/commands:
+    post:
+      operationId: postCommand
+      tags: [Commands]
+      summary: Submit one idempotent command.
+      description: |
+        Persist `commandId` before sending and reuse it for every retry of the same intent.
+        botd derives the actor and scope from the session, checks access, version, flags and
+        revisions inside the mutation boundary, and commits the change, its receipt and its
+        event together.
+
+        A receipt acknowledges acceptance, not execution. Wait for the stream or a snapshot to
+        reflect the change. Never advance the mirror from a receipt. After a lost response,
+        look the command up or resend the same body with the same ID.
+
+        Only 200, 202 and 409 answers are stored under the command ID. A refusal before the
+        mutation boundary (400, 403, 422) leaves no record: the same request gets the same
+        refusal, and lookup answers 404.
+      parameters:
+        - $ref: "#/components/parameters/ClientProtocolVersion"
+        - $ref: "#/components/parameters/ClientBuild"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Command"
+      responses:
+        "200":
+          description: Committed, now or by an earlier request with this ID and body.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Receipt"
+        "202":
+          description: Accepted and still pending. Look it up later by ID.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Receipt"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Not allowed, or the workflow is off for this cohort.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/BasicError"
+                  - $ref: "#/components/schemas/WorkflowDisabled"
+        "409":
+          description: Rejected with a stable reason and the current state. A retry with the same ID gets the same rejection.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandRejection"
+        "422":
+          $ref: "#/components/responses/InvalidTarget"
+        "426":
+          $ref: "#/components/responses/UpdateRequired"
+  /api/v1/commands/{commandId}:
+    get:
+      operationId: getCommand
+      tags: [Commands]
+      summary: Look up a command's receipt after a lost response.
+      description: Only the Account that sent a command can see it. Anyone else gets 404.
+      parameters:
+        - $ref: "#/components/parameters/ClientProtocolVersion"
+        - $ref: "#/components/parameters/ClientBuild"
+        - name: commandId
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/CommandId"
+      responses:
+        "200":
+          description: The stored receipt.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Receipt"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          description: botd has no record of this ID for this Account. It is safe to send the command with this ID.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BasicError"
+        "426":
+          $ref: "#/components/responses/UpdateRequired"
+  /api/v1/cards/{cardId}/challenges:
+    post:
+      operationId: postCardChallenge
+      tags: [Cards]
+      summary: Get a fresh, short-lived review challenge for one card revision (Q8).
+      description: |
+        Bound to this session, the card, its revision and digest. Request it only while live
+        and after a local unlock, and discard it on lock or expiry. It is required by `card.decide`.
+      parameters:
+        - $ref: "#/components/parameters/ClientProtocolVersion"
+        - $ref: "#/components/parameters/ClientBuild"
+        - name: cardId
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChallengeRequest"
+      responses:
+        "201":
+          description: A new challenge.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Challenge"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: The card is closed or the reviewed revision is stale.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CardRejection"
+        "426":
+          $ref: "#/components/responses/UpdateRequired"
+components:
+  securitySchemes:
+    session:
+      type: http
+      scheme: bearer
+      description: A botd session token (`sbs_...`) or API key, as on today's `/api/*` routes.
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: __Host-superbot_session
+      description: The web app's HttpOnly session cookie.
+  parameters:
+    ClientProtocolVersion:
+      name: SuperBot-Protocol-Version
+      in: header
+      required: true
+      description: The Protocol Version the client implements. Anything but an exact match gets `426 update_required`.
+      schema:
+        $ref: "#/components/schemas/ProtocolVersion"
+    ClientProtocolVersionOptional:
+      name: SuperBot-Protocol-Version
+      in: header
+      required: false
+      description: The Protocol Version the client implements, to get `compatibility` back.
+      schema:
+        $ref: "#/components/schemas/ProtocolVersion"
+    ClientBuild:
+      name: SuperBot-Client-Build
+      in: header
+      required: false
+      description: The client's platform and build, for example `ios/2026.12.20 (431)`. Informational only.
+      schema:
+        type: string
+        maxLength: 128
+  responses:
+    Unauthorized:
+      description: No valid session. Stop and sign in again.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/BasicError"
+    NotFound:
+      description: Not found, or not visible to this Account.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/BasicError"
+    InvalidRequest:
+      description: The request is malformed or fails this schema.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/BasicError"
+    InvalidTarget:
+      description: A target doesn't exist, isn't visible, or doesn't match its thread or sequence.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/BasicError"
+    UpdateRequired:
+      description: The client's Protocol Version doesn't match the Server's (Q21).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/UpdateRequired"
+  schemas:
+    # ---- Primitives ----
+    ProtocolVersion:
+      type: string
+      pattern: "^(0|[1-9][0-9]{0,3})\\.(0|[1-9][0-9]{0,3})$"
+      description: Compared by exact string equality. No leading zeros, so each version has one spelling. `1.0` is this document.
+      examples: ["1.0"]
+    Counter:
+      type: string
+      pattern: "^(0|[1-9][0-9]{0,18})$"
+      description: A non-negative decimal integer as a string. Compare numerically.
+      examples: ["42"]
+    Id:
+      type: string
+      pattern: "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+      description: A stable identifier, unique within its Server. Never reused across Servers by meaning.
+    CommandId:
+      type: string
+      pattern: "^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$"
+      description: Generated once per user intent, persisted before sending, reused on every retry. A UUID is a good choice.
+    Cursor:
+      type: string
+      pattern: "^[A-Za-z0-9_.~-]{1,512}$"
+      description: Opaque position in one (Server, Account, epoch) stream.
+    OpaqueToken:
+      type: string
+      pattern: "^[A-Za-z0-9_.~-]{1,1024}$"
+    Timestamp:
+      type: integer
+      format: int64
+      minimum: 0
+      description: Unix time in milliseconds, as elsewhere in botd's API.
+    Digest:
+      type: string
+      pattern: "^sha256:[0-9a-f]{64}$"
+      description: |
+        `sha256:` and the lowercase hex SHA-256 of the RFC 8785 canonical JSON of
+        `{"card": id, "kind": kind, "options": options, "rev": rev, "terms": terms, "title": title}`.
+    Scope:
+      type: object
+      additionalProperties: false
+      required: [serverId, accountId]
+      description: Every cache, cursor, queue and receipt is partitioned by this pair.
+      properties:
+        serverId:
+          $ref: "#/components/schemas/Id"
+        accountId:
+          $ref: "#/components/schemas/Id"
+
+    # ---- Bootstrap ----
+    ProtocolInfo:
+      type: object
+      required: [protocolVersion, server, readOnlyFormats]
+      description: Stable across versions. Decoders must ignore fields they don't know.
+      properties:
+        protocolVersion:
+          $ref: "#/components/schemas/ProtocolVersion"
+        server:
+          type: object
+          required: [id]
+          properties:
+            id:
+              $ref: "#/components/schemas/Id"
+            build:
+              type: string
+              maxLength: 64
+        readOnlyFormats:
+          type: array
+          description: Read-only projections a mismatched client may use (specified separately). Empty means none.
+          items:
+            type: string
+            maxLength: 64
+        compatibility:
+          $ref: "#/components/schemas/Compatibility"
+    Compatibility:
+      type: object
+      additionalProperties: false
+      required: [clientVersion, match]
+      properties:
+        clientVersion:
+          $ref: "#/components/schemas/ProtocolVersion"
+        match:
+          type: string
+          enum: [exact, client_older, client_newer]
+        action:
+          $ref: "#/components/schemas/UpdateAction"
+    UpdateAction:
+      type: string
+      enum: [update_client, contact_server_admin]
+      description: |
+        `update_client`: update through the client's own trusted channel (App Store or TestFlight,
+        the signed Mac or Windows updater, or a web reload). The Server never sends an installer URL.
+        `contact_server_admin`: the Server is older; its administrator must upgrade it.
+    Capabilities:
+      type: object
+      additionalProperties: false
+      required: [revision, workflows]
+      properties:
+        revision:
+          $ref: "#/components/schemas/Counter"
+        workflows:
+          type: array
+          items:
+            $ref: "#/components/schemas/WorkflowFlag"
+    WorkflowFlag:
+      type: object
+      additionalProperties: false
+      required: [id, revision, cohort, enabled]
+      description: One server-side flag per workflow and cohort, off by default (Q20).
+      properties:
+        id:
+          type: string
+          pattern: "^[a-z][a-z0-9_]{0,63}$"
+          examples: [daily_briefing_v1]
+        revision:
+          $ref: "#/components/schemas/Counter"
+        cohort:
+          $ref: "#/components/schemas/Id"
+        enabled:
+          type: boolean
+
+    # ---- Mirrored entities ----
+    BotSummary:
+      type: object
+      additionalProperties: false
+      required: [id, name, rev]
+      properties:
+        id:
+          $ref: "#/components/schemas/Id"
+        name:
+          type: string
+          maxLength: 200
+        rev:
+          $ref: "#/components/schemas/Counter"
+    BotArrangement:
+      type: object
+      additionalProperties: false
+      required: [rev, order, pins]
+      description: The Account's Bot order and pinned subset, as one revision. Pinned Bots render first in saved order.
+      properties:
+        rev:
+          $ref: "#/components/schemas/Counter"
+        order:
+          type: array
+          items:
+            $ref: "#/components/schemas/Id"
+        pins:
+          type: array
+          items:
+            $ref: "#/components/schemas/Id"
+    Thread:
+      type: object
+      additionalProperties: false
+      required: [id, botId, title, rev, shared, createdAt]
+      properties:
+        id:
+          $ref: "#/components/schemas/Id"
+        botId:
+          $ref: "#/components/schemas/Id"
+        title:
+          type: string
+          maxLength: 500
+        rev:
+          $ref: "#/components/schemas/Counter"
+        shared:
+          type: boolean
+          description: True when other Accounts entitled to the Bot see this thread.
+        createdAt:
+          $ref: "#/components/schemas/Timestamp"
+    Message:
+      type: object
+      additionalProperties: false
+      required: [id, threadId, botId, seq, rev, role, state, text, createdAt]
+      description: A committed message. Its identity survives edits and status changes; order by `seq`.
+      properties:
+        id:
+          $ref: "#/components/schemas/Id"
+        threadId:
+          $ref: "#/components/schemas/Id"
+        botId:
+          $ref: "#/components/schemas/Id"
+        seq:
+          $ref: "#/components/schemas/Counter"
+          description: The position at which this Account's stream committed the message. Read Markers use it.
+        rev:
+          $ref: "#/components/schemas/Counter"
+        role:
+          type: string
+          enum: [user, bot]
+        authorId:
+          $ref: "#/components/schemas/Id"
+          description: The Account that wrote a user message.
+        state:
+          type: string
+          enum: [final, cancelled, failed, interrupted]
+        text:
+          type: string
+        runId:
+          $ref: "#/components/schemas/Id"
+        replyId:
+          $ref: "#/components/schemas/Id"
+          description: The streaming reply this message replaced.
+        citations:
+          type: array
+          items:
+            $ref: "#/components/schemas/Citation"
+        createdAt:
+          $ref: "#/components/schemas/Timestamp"
+    Citation:
+      type: object
+      additionalProperties: false
+      required: [id, label, ref, state]
+      description: A link to an exact source message. `ref` is resolved by botd under the reader's identity and never holds a token.
+      properties:
+        id:
+          $ref: "#/components/schemas/Id"
+        label:
+          type: string
+          maxLength: 500
+        ref:
+          $ref: "#/components/schemas/OpaqueToken"
+        state:
+          type: string
+          enum: [available, unavailable]
+    Run:
+      type: object
+      additionalProperties: false
+      required: [id, jobId, threadId, botId, attempt, rev, state]
+      properties:
+        id:
+          $ref: "#/components/schemas/Id"
+        jobId:
+          $ref: "#/components/schemas/Id"
+        threadId:
+          $ref: "#/components/schemas/Id"
+        botId:
+          $ref: "#/components/schemas/Id"
+        attempt:
+          type: integer
+          minimum: 1
+          description: A retry is a new attempt. Reconnecting never starts one.
+        rev:
+          $ref: "#/components/schemas/Counter"
+        state:
+          type: string
+          enum: [queued, running, waiting, succeeded, failed, cancelled, interrupted]
+        waitingReason:
+          type: string
+          maxLength: 500
+        startedAt:
+          $ref: "#/components/schemas/Timestamp"
+        endedAt:
+          $ref: "#/components/schemas/Timestamp"
+    Step:
+      type: object
+      additionalProperties: false
+      required: [id, runId, tool, title, rev, state]
+      description: One tool step of a Run. Only safe summaries, never raw tool output.
+      properties:
+        id:
+          $ref: "#/components/schemas/Id"
+        runId:
+          $ref: "#/components/schemas/Id"
+        parentId:
+          $ref: "#/components/schemas/Id"
+        tool:
+          type: string
+          maxLength: 128
+        title:
+          type: string
+          maxLength: 500
+        rev:
+          $ref: "#/components/schemas/Counter"
+        state:
+          type: string
+          enum: [running, waiting, succeeded, failed, cancelled]
+        detail:
+          type: string
+          maxLength: 2000
+    ReplyState:
+      type: object
+      additionalProperties: false
+      required: [id, runId, threadId, generation, state, text, nextOffset]
+      description: A provisional reply. Never saved or shown as a sent message.
+      properties:
+        id:
+          $ref: "#/components/schemas/Id"
+        runId:
+          $ref: "#/components/schemas/Id"
+        threadId:
+          $ref: "#/components/schemas/Id"
+        generation:
+          type: integer
+          minimum: 1
+        state:
+          type: string
+          enum: [streaming, closed]
+        text:
+          type: string
+          description: The whole prefix so far. Empty once closed.
+        nextOffset:
+          type: integer
+          minimum: 0
+          description: The UTF-8 byte length of `text`; the next delta's offset.
+        outcome:
+          $ref: "#/components/schemas/ReplyOutcome"
+        messageId:
+          $ref: "#/components/schemas/Id"
+    ReplyOutcome:
+      type: string
+      enum: [final, cancelled, failed, interrupted]
+    Draft:
+      type: object
+      additionalProperties: false
+      required: [threadId, rev, text]
+      description: The Account's private composer content for one thread.
+      properties:
+        threadId:
+          $ref: "#/components/schemas/Id"
+        rev:
+          $ref: "#/components/schemas/Counter"
+        text:
+          type: string
+          maxLength: 100000
+        sent:
+          type: object
+          additionalProperties: false
+          required: [rev, messageId]
+          description: Tombstone of the revision a send consumed. A stale save can never bring it back.
+          properties:
+            rev:
+              $ref: "#/components/schemas/Counter"
+            messageId:
+              $ref: "#/components/schemas/Id"
+        updatedAt:
+          $ref: "#/components/schemas/Timestamp"
+    ReadMarker:
+      type: object
+      additionalProperties: false
+      required: [threadId, seq, messageId]
+      description: The furthest committed message this Account has viewed in the thread. It only moves forward.
+      properties:
+        threadId:
+          $ref: "#/components/schemas/Id"
+        seq:
+          $ref: "#/components/schemas/Counter"
+        messageId:
+          $ref: "#/components/schemas/Id"
+    UnreadCounts:
+      type: object
+      additionalProperties: false
+      required: [total, threads, bots]
+      description: Visible incoming final messages past each Read Marker, excluding your own, previews and status changes.
+      properties:
+        total:
+          type: integer
+          minimum: 0
+        threads:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [threadId, count]
+            properties:
+              threadId:
+                $ref: "#/components/schemas/Id"
+              count:
+                type: integer
+                minimum: 0
+        bots:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [botId, count]
+            properties:
+              botId:
+                $ref: "#/components/schemas/Id"
+              count:
+                type: integer
+                minimum: 0
+    Card:
+      type: object
+      additionalProperties: false
+      required: [id, kind, threadId, botId, rev, state, title, terms, options, digest, expiresAt, createdAt]
+      description: |
+        An Approval, choice or Handoff waiting on a person. Render every term. A client that
+        meets a term or option it can't render blocks the review and prompts an update.
+      properties:
+        id:
+          $ref: "#/components/schemas/Id"
+        kind:
+          type: string
+          enum: [approval, choice, handoff]
+        threadId:
+          $ref: "#/components/schemas/Id"
+        botId:
+          $ref: "#/components/schemas/Id"
+        runId:
+          $ref: "#/components/schemas/Id"
+        rev:
+          $ref: "#/components/schemas/Counter"
+        state:
+          type: string
+          enum: [open, closed]
+        title:
+          type: string
+          maxLength: 500
+        terms:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/CardTerm"
+        options:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/CardOption"
+        digest:
+          $ref: "#/components/schemas/Digest"
+        expiresAt:
+          $ref: "#/components/schemas/Timestamp"
+        createdAt:
+          $ref: "#/components/schemas/Timestamp"
+        resolution:
+          $ref: "#/components/schemas/Resolution"
+    CardTerm:
+      type: object
+      additionalProperties: false
+      required: [label, value]
+      properties:
+        label:
+          type: string
+          maxLength: 200
+        value:
+          type: string
+          maxLength: 10000
+    CardOption:
+      type: object
+      additionalProperties: false
+      required: [id, label, effect]
+      properties:
+        id:
+          $ref: "#/components/schemas/Id"
+        label:
+          type: string
+          maxLength: 200
+        effect:
+          type: string
+          enum: [approve, deny, choose, claim]
+    Resolution:
+      type: object
+      additionalProperties: false
+      required: [outcome, decisionId, decidedAt, by]
+      description: The single committed outcome of a card. Timeouts and cancellation compete under the same pending condition.
+      properties:
+        outcome:
+          type: string
+          enum: [approved, denied, chosen, claimed, expired, cancelled]
+        optionId:
+          $ref: "#/components/schemas/Id"
+        decisionId:
+          $ref: "#/components/schemas/Id"
+          description: Keys at most one continuation.
+        decidedAt:
+          $ref: "#/components/schemas/Timestamp"
+        by:
+          type: string
+          enum: [account, timeout, server]
+
+    # ---- Snapshot ----
+    Snapshot:
+      type: object
+      additionalProperties: false
+      required:
+        - protocolVersion
+        - scope
+        - epoch
+        - head
+        - cursor
+        - generatedAt
+        - capabilities
+        - bots
+        - arrangement
+        - threads
+        - messages
+        - history
+        - drafts
+        - readMarkers
+        - unread
+        - runs
+        - steps
+        - replies
+        - cards
+      properties:
+        protocolVersion:
+          $ref: "#/components/schemas/ProtocolVersion"
+        scope:
+          $ref: "#/components/schemas/Scope"
+        epoch:
+          $ref: "#/components/schemas/Id"
+        head:
+          $ref: "#/components/schemas/Counter"
+          description: The last sequence included in this cut.
+        cursor:
+          $ref: "#/components/schemas/Cursor"
+          description: Resume the stream from here.
+        generatedAt:
+          $ref: "#/components/schemas/Timestamp"
+        capabilities:
+          $ref: "#/components/schemas/Capabilities"
+        bots:
+          type: array
+          items:
+            $ref: "#/components/schemas/BotSummary"
+        arrangement:
+          $ref: "#/components/schemas/BotArrangement"
+        threads:
+          type: array
+          items:
+            $ref: "#/components/schemas/Thread"
+        messages:
+          type: array
+          description: Recent messages of each thread, oldest first.
+          items:
+            $ref: "#/components/schemas/Message"
+        history:
+          type: array
+          description: A token per thread with older messages than those included.
+          items:
+            $ref: "#/components/schemas/HistoryCursor"
+        drafts:
+          type: array
+          items:
+            $ref: "#/components/schemas/Draft"
+        readMarkers:
+          type: array
+          items:
+            $ref: "#/components/schemas/ReadMarker"
+        unread:
+          $ref: "#/components/schemas/UnreadCounts"
+        runs:
+          type: array
+          description: Active Runs and recently ended ones.
+          items:
+            $ref: "#/components/schemas/Run"
+        steps:
+          type: array
+          items:
+            $ref: "#/components/schemas/Step"
+        replies:
+          type: array
+          description: Replies still streaming at `head`, with their prefix.
+          items:
+            $ref: "#/components/schemas/ReplyState"
+        cards:
+          type: array
+          description: Open cards.
+          items:
+            $ref: "#/components/schemas/Card"
+    HistoryCursor:
+      type: object
+      additionalProperties: false
+      required: [threadId, token]
+      properties:
+        threadId:
+          $ref: "#/components/schemas/Id"
+        token:
+          $ref: "#/components/schemas/OpaqueToken"
+    HistoryPage:
+      type: object
+      additionalProperties: false
+      required: [threadId, messages]
+      properties:
+        threadId:
+          $ref: "#/components/schemas/Id"
+        messages:
+          type: array
+          items:
+            $ref: "#/components/schemas/Message"
+        next:
+          $ref: "#/components/schemas/OpaqueToken"
+          description: Absent on the oldest page.
+
+    # ---- Event stream ----
+    Envelope:
+      type: object
+      additionalProperties: false
+      required: [epoch, seq, prev, at, changes]
+      description: |
+        Every change of one commit for this Account. Validate the whole envelope. Ignore
+        `seq` at or below the applied one. Require `prev` to equal the applied sequence, else
+        resnapshot. Apply the changes and the cursor in one transaction, then render.
+      properties:
+        epoch:
+          $ref: "#/components/schemas/Id"
+        seq:
+          $ref: "#/components/schemas/Counter"
+        prev:
+          $ref: "#/components/schemas/Counter"
+        at:
+          $ref: "#/components/schemas/Timestamp"
+        commandId:
+          $ref: "#/components/schemas/CommandId"
+          description: Present when this Account's own command caused the commit.
+        changes:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/Change"
+    Change:
+      oneOf:
+        - $ref: "#/components/schemas/BotsArrangedChange"
+        - $ref: "#/components/schemas/ThreadUpsertedChange"
+        - $ref: "#/components/schemas/MessageCreatedChange"
+        - $ref: "#/components/schemas/MessageUpdatedChange"
+        - $ref: "#/components/schemas/MessageDeletedChange"
+        - $ref: "#/components/schemas/RunUpdatedChange"
+        - $ref: "#/components/schemas/StepUpdatedChange"
+        - $ref: "#/components/schemas/ReplyOpenedChange"
+        - $ref: "#/components/schemas/ReplyClosedChange"
+        - $ref: "#/components/schemas/DraftUpdatedChange"
+        - $ref: "#/components/schemas/ReadAdvancedChange"
+        - $ref: "#/components/schemas/UnreadUpdatedChange"
+        - $ref: "#/components/schemas/CardUpsertedChange"
+        - $ref: "#/components/schemas/CardClosedChange"
+        - $ref: "#/components/schemas/CapabilitiesChangedChange"
+      discriminator:
+        propertyName: kind
+        mapping:
+          bots.arranged: "#/components/schemas/BotsArrangedChange"
+          thread.upserted: "#/components/schemas/ThreadUpsertedChange"
+          message.created: "#/components/schemas/MessageCreatedChange"
+          message.updated: "#/components/schemas/MessageUpdatedChange"
+          message.deleted: "#/components/schemas/MessageDeletedChange"
+          run.updated: "#/components/schemas/RunUpdatedChange"
+          step.updated: "#/components/schemas/StepUpdatedChange"
+          reply.opened: "#/components/schemas/ReplyOpenedChange"
+          reply.closed: "#/components/schemas/ReplyClosedChange"
+          draft.updated: "#/components/schemas/DraftUpdatedChange"
+          read.advanced: "#/components/schemas/ReadAdvancedChange"
+          unread.updated: "#/components/schemas/UnreadUpdatedChange"
+          card.upserted: "#/components/schemas/CardUpsertedChange"
+          card.closed: "#/components/schemas/CardClosedChange"
+          capabilities.changed: "#/components/schemas/CapabilitiesChangedChange"
+    BotsArrangedChange:
+      type: object
+      additionalProperties: false
+      required: [kind, arrangement]
+      properties:
+        kind:
+          type: string
+          enum: [bots.arranged]
+        arrangement:
+          $ref: "#/components/schemas/BotArrangement"
+    ThreadUpsertedChange:
+      type: object
+      additionalProperties: false
+      required: [kind, thread]
+      properties:
+        kind:
+          type: string
+          enum: [thread.upserted]
+        thread:
+          $ref: "#/components/schemas/Thread"
+    MessageCreatedChange:
+      type: object
+      additionalProperties: false
+      required: [kind, message]
+      properties:
+        kind:
+          type: string
+          enum: [message.created]
+        message:
+          $ref: "#/components/schemas/Message"
+    MessageUpdatedChange:
+      type: object
+      additionalProperties: false
+      required: [kind, message]
+      description: Same identity, newer revision. Ignore revisions at or below the one held.
+      properties:
+        kind:
+          type: string
+          enum: [message.updated]
+        message:
+          $ref: "#/components/schemas/Message"
+    MessageDeletedChange:
+      type: object
+      additionalProperties: false
+      required: [kind, id, threadId, rev]
+      properties:
+        kind:
+          type: string
+          enum: [message.deleted]
+        id:
+          $ref: "#/components/schemas/Id"
+        threadId:
+          $ref: "#/components/schemas/Id"
+        rev:
+          $ref: "#/components/schemas/Counter"
+    RunUpdatedChange:
+      type: object
+      additionalProperties: false
+      required: [kind, run]
+      properties:
+        kind:
+          type: string
+          enum: [run.updated]
+        run:
+          $ref: "#/components/schemas/Run"
+    StepUpdatedChange:
+      type: object
+      additionalProperties: false
+      required: [kind, step]
+      properties:
+        kind:
+          type: string
+          enum: [step.updated]
+        step:
+          $ref: "#/components/schemas/Step"
+    ReplyOpenedChange:
+      type: object
+      additionalProperties: false
+      required: [kind, replyId, runId, threadId, generation]
+      description: A reply starts streaming. Its deltas follow as provisional `delta` records.
+      properties:
+        kind:
+          type: string
+          enum: [reply.opened]
+        replyId:
+          $ref: "#/components/schemas/Id"
+        runId:
+          $ref: "#/components/schemas/Id"
+        threadId:
+          $ref: "#/components/schemas/Id"
+        generation:
+          type: integer
+          minimum: 1
+    ReplyClosedChange:
+      type: object
+      additionalProperties: false
+      required: [kind, replyId, generation, outcome]
+      description: Drops the preview and fences every later delta of this reply. The durable message, if any, is in the same envelope.
+      properties:
+        kind:
+          type: string
+          enum: [reply.closed]
+        replyId:
+          $ref: "#/components/schemas/Id"
+        generation:
+          type: integer
+          minimum: 1
+        outcome:
+          $ref: "#/components/schemas/ReplyOutcome"
+        messageId:
+          $ref: "#/components/schemas/Id"
+    DraftUpdatedChange:
+      type: object
+      additionalProperties: false
+      required: [kind, draft]
+      description: Clean editors take the new text. Dirty editors keep both versions for an explicit choice.
+      properties:
+        kind:
+          type: string
+          enum: [draft.updated]
+        draft:
+          $ref: "#/components/schemas/Draft"
+    ReadAdvancedChange:
+      type: object
+      additionalProperties: false
+      required: [kind, marker]
+      properties:
+        kind:
+          type: string
+          enum: [read.advanced]
+        marker:
+          $ref: "#/components/schemas/ReadMarker"
+    UnreadUpdatedChange:
+      type: object
+      additionalProperties: false
+      required: [kind, unread]
+      properties:
+        kind:
+          type: string
+          enum: [unread.updated]
+        unread:
+          $ref: "#/components/schemas/UnreadCounts"
+    CardUpsertedChange:
+      type: object
+      additionalProperties: false
+      required: [kind, card]
+      description: A new card or a revised proposal. A revision invalidates every review and challenge of older ones.
+      properties:
+        kind:
+          type: string
+          enum: [card.upserted]
+        card:
+          $ref: "#/components/schemas/Card"
+    CardClosedChange:
+      type: object
+      additionalProperties: false
+      required: [kind, cardId, rev, resolution]
+      description: Close the card in chat, inbox and any open review sheet together.
+      properties:
+        kind:
+          type: string
+          enum: [card.closed]
+        cardId:
+          $ref: "#/components/schemas/Id"
+        rev:
+          $ref: "#/components/schemas/Counter"
+        resolution:
+          $ref: "#/components/schemas/Resolution"
+    CapabilitiesChangedChange:
+      type: object
+      additionalProperties: false
+      required: [kind, capabilities]
+      properties:
+        kind:
+          type: string
+          enum: [capabilities.changed]
+        capabilities:
+          $ref: "#/components/schemas/Capabilities"
+    ReplyDelta:
+      type: object
+      additionalProperties: false
+      required: [replyId, runId, threadId, generation, offset, text]
+      description: |
+        Provisional text. Append only when `offset` equals the preview's UTF-8 byte length.
+        Ignore exact repeats. On a hole or a disagreeing overlap, fetch `GET /api/v1/replies/{id}`.
+        Ignore deltas of a closed reply or another generation.
+      properties:
+        replyId:
+          $ref: "#/components/schemas/Id"
+        runId:
+          $ref: "#/components/schemas/Id"
+        threadId:
+          $ref: "#/components/schemas/Id"
+        generation:
+          type: integer
+          minimum: 1
+        offset:
+          type: integer
+          minimum: 0
+          description: UTF-8 byte offset of `text` within the reply.
+        text:
+          type: string
+          minLength: 1
+    CaughtUp:
+      type: object
+      additionalProperties: false
+      required: [epoch, seq]
+      description: Replay reached the head. Live actions, such as asking for a challenge or deciding a card, wait for this record on the open stream.
+      properties:
+        epoch:
+          $ref: "#/components/schemas/Id"
+        seq:
+          $ref: "#/components/schemas/Counter"
+    SseRecord:
+      description: One Server-Sent Events record of `GET /api/v1/events`, as decoded from the wire.
+      oneOf:
+        - $ref: "#/components/schemas/CommitRecord"
+        - $ref: "#/components/schemas/DeltaRecord"
+        - $ref: "#/components/schemas/CaughtUpRecord"
+        - $ref: "#/components/schemas/ResetRecord"
+        - $ref: "#/components/schemas/UpdateRequiredRecord"
+      discriminator:
+        propertyName: event
+        mapping:
+          commit: "#/components/schemas/CommitRecord"
+          delta: "#/components/schemas/DeltaRecord"
+          caught_up: "#/components/schemas/CaughtUpRecord"
+          reset: "#/components/schemas/ResetRecord"
+          update_required: "#/components/schemas/UpdateRequiredRecord"
+    CommitRecord:
+      type: object
+      additionalProperties: false
+      required: [event, id, data]
+      properties:
+        event:
+          type: string
+          enum: [commit]
+        id:
+          $ref: "#/components/schemas/Cursor"
+        data:
+          $ref: "#/components/schemas/Envelope"
+    DeltaRecord:
+      type: object
+      additionalProperties: false
+      required: [event, data]
+      description: Carries no `id`, so it never moves the cursor.
+      properties:
+        event:
+          type: string
+          enum: [delta]
+        data:
+          $ref: "#/components/schemas/ReplyDelta"
+    CaughtUpRecord:
+      type: object
+      additionalProperties: false
+      required: [event, data]
+      properties:
+        event:
+          type: string
+          enum: [caught_up]
+        data:
+          $ref: "#/components/schemas/CaughtUp"
+    ResetRecord:
+      type: object
+      additionalProperties: false
+      required: [event, data]
+      description: The server ends the stream. Freeze interaction and fetch a fresh snapshot.
+      properties:
+        event:
+          type: string
+          enum: [reset]
+        data:
+          $ref: "#/components/schemas/ResnapshotRequired"
+    UpdateRequiredRecord:
+      type: object
+      additionalProperties: false
+      required: [event, data]
+      description: The Server's Protocol Version changed. The stream ends; interaction stays off until versions match.
+      properties:
+        event:
+          type: string
+          enum: [update_required]
+        data:
+          $ref: "#/components/schemas/UpdateRequired"
+
+    # ---- Commands ----
+    Command:
+      oneOf:
+        - $ref: "#/components/schemas/DraftSaveCommand"
+        - $ref: "#/components/schemas/MessageSendCommand"
+        - $ref: "#/components/schemas/ReadAdvanceCommand"
+        - $ref: "#/components/schemas/CardDecideCommand"
+        - $ref: "#/components/schemas/BotsArrangeCommand"
+      discriminator:
+        propertyName: kind
+        mapping:
+          draft.save: "#/components/schemas/DraftSaveCommand"
+          message.send: "#/components/schemas/MessageSendCommand"
+          read.advance: "#/components/schemas/ReadAdvanceCommand"
+          card.decide: "#/components/schemas/CardDecideCommand"
+          bots.arrange: "#/components/schemas/BotsArrangeCommand"
+    DraftSaveCommand:
+      type: object
+      additionalProperties: false
+      required: [protocolVersion, commandId, kind, threadId, baseRev, text]
+      description: Save composer text over `baseRev`. A stale base gets `revision_conflict` with the current Draft.
+      properties:
+        protocolVersion:
+          $ref: "#/components/schemas/ProtocolVersion"
+        commandId:
+          $ref: "#/components/schemas/CommandId"
+        kind:
+          type: string
+          enum: [draft.save]
+        threadId:
+          $ref: "#/components/schemas/Id"
+        baseRev:
+          $ref: "#/components/schemas/Counter"
+        text:
+          type: string
+          maxLength: 100000
+    MessageSendCommand:
+      type: object
+      additionalProperties: false
+      required: [protocolVersion, commandId, kind, threadId, draftRev, text]
+      description: |
+        Atomically create the user's message with exactly this text, start its Run, and consume
+        Draft revision `draftRev` with a newer empty revision whose `sent` names `draftRev` and
+        the new message, all in one commit. Never queued offline: an offline send stays editable text.
+      properties:
+        protocolVersion:
+          $ref: "#/components/schemas/ProtocolVersion"
+        commandId:
+          $ref: "#/components/schemas/CommandId"
+        kind:
+          type: string
+          enum: [message.send]
+        threadId:
+          $ref: "#/components/schemas/Id"
+        draftRev:
+          $ref: "#/components/schemas/Counter"
+        text:
+          type: string
+          minLength: 1
+          maxLength: 100000
+    ReadAdvanceCommand:
+      type: object
+      additionalProperties: false
+      required: [protocolVersion, commandId, kind, threadId, messageId, seq]
+      description: |
+        Read through a visible committed message actually viewed in the foreground. botd
+        takes the maximum with the current marker, so an older marker is a no-op.
+      properties:
+        protocolVersion:
+          $ref: "#/components/schemas/ProtocolVersion"
+        commandId:
+          $ref: "#/components/schemas/CommandId"
+        kind:
+          type: string
+          enum: [read.advance]
+        threadId:
+          $ref: "#/components/schemas/Id"
+        messageId:
+          $ref: "#/components/schemas/Id"
+        seq:
+          $ref: "#/components/schemas/Counter"
+    CardDecideCommand:
+      type: object
+      additionalProperties: false
+      required: [protocolVersion, commandId, kind, cardId, rev, digest, optionId, challenge]
+      description: |
+        The first valid decision from any unlocked, signed-in device on the Account wins at
+        botd's commit (Q8). Send it only while live (after `caught_up` on an open stream) and
+        unlocked, with a challenge this session holds. Never queued offline, never sent from a
+        notification.
+      properties:
+        protocolVersion:
+          $ref: "#/components/schemas/ProtocolVersion"
+        commandId:
+          $ref: "#/components/schemas/CommandId"
+        kind:
+          type: string
+          enum: [card.decide]
+        cardId:
+          $ref: "#/components/schemas/Id"
+        rev:
+          $ref: "#/components/schemas/Counter"
+          description: The revision the person reviewed.
+        digest:
+          $ref: "#/components/schemas/Digest"
+          description: The digest of exactly what was displayed.
+        optionId:
+          $ref: "#/components/schemas/Id"
+        challenge:
+          $ref: "#/components/schemas/OpaqueToken"
+    BotsArrangeCommand:
+      type: object
+      additionalProperties: false
+      required: [protocolVersion, commandId, kind, baseRev, order, pins]
+      properties:
+        protocolVersion:
+          $ref: "#/components/schemas/ProtocolVersion"
+        commandId:
+          $ref: "#/components/schemas/CommandId"
+        kind:
+          type: string
+          enum: [bots.arrange]
+        baseRev:
+          $ref: "#/components/schemas/Counter"
+        order:
+          type: array
+          items:
+            $ref: "#/components/schemas/Id"
+        pins:
+          type: array
+          items:
+            $ref: "#/components/schemas/Id"
+    Receipt:
+      type: object
+      additionalProperties: false
+      required: [commandId, kind, state]
+      description: |
+        `committed` names the sequence the command produced (or, with `noop`, the existing one
+        that already satisfies it). `pending` has no sequence yet. `rejected` (from lookup only)
+        holds the stored rejection.
+      properties:
+        commandId:
+          $ref: "#/components/schemas/CommandId"
+        kind:
+          type: string
+          enum: [draft.save, message.send, read.advance, card.decide, bots.arrange]
+        state:
+          type: string
+          enum: [committed, pending, rejected]
+        epoch:
+          $ref: "#/components/schemas/Id"
+        seq:
+          $ref: "#/components/schemas/Counter"
+        noop:
+          type: boolean
+          description: Nothing changed. `seq` is the existing sequence that already satisfies the command.
+        entity:
+          $ref: "#/components/schemas/EntityRef"
+        decisionId:
+          $ref: "#/components/schemas/Id"
+        rejection:
+          $ref: "#/components/schemas/CommandRejection"
+    EntityRef:
+      type: object
+      additionalProperties: false
+      required: [kind, id, rev]
+      properties:
+        kind:
+          type: string
+          enum: [draft, message, read_marker, card, bots]
+        id:
+          $ref: "#/components/schemas/Id"
+        rev:
+          $ref: "#/components/schemas/Counter"
+    ChallengeRequest:
+      type: object
+      additionalProperties: false
+      required: [protocolVersion, rev, digest]
+      properties:
+        protocolVersion:
+          $ref: "#/components/schemas/ProtocolVersion"
+        rev:
+          $ref: "#/components/schemas/Counter"
+        digest:
+          $ref: "#/components/schemas/Digest"
+    Challenge:
+      type: object
+      additionalProperties: false
+      required: [challenge, cardId, rev, digest, expiresAt]
+      properties:
+        challenge:
+          $ref: "#/components/schemas/OpaqueToken"
+        cardId:
+          $ref: "#/components/schemas/Id"
+        rev:
+          $ref: "#/components/schemas/Counter"
+        digest:
+          $ref: "#/components/schemas/Digest"
+        expiresAt:
+          $ref: "#/components/schemas/Timestamp"
+
+    # ---- Errors ----
+    ErrorCode:
+      type: string
+      enum:
+        - invalid_request
+        - invalid_target
+        - unauthorized
+        - forbidden
+        - not_found
+        - unknown_command
+        - page_expired
+        - update_required
+        - resnapshot_required
+        - workflow_disabled
+        - revision_conflict
+        - already_resolved
+        - stale_review
+        - challenge_invalid
+        - command_id_reused
+    BasicError:
+      type: object
+      additionalProperties: false
+      required: [code, error]
+      description: '`error` is a human-readable message, as in botd''s existing `{"error": ...}` bodies. Branch on `code` only.'
+      properties:
+        code:
+          type: string
+          enum: [invalid_request, invalid_target, unauthorized, forbidden, not_found, unknown_command, page_expired]
+        error:
+          type: string
+    UpdateRequired:
+      type: object
+      additionalProperties: false
+      required: [code, error, serverVersion, direction, action, readOnlyFormats]
+      description: |
+        Show an inline banner on this Server naming both versions, disable its actions, freeze
+        its queue and keep pending text. Other Servers stay usable.
+      properties:
+        code:
+          type: string
+          enum: [update_required]
+        error:
+          type: string
+        serverVersion:
+          $ref: "#/components/schemas/ProtocolVersion"
+        clientVersion:
+          $ref: "#/components/schemas/ProtocolVersion"
+          description: Absent when the client sent no version. Missing negotiation fails closed.
+        direction:
+          type: string
+          enum: [client_older, client_newer, missing]
+        action:
+          $ref: "#/components/schemas/UpdateAction"
+        readOnlyFormats:
+          type: array
+          items:
+            type: string
+            maxLength: 64
+    ResnapshotRequired:
+      type: object
+      additionalProperties: false
+      required: [code, error, reason]
+      properties:
+        code:
+          type: string
+          enum: [resnapshot_required]
+        error:
+          type: string
+        reason:
+          type: string
+          enum: [cursor_expired, cursor_invalid, foreign_cursor, epoch_changed, access_changed, lagged]
+    WorkflowDisabled:
+      type: object
+      additionalProperties: false
+      required: [code, error, workflow, revision]
+      properties:
+        code:
+          type: string
+          enum: [workflow_disabled]
+        error:
+          type: string
+        workflow:
+          type: string
+        revision:
+          $ref: "#/components/schemas/Counter"
+    RevisionConflict:
+      type: object
+      additionalProperties: false
+      required: [code, error, entity]
+      description: The base revision is stale. Keep the local text for explicit merge, replace or discard. Never resend it automatically.
+      properties:
+        code:
+          type: string
+          enum: [revision_conflict]
+        error:
+          type: string
+        commandId:
+          $ref: "#/components/schemas/CommandId"
+        entity:
+          $ref: "#/components/schemas/EntityRef"
+        draft:
+          $ref: "#/components/schemas/Draft"
+        arrangement:
+          $ref: "#/components/schemas/BotArrangement"
+    AlreadyResolved:
+      type: object
+      additionalProperties: false
+      required: [code, error, cardId, rev, resolution]
+      description: Another decision won. Show it; the late choice has no effect and is never reinterpreted as a chat message.
+      properties:
+        code:
+          type: string
+          enum: [already_resolved]
+        error:
+          type: string
+        commandId:
+          $ref: "#/components/schemas/CommandId"
+        cardId:
+          $ref: "#/components/schemas/Id"
+        rev:
+          $ref: "#/components/schemas/Counter"
+        resolution:
+          $ref: "#/components/schemas/Resolution"
+    StaleReview:
+      type: object
+      additionalProperties: false
+      required: [code, error, cardId, rev, digest]
+      description: The card changed since it was reviewed. Show the current revision for a fresh review.
+      properties:
+        code:
+          type: string
+          enum: [stale_review]
+        error:
+          type: string
+        commandId:
+          $ref: "#/components/schemas/CommandId"
+        cardId:
+          $ref: "#/components/schemas/Id"
+        rev:
+          $ref: "#/components/schemas/Counter"
+        digest:
+          $ref: "#/components/schemas/Digest"
+    ChallengeInvalid:
+      type: object
+      additionalProperties: false
+      required: [code, error]
+      description: The challenge expired, belongs to another session, card or revision, or was already used.
+      properties:
+        code:
+          type: string
+          enum: [challenge_invalid]
+        error:
+          type: string
+        commandId:
+          $ref: "#/components/schemas/CommandId"
+    CommandIdReused:
+      type: object
+      additionalProperties: false
+      required: [code, error, commandId]
+      description: This ID already names a different request. Never mint a replacement ID for a retry; this means a client bug.
+      properties:
+        code:
+          type: string
+          enum: [command_id_reused]
+        error:
+          type: string
+        commandId:
+          $ref: "#/components/schemas/CommandId"
+    CommandRejection:
+      oneOf:
+        - $ref: "#/components/schemas/RevisionConflict"
+        - $ref: "#/components/schemas/AlreadyResolved"
+        - $ref: "#/components/schemas/StaleReview"
+        - $ref: "#/components/schemas/ChallengeInvalid"
+        - $ref: "#/components/schemas/CommandIdReused"
+      discriminator:
+        propertyName: code
+        mapping:
+          revision_conflict: "#/components/schemas/RevisionConflict"
+          already_resolved: "#/components/schemas/AlreadyResolved"
+          stale_review: "#/components/schemas/StaleReview"
+          challenge_invalid: "#/components/schemas/ChallengeInvalid"
+          command_id_reused: "#/components/schemas/CommandIdReused"
+    CardRejection:
+      oneOf:
+        - $ref: "#/components/schemas/AlreadyResolved"
+        - $ref: "#/components/schemas/StaleReview"
+      discriminator:
+        propertyName: code
+        mapping:
+          already_resolved: "#/components/schemas/AlreadyResolved"
+          stale_review: "#/components/schemas/StaleReview"

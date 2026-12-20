@@ -1,0 +1,177 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:superbot:protocol:v1:fixture",
+  "title": "SuperBot protocol v1 fixture trace",
+  "description": "One canonical scenario: what each window sends and receives, in order, and the mirror every window must hold at the end. Request and response bodies and SSE records are checked against openapi.yaml.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "scenario", "title", "protocolVersion", "windows", "steps", "expect"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,63}$" },
+    "scenario": { "enum": ["M1", "M2", "M3", "M4", "M5", "Q20", "Q21"] },
+    "title": { "type": "string", "minLength": 1 },
+    "description": { "type": "string" },
+    "protocolVersion": { "type": "string", "pattern": "^(0|[1-9][0-9]{0,3})\\.(0|[1-9][0-9]{0,3})$" },
+    "windows": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": { "pattern": "^[a-z0-9][a-z0-9-]{0,63}$" },
+      "additionalProperties": { "$ref": "#/$defs/window" }
+    },
+    "steps": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/step" } },
+    "expect": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": { "$ref": "#/$defs/mirror" }
+    },
+    "violates": {
+      "type": "string",
+      "description": "Negative fixtures only: the name of the check this trace must fail."
+    }
+  },
+  "$defs": {
+    "window": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["server", "account", "client", "protocolVersion"],
+      "properties": {
+        "server": { "type": "string" },
+        "account": { "type": "string" },
+        "client": { "enum": ["ios", "macos", "windows", "web"] },
+        "protocolVersion": {
+          "description": "The version this window's build implements. Absent header when null.",
+          "type": ["string", "null"],
+          "pattern": "^(0|[1-9][0-9]{0,3})\\.(0|[1-9][0-9]{0,3})$"
+        }
+      }
+    },
+    "step": {
+      "type": "object",
+      "required": ["window", "note"],
+      "properties": {
+        "window": { "type": "string" },
+        "note": { "type": "string", "minLength": 1 }
+      },
+      "oneOf": [
+        {
+          "required": ["request", "response"],
+          "properties": {
+            "window": true,
+            "note": true,
+            "request": { "$ref": "#/$defs/request" },
+            "response": { "$ref": "#/$defs/response" }
+          },
+          "additionalProperties": false
+        },
+        {
+          "required": ["sse"],
+          "properties": {
+            "window": true,
+            "note": true,
+            "sse": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/record" } }
+          },
+          "additionalProperties": false
+        },
+        {
+          "required": ["local"],
+          "properties": {
+            "window": true,
+            "note": true,
+            "local": {
+              "description": "Something that happens on the device only. sign_out purges the window's partition.",
+              "enum": ["close", "offline", "online", "lock", "unlock", "sign_out"]
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["method", "path"],
+      "properties": {
+        "method": { "enum": ["GET", "POST"] },
+        "path": { "type": "string", "pattern": "^/api/" },
+        "headers": { "type": "object", "additionalProperties": { "type": "string" } },
+        "body": true
+      }
+    },
+    "response": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status"],
+      "properties": {
+        "status": { "type": "integer", "minimum": 100, "maximum": 599 },
+        "headers": { "type": "object", "additionalProperties": { "type": "string" } },
+        "body": true
+      }
+    },
+    "record": {
+      "type": "object",
+      "required": ["event", "data"],
+      "properties": {
+        "event": { "type": "string" },
+        "id": { "type": "string" },
+        "data": true,
+        "delivery": {
+          "description": "How the test harness tampers with delivery. The record itself is still what botd sent.",
+          "enum": ["duplicate", "reordered", "late"]
+        }
+      }
+    },
+    "mirror": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["seq"],
+      "description": "The window's confirmed mirror at the end. Only listed parts are compared, each in full.",
+      "properties": {
+        "seq": { "type": ["string", "null"], "description": "Applied sequence; null once the partition is purged." },
+        "epoch": { "type": "string" },
+        "stale": { "type": "boolean" },
+        "updateRequired": { "type": "boolean" },
+        "messages": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["id", "text"],
+              "properties": { "id": { "type": "string" }, "text": { "type": "string" } }
+            }
+          }
+        },
+        "previews": { "type": "object", "additionalProperties": { "type": "string" } },
+        "drafts": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["rev", "text"],
+            "properties": { "rev": { "type": "string" }, "text": { "type": "string" } }
+          }
+        },
+        "readMarkers": { "type": "object", "additionalProperties": { "type": "string" } },
+        "unreadTotal": { "type": "integer", "minimum": 0 },
+        "cards": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["state", "rev"],
+            "properties": {
+              "state": { "enum": ["open", "closed"] },
+              "rev": { "type": "string" },
+              "outcome": { "type": "string" }
+            }
+          }
+        },
+        "runs": { "type": "object", "additionalProperties": { "type": "string" } },
+        "steps": { "type": "object", "additionalProperties": { "type": "string" } },
+        "workflows": { "type": "object", "additionalProperties": { "type": "boolean" } }
+      }
+    }
+  }
+}
