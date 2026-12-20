@@ -10,6 +10,7 @@ on:
       - "web/styles.css"
       - "site/assets/site.css"
       - "docs/store/**"
+      - "protocol/v1/**"
       - ".github/workflows/client.yml"
   pull_request:
     paths:
@@ -20,6 +21,7 @@ on:
       - "web/styles.css"
       - "site/assets/site.css"
       - "docs/store/**"
+      - "protocol/v1/**"
       - ".github/workflows/client.yml"
 
 permissions:

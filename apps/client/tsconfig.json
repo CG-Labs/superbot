@@ -4,7 +4,8 @@
     "strict": true,
     "types": ["jest"],
     "paths": {
-      "@/*": ["./*"]
+      "@/*": ["./*"],
+      "@superbot/protocol-v1": ["../../protocol/v1/generated/typescript/schema"]
     }
   },
   "include": ["**/*.ts", "**/*.tsx", ".expo/types/**/*.ts", "expo-env.d.ts"]
