@@ -241,6 +241,8 @@ Locked by the owner on 20 Dec 2026 ([product decisions](product-decisions.md)): 
 
 **W1 Contract done** ([ADR 0365](adr/0365-windows-web-protocol-v1-client.md)): `apps/client/src/protocol/` is the Windows and web client's protocol v1 transport on the generated TypeScript types: the exact version header, a byte-level SSE parser with resume, typed `410` and `426` results, and both Q21 update paths (Reload on the web, the download page through the desktop bridge). Every R1 fixture trace replays through it; W4 to W6 wire it into the app once R2 serves `/api/v1/`.
 
+**R5 Ordered log done** ([ADR 0363](adr/0363-protocol-v1-ordered-log.md)): `server/src/protocol_log/` commits each change, its sequence, its event and the command receipt in one transaction per Server and Account, with idempotent receipts, cursors that detect foreign, expired and ended-epoch resumes, and crash, concurrency and isolation tests. R6 serves it over `/api/v1/`.
+
 ---
 
 ## Deployment & hosting
