@@ -1,0 +1,88 @@
+#if canImport(SwiftUI)
+import SwiftUI
+
+/// The Mac window: Servers and Accounts in the sidebar, threads, then the open thread.
+/// Each window keeps its own selection.
+public struct MacRootView: View {
+    private let directory: AccountDirectory
+    private let connections: ConnectionBoard
+    @State private var window = WindowState()
+
+    public init(directory: AccountDirectory, connections: ConnectionBoard) {
+        self.directory = directory
+        self.connections = connections
+    }
+
+    public var body: some View {
+        NavigationSplitView {
+            List(selection: $window.selection) {
+                ForEach(directory.servers) { group in
+                    Section(group.name) {
+                        ForEach(group.accounts) { entry in
+                            Label(entry.accountLabel, systemImage: "person.crop.circle")
+                                .help(entry.endpoint.id.origin)
+                                .tag(entry.partition)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("SuperBot")
+            .navigationSplitViewColumnWidth(min: 200, ideal: 240)
+        } content: {
+            Group {
+                if let entry = currentEntry {
+                    ThreadsPlaceholder(entry: entry, gate: connections.gate(for: entry.partition))
+                } else if directory.entries.isEmpty {
+                    NoServersView()
+                } else {
+                    ContentUnavailableView("Choose an account", systemImage: "sidebar.left")
+                }
+            }
+            .navigationSplitViewColumnWidth(min: 280, ideal: 340)
+        } detail: {
+            ContentUnavailableView(
+                "No thread selected",
+                systemImage: "text.bubble",
+                description: Text("Pick a thread to read it here."))
+        }
+        .onAppear { window.reconcile(with: directory.entries) }
+        .onChange(of: directory.entries) { _, entries in window.reconcile(with: entries) }
+    }
+
+    private var currentEntry: AccountEntry? {
+        window.current.flatMap { directory.entry(for: $0) }
+    }
+}
+
+/// The Mac app's Settings window.
+public struct ServersSettingsView: View {
+    private let directory: AccountDirectory
+
+    public init(directory: AccountDirectory) {
+        self.directory = directory
+    }
+
+    public var body: some View {
+        Form {
+            if directory.entries.isEmpty {
+                Text("Signing in to a Server isn't available in this preview build yet.")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(directory.servers) { group in
+                Section(group.name) {
+                    ForEach(group.accounts) { entry in
+                        LabeledContent(entry.accountLabel, value: entry.endpoint.id.origin)
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .frame(minWidth: 420, minHeight: 240)
+    }
+}
+
+#Preview("Demo accounts") {
+    MacRootView(directory: .demo(), connections: ConnectionBoard())
+        .frame(width: 960, height: 600)
+}
+#endif
