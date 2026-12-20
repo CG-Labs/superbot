@@ -19,10 +19,12 @@ UNSIGNED_SETTINGS=(
   PROVISIONING_PROFILE_SPECIFIER=""
 )
 
-# Warnings are errors in the app targets too, as `-warnings-as-errors` is for the packages.
-STRICT_SETTINGS=(
-  SWIFT_TREAT_WARNINGS_AS_ERRORS=YES
-  GCC_TREAT_WARNINGS_AS_ERRORS=YES
+# On every xcodebuild that builds. The only package plugin is the pinned OpenAPI generator that
+# writes protocol v1's Swift bindings (ADR 0364); this trusts it without Xcode's prompt.
+# Warnings are errors per target, in project.yml and each package's manifest, never here: a
+# command-line setting reaches every target, the generated protocol code included.
+XCODEBUILD_FLAGS=(
+  -skipPackagePluginValidation
 )
 
 DRY_RUN="${DRY_RUN:-0}"

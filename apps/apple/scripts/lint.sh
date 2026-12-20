@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Lints apps/apple. Text checks run anywhere (Linux CI runs them with --text-only): Swift
 # formatting basics, no signing team or profile committed, no generated project committed,
-# scripts executable. On a Mac it then builds every package with warnings as errors in Swift 6
-# mode (complete concurrency checking), SwiftUI included, and runs SwiftLint when it is
+# scripts executable, warnings as errors in every package manifest and in project.yml. On a Mac
+# it then builds every package in Swift 6 mode (complete concurrency checking), SwiftUI included, and runs SwiftLint when it is
 # installed and apps/apple/.swiftlint.yml exists.
 set -euo pipefail
 # shellcheck source=SCRIPTDIR/lib.sh
@@ -62,6 +62,14 @@ if grep -nE 'DEVELOPMENT_TEAM|PROVISIONING_PROFILE' apps/apple/project.yml >/dev
   fail "apps/apple/project.yml: no team or provisioning profile in the spec; use Local.xcconfig"
 fi
 
+# Per target, so generated and third-party code keeps its warnings (ADR 0364).
+for manifest in apps/apple/Packages/*/Package.swift; do
+  grep -qF '.treatAllWarnings(as: .error)' "$manifest" || fail "$manifest: no .treatAllWarnings(as: .error)"
+done
+for setting in SWIFT_TREAT_WARNINGS_AS_ERRORS GCC_TREAT_WARNINGS_AS_ERRORS; do
+  grep -qE "^[[:space:]]+$setting: YES\$" apps/apple/project.yml || fail "apps/apple/project.yml: $setting isn't YES"
+done
+
 while read -r mode _ _ path; do
   [[ "$path" == */lib.sh ]] && continue
   [[ "$mode" == 100755 ]] || fail "$path: not executable (git update-index --chmod=+x $path)"
@@ -74,7 +82,7 @@ log "text checks passed"
 require_macos
 require_tool swift
 for package in BotAPI BotAuth BotStore BotSync BotDesign BotFeatures; do
-  run swift build --package-path "apps/apple/Packages/$package" --build-tests -Xswiftc -warnings-as-errors
+  run swift build --package-path "apps/apple/Packages/$package" --build-tests --force-resolved-versions
 done
 
 if command -v swiftlint >/dev/null 2>&1 && [[ -f apps/apple/.swiftlint.yml ]]; then

@@ -1,5 +1,8 @@
-// swift-tools-version: 6.0
+// swift-tools-version: 6.2
 import PackageDescription
+
+// Warnings fail the build here, not in generated or third-party code.
+let strict: [SwiftSetting] = [.treatAllWarnings(as: .error)]
 
 let package = Package(
     name: "BotFeatures",
@@ -23,8 +26,9 @@ let package = Package(
                 .product(name: "BotDesign", package: "BotDesign"),
                 .product(name: "BotStore", package: "BotStore"),
                 .product(name: "BotSync", package: "BotSync"),
-            ]
+            ],
+            swiftSettings: strict
         ),
-        .testTarget(name: "BotFeaturesTests", dependencies: ["BotFeatures"]),
+        .testTarget(name: "BotFeaturesTests", dependencies: ["BotFeatures"], swiftSettings: strict),
     ]
 )

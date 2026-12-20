@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks this Mac can build the Apple apps: Apple silicon, Xcode 16 or later, XcodeGen and an
+# Checks this Mac can build the Apple apps: Apple silicon, Xcode 26 or later, XcodeGen and an
 # iOS Simulator runtime. With --runner it also checks it is fit to be the unsigned CI runner
 # (docs/ops/apple-mac-runner.md): not root, not an admin, no code-signing identity in reach,
 # and no Local.xcconfig with a team in the checkout.
@@ -40,10 +40,11 @@ problem() {
 on_macos || die "needs macOS; this is $(uname -s)"
 [[ "$(uname -m)" == arm64 ]] || die "needs Apple silicon (arm64); this is $(uname -m)"
 
-require_tool xcodebuild "install Xcode 16 or later and run xcode-select"
+require_tool xcodebuild "install Xcode 26 or later and run xcode-select"
 xcode_version="$(xcodebuild -version | awk '/^Xcode /{print $2; exit}')"
 [[ -n "$xcode_version" ]] || die "couldn't read the Xcode version from xcodebuild -version"
-((${xcode_version%%.*} >= 16)) || die "needs Xcode 16 or later; found $xcode_version"
+# Swift 6.2, for the protocol bindings' generator (ADR 0364).
+((${xcode_version%%.*} >= 26)) || die "needs Xcode 26 or later; found $xcode_version"
 log "Xcode $xcode_version at $(xcode-select -p)"
 
 require_tool xcodegen "brew install xcodegen"

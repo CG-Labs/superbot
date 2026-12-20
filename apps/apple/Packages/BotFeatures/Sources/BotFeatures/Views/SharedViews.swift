@@ -9,11 +9,16 @@ import SwiftUI
 struct ThreadsPlaceholder: View {
     let entry: AccountEntry
     let gate: SyncGate
+    @Environment(\.updateChannel) private var updateChannel
 
     var body: some View {
         VStack(spacing: Tokens.Space.lg) {
-            if let notice = ConnectionNotice.for(gate.phase) {
-                NoticeBanner(notice.title, message: notice.message, systemImage: "wifi.slash")
+            if let notice = ConnectionNotice.for(gate.phase, channel: updateChannel) {
+                if let update = notice.update {
+                    UpdateGuidanceView(update)
+                } else {
+                    NoticeBanner(notice.title, message: notice.message, systemImage: "wifi.slash")
+                }
             }
             ContentUnavailableView {
                 Label("No threads yet", systemImage: "bubble.left.and.bubble.right")

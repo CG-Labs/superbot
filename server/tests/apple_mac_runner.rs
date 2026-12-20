@@ -214,7 +214,7 @@ fn the_linux_jobs_still_run() {
     let jobs = jobs(&yaml);
     let packages = job(&jobs, "packages").join("\n");
     assert!(packages.contains("runs-on: ubuntu-"), "packages runs on GitHub's Linux runners");
-    assert!(packages.contains("apps/apple/scripts/test-packages.sh -Xswiftc -warnings-as-errors"));
+    assert!(packages.contains("apps/apple/scripts/test-packages.sh"), "packages runs every package's tests");
     let checks = job(&jobs, "runner-checks").join("\n");
     assert!(checks.contains("runs-on: ubuntu-"), "runner-checks runs on GitHub's Linux runners");
     for needed in ["shellcheck -x", "apps/apple/scripts/test-scripts.sh", "server/tests/apple_mac_runner.rs", "rhysd/actionlint"] {

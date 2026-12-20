@@ -245,6 +245,8 @@ Locked by the owner on 20 Dec 2026 ([product decisions](product-decisions.md)): 
 
 **R5 Ordered log done** ([ADR 0363](adr/0363-protocol-v1-ordered-log.md)): `server/src/protocol_log/` commits each change, its sequence, its event and the command receipt in one transaction per Server and Account, with idempotent receipts, cursors that detect foreign, expired and ended-epoch resumes, and crash, concurrency and isolation tests. R6 serves it over `/api/v1/`.
 
+**A2 Transport done** ([ADR 0364](adr/0364-apple-transport.md)): the Apple apps' `BotAPI` speaks protocol v1 over the generated Swift client, parses and resumes the event stream, replays every fixture on Linux, and shows inline update guidance on a version mismatch.
+
 ---
 
 ## Deployment & hosting

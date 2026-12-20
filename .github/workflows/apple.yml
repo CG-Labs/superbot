@@ -1,9 +1,11 @@
 name: apple
 
 # The native Apple apps' local Swift packages (apps/apple, ADR 0359) build and test on Linux in
-# Swift 6 language mode with warnings as errors. Their SwiftUI parts compile out here; the
-# Xcode project and both app scenes build on a Mac. BotDesign's tests also check its tokens
-# against apps/client/src/tokens.json, so a token change re-runs this workflow.
+# Swift 6 language mode with warnings as errors, which each package's manifest turns on. Their
+# SwiftUI parts compile out here; the Xcode project and both app scenes build on a Mac.
+# BotDesign's tests also check its tokens against apps/client/src/tokens.json, and BotAPI's
+# replay protocol/v1's fixtures through its client (ADR 0364), so a change to either re-runs
+# this workflow. Swift 6.2, because the protocol bindings' generator needs it.
 #
 # The `mac` job builds both apps unsigned, lints, runs the package, macOS and iOS Simulator
 # tests and keeps the unsigned apps, on a self-hosted Apple silicon Mac (ADR 0361, runbook in
@@ -14,6 +16,7 @@ on:
     paths:
       - 'apps/apple/**'
       - 'apps/client/src/tokens.json'
+      - 'protocol/v1/**'
       - '.github/workflows/apple.yml'
       - '.github/actionlint.yaml'
       - 'server/tests/apple_mac_runner.rs'
@@ -21,6 +24,7 @@ on:
     paths:
       - 'apps/apple/**'
       - 'apps/client/src/tokens.json'
+      - 'protocol/v1/**'
       - '.github/workflows/apple.yml'
       - '.github/actionlint.yaml'
       - 'server/tests/apple_mac_runner.rs'
@@ -32,15 +36,15 @@ permissions:
 jobs:
   packages:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     container:
-      image: swift:6.0.3-noble@sha256:2534616661192dcd95b129fa6f6a2b776ec1b3f38e31ef758f20f5b986d4f222
+      image: swift:6.2.4-noble@sha256:0c3cb5ee1d26d362bed002529027e9eda5389bd67319a2bb0734ede78be6e122
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - run: swift --version
-      - run: apps/apple/scripts/test-packages.sh -Xswiftc -warnings-as-errors
+      - run: apps/apple/scripts/test-packages.sh
 
   runner-checks:
     runs-on: ubuntu-24.04
