@@ -48,6 +48,9 @@ const PUBLIC: &[(&str, &str)] = &[
     ("POST", "/api/auth/password/reset"),
     // The Protocol Version this Server speaks, for every client build (ADR 0362).
     ("GET", "/api/protocol"),
+    // A Window Client's sign-in: allow-listed redirects, PKCE, one-use codes (ADR 0367).
+    ("GET", "/api/auth/session/start"),
+    ("POST", "/api/auth/session/exchange"),
     // Stripe signs it; checked in `billing` (ADR 0040).
     ("POST", "/billing/stripe/webhook"),
 ];
@@ -202,7 +205,7 @@ async fn every_route_but_the_public_ones_needs_credentials_and_the_right_role() 
         let own_mfa = (p.starts_with("/api/auth/mfa/") && p != "/api/auth/mfa/policy") || (m == "PUT" && p == "/api/me/password") || p.starts_with("/api/me/identities") || p.starts_with("/api/me/sessions") || p.starts_with("/api/me/api-keys");
         let asking = p.starts_with("/api/me/role-requests");
         let stopping = matches!((m.as_str(), p.as_str()), ("PATCH", "/api/service-accounts/{id}") | ("DELETE", "/api/service-accounts/{id}/tokens/{token}" | "/api/bots/{id}/keeper"));
-        if m != "GET" && p != "/api/auth/logout" && !(m == "DELETE" && p == "/api/me/push") && !own_mfa && !asking && !stopping {
+        if m != "GET" && p != "/api/auth/logout" && p != "/api/auth/session" && !(m == "DELETE" && p == "/api/me/push") && !own_mfa && !asking && !stopping {
             assert!(!rbac::allows(Principal::User(Role::Readonly), need), "readonly could {m} {p}");
         }
         // The admin portal, the audit log, the access-review report, retention and its holds, server backups, evidence bundles, secrets, signups, the setup wizard, the license, status incidents, custom roles, SCIM tokens and group links, and the sign-in settings are admin-only: some are delegable to a custom role (ADR 0123), but no other built-in role holds them.

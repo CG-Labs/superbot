@@ -375,7 +375,7 @@ fn admin_view(a: &Auth, u: &User, identities: &[db::Identity], pending: Option<&
     v
 }
 
-fn session_view(s: &Session, cfg: &SessionConfig) -> Value {
+pub(crate) fn session_view(s: &Session, cfg: &SessionConfig) -> Value {
     let ends = s.expires_at.min(s.created_at + cfg.max_ms).min(s.last_seen_at + cfg.idle_ms);
     json!({
         "id": s.id, "userId": s.user_id, "kind": s.kind, "method": s.method, "idpSubject": s.idp_subject, "idpProvider": s.idp_provider, "label": s.label,

@@ -1,11 +1,15 @@
 //! The Window Client protocol's version gate (ADR 0362, Q21): public discovery at
 //! `GET /api/protocol`, and an exact Protocol Version match on every `/api/v1/` request.
-//! The contract is `protocol/v1/openapi.yaml` (ADR 0360).
+//! The contract is `protocol/v1/openapi.yaml` (ADR 0360). Sign-in for Window Clients
+//! (`/api/auth/session*`, ADR 0367) is mounted here too, outside the gate, and v1 writes on
+//! the session cookie need its CSRF token.
 
+pub mod csrf;
 pub mod gate;
 
 use crate::AppState;
 use crate::db::Db;
+use crate::sso;
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -182,9 +186,18 @@ pub fn routes(app: AppState) -> Router<AppState> {
         .route("/v1", any(not_found))
         .route("/v1/", any(not_found))
         .route("/v1/{*rest}", any(not_found))
+        // A write on the session cookie needs its CSRF token (ADR 0367), checked after the gate.
+        .layer(middleware::from_fn(csrf::check))
         // `layer`, not `route_layer`: wrong methods are gated too.
         .layer(middleware::from_fn_with_state(app, gate::check));
-    Router::new().route("/protocol", get(discovery)).merge(v1)
+    Router::new()
+        .route("/protocol", get(discovery))
+        // Session exchange (ADR 0367): version-independent like discovery, since the start is a
+        // browser navigation that can't send the version header.
+        .route("/auth/session/start", get(sso::exchange::start))
+        .route("/auth/session/exchange", post(sso::exchange::exchange))
+        .route("/auth/session", get(sso::exchange::current).delete(sso::exchange::end))
+        .merge(v1)
 }
 
 /// Public, stable and version-independent: every client build ever shipped decodes it,
