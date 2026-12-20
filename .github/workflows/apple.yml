@@ -1,0 +1,33 @@
+name: apple
+
+# The native Apple apps' local Swift packages (apps/apple, ADR 0359) build and test on Linux in
+# Swift 6 language mode with warnings as errors. Their SwiftUI parts compile out here; the
+# Xcode project and both app scenes build on a Mac. BotDesign's tests also check its tokens
+# against apps/client/src/tokens.json, so a token change re-runs this workflow.
+on:
+  push:
+    paths:
+      - 'apps/apple/**'
+      - 'apps/client/src/tokens.json'
+      - '.github/workflows/apple.yml'
+  pull_request:
+    paths:
+      - 'apps/apple/**'
+      - 'apps/client/src/tokens.json'
+      - '.github/workflows/apple.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  packages:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    container:
+      image: swift:6.0.3-noble@sha256:2534616661192dcd95b129fa6f6a2b776ec1b3f38e31ef758f20f5b986d4f222
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: swift --version
+      - run: apps/apple/scripts/test-packages.sh -Xswiftc -warnings-as-errors

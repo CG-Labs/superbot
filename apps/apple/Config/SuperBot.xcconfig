@@ -1,0 +1,10 @@
+// Shared build settings for both apps. Put your own team and bundle prefix in Local.xcconfig
+// (gitignored), for example:
+//   DEVELOPMENT_TEAM = ABCDE12345
+//   SUPERBOT_BUNDLE_ID_PREFIX = com.example.superbot
+
+SUPERBOT_BUNDLE_ID_PREFIX = com.cglabs.superbot
+DEVELOPMENT_TEAM =
+CODE_SIGN_STYLE = Automatic
+
+#include? "Local.xcconfig"
