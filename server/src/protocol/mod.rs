@@ -1,8 +1,10 @@
 //! The Window Client protocol's version gate (ADR 0362, Q21): public discovery at
 //! `GET /api/protocol`, and an exact Protocol Version match on every `/api/v1/` request.
-//! The contract is `protocol/v1/openapi.yaml` (ADR 0360).
+//! The contract is `protocol/v1/openapi.yaml` (ADR 0360). Snapshots and the event stream
+//! (ADR 0369) are in [`replay`].
 
 pub mod gate;
+pub mod replay;
 
 use crate::AppState;
 use crate::db::Db;
@@ -172,9 +174,9 @@ pub fn routes(app: AppState) -> Router<AppState> {
     // Full paths, not `nest`, so `/v1/` and unknown paths are routes the gate covers too.
     let v1 = Router::new()
         .route("/v1/capabilities", get(off))
-        .route("/v1/snapshot", get(off))
+        .route("/v1/snapshot", get(replay::snapshot))
         .route("/v1/history", get(off))
-        .route("/v1/events", get(off))
+        .route("/v1/events", get(replay::events))
         .route("/v1/replies/{reply_id}", get(off))
         .route("/v1/commands", post(off))
         .route("/v1/commands/{command_id}", get(off))
@@ -222,6 +224,8 @@ async fn not_found() -> Response {
 
 #[cfg(test)]
 mod http_tests;
+#[cfg(test)]
+mod replay_http_tests;
 
 #[cfg(test)]
 mod tests {

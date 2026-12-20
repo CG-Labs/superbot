@@ -181,7 +181,7 @@ mod price_check;
 #[cfg(test)]
 mod price_check_http_tests;
 mod protocol;
-// Protocol v1's ordered log (ADR 0363); slice R6 serves it.
+// Protocol v1's ordered log (ADR 0363), read by `protocol::replay` (ADR 0369).
 #[allow(dead_code)]
 mod protocol_log;
 mod signin_admin;
@@ -2072,6 +2072,9 @@ fn unauthorized(a: &Auth, req: &Request, clear_cookie: bool) -> Response {
     // With break-glass on, a page sent with a wrong password gets the browser's password box again.
     let mut res = if page && (!basic || !h.contains_key(header::AUTHORIZATION)) {
         (StatusCode::SEE_OTHER, [(header::LOCATION, "/login")]).into_response()
+    } else if req.uri().path() == "/api/v1" || req.uri().path().starts_with("/api/v1/") {
+        // The contract's `BasicError` (ADR 0360).
+        (StatusCode::UNAUTHORIZED, Json(json!({ "code": "unauthorized", "error": "Sign in again." }))).into_response()
     } else {
         ApiError(StatusCode::UNAUTHORIZED, "Login required".into()).into_response()
     };
