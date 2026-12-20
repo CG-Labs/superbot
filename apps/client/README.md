@@ -87,6 +87,8 @@ Pack installers (on the OS you run the command):
 npm run desktop:pack # electron-builder → release/
 ```
 
+The window is sandboxed with no Node access and serves the export from `app://superbot`, so add that origin to the server's `CORS_ORIGINS`. It stays on the app: other `http(s)` links open in your browser and nothing else opens at all. The page reaches the main process only through `window.superbotDesktop` from `electron/preload.cjs` ([ADR 0354](../../docs/adr/0354-electron-security-boundary.md)). `npm run desktop:test` checks that boundary.
+
 ## Android (no Mac)
 
 1. `eas login`
@@ -140,6 +142,7 @@ The App Store and Google Play listing text, screenshots, privacy answers and the
 | `npm run build:web` | Static web bundle (CI) |
 | `npm run build:web:server` | Web bundle for the server's `/app/` path |
 | `npm run desktop` | Electron dev |
+| `npm run desktop:test` | The desktop app's security boundary (CI) |
 | `eas build -p android` | Cloud APK/AAB |
 | `eas build -p ios` | Cloud IPA |
 

@@ -204,9 +204,11 @@ The first release: everything merged to `main` up to the M4 public-launch work (
 
 - The Azure Monitor audit sink waits for a `Retry-After` given as an HTTP date, not only in seconds; it used not to wait at all ([ADR 0245](docs/adr/0245-audit-export-to-datadog.md)).
 - The installer no longer deletes or overwrites runtime state when it runs from a separate checkout (or with `--source-dir`): its `rsync --delete` used to remove the install's `.env`, `data/`, `workspace/` and `backups/`, the archives a restore needs. It now leaves out `.env` and `.env.*` (but updates `.env.example`), `data/`, `workspace/`, `backups/`, `logs/`, `secrets/`, the usual key and token files, SQLite files, every `*_DIR` and `*_FILE` the install's `.env` points inside its folder (as written, with any link on the way, and as resolved), and botd's default `BACKUP_DIR` beside a moved `DATA_DIR`; a setting pointing at the folder itself stops the installer. The upgrade runbook and `deploy/README.md` say so ([guide](deploy/README.md#from-a-local-checkout)).
+- The desktop app shows the app again instead of a blank window: it serves the web export from `app://superbot` rather than `file://`, where the export's scripts didn't resolve ([ADR 0354](docs/adr/0354-electron-security-boundary.md)).
 
 ### Security
 
+- The desktop app's boundary ([ADR 0354](docs/adr/0354-electron-security-boundary.md)): sandboxed renderers without Node, navigation kept on the app with only `http(s)` links handed to the system browser, no new windows, and one typed preload API whose calls the main process checks for sender and arguments.
 - Secrets sealed under a master key and redacted from output ([ADR 0010](docs/adr/0010-secrets.md)), with safe master key rotation ([ADR 0096](docs/adr/0096-master-key-rotation.md)).
 - TOTP second factor with recovery codes ([ADR 0094](docs/adr/0094-totp-second-factor.md)), JIT SSO accounts only from an allow-list ([ADR 0103](docs/adr/0103-sso-jit-needs-an-allow-list.md)), and alerts on suspicious sign-ins ([ADR 0104](docs/adr/0104-suspicious-sign-in-alerts.md)).
 - Model providers only over HTTPS ([ADR 0097](docs/adr/0097-model-providers-over-https.md)) and harness sandboxes on by default.
