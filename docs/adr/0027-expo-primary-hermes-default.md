@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (19 Nov 2026). Decided by the product owner, David Kennedy, on 19 Nov 2026. Closes [#28](https://github.com/CG-Labs/superbot/issues/28). Accepts [ADR 0011](0011-hermes-agent-backend.md). Updates [ADR 0013](0013-serve-web-client.md) and [ADR 0022](0022-landing-and-signups.md) on where people land.
+Accepted (19 Nov 2026). Decided by the product owner, David Kennedy, on 19 Nov 2026. Closes [#28](https://github.com/CG-Labs/superbot/issues/28). Accepts [ADR 0011](0011-hermes-agent-backend.md). Updates [ADR 0013](0013-serve-web-client.md) and [ADR 0022](0022-landing-and-signups.md) on where people land. Decision 1 is amended for end-user clients by [ADR 0355](0355-apple-native-swiftui-and-windows-web-clients.md): native SwiftUI on iPhone, iPad and Mac, with Expo web and Electron as the Windows and web core client.
 
 ADR 0025 (Linode control plane, merged in [PR #77](https://github.com/CG-Labs/superbot/pull/77)) and ADR 0026 (SCIM review, merged in [PR #78](https://github.com/CG-Labs/superbot/pull/78)) are taken, so this is 0027.
 
