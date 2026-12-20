@@ -152,6 +152,19 @@ describe("the session actions behind the bridge", () => {
     await assert.rejects(actions.signIn({ server: A, provider: "microsoft" }), (e) => e.code === "locked");
   });
 
+  it("revokes a new session it can't keep because the app was locked meanwhile", async () => {
+    const { vault, revoked } = setup();
+    let actions;
+    const signIn = async () => {
+      await actions.lock();
+      return signed(A, "alice", tok(4));
+    };
+    actions = sessionActions({ vault, openExternal: () => {}, fetch: async (url, init) => revoked.push([url, init.headers.Authorization]), signIn });
+    await assert.rejects(actions.signIn({ server: A, provider: "microsoft" }), (e) => e.code === "locked");
+    assert.deepEqual(revoked, [[`${A}/api/auth/session`, `Bearer ${tok(4)}`]]);
+    assert.deepEqual((await vault.status()).accounts, []);
+  });
+
   it("returns the vault's view, never what signIn returned", async () => {
     const { vault } = setup();
     const actions = sessionActions({ vault, openExternal: () => {}, fetch, signIn: async () => signed(A, "alice", tok(1)) });

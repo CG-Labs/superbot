@@ -232,7 +232,13 @@ export function sessionActions({ vault, openExternal, fetch, signIn = runSignIn,
       pending = controller;
       try {
         const result = await signIn(request, { openExternal, fetch, signal: controller.signal, ...(listen ? { listen } : {}) });
-        return await vault.add(result);
+        try {
+          return await vault.add(result);
+        } catch (e) {
+          // Locked meanwhile, or the store failed: don't leave a live session nobody holds.
+          await revokeSession(result.base, result.token, { fetch });
+          throw e;
+        }
       } finally {
         if (pending === controller) pending = null;
       }
