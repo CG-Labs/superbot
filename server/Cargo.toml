@@ -77,3 +77,6 @@ pkcs8 = { version = "0.11", features = ["encryption", "std"] }
 
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["test-util"] }
+# The protocol v1 contract test (server/tests/protocol_v1.rs): no network or file resolving.
+jsonschema = { version = "0.67", default-features = false }
+yaml-rust2 = { version = "0.13", default-features = false }

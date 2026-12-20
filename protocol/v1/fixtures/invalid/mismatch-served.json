@@ -1,0 +1,467 @@
+{
+  "$schema": "../fixture.schema.json",
+  "id": "mismatch-served",
+  "scenario": "Q21",
+  "title": "An older client gets a snapshot",
+  "description": "Negative trace: an older client gets a snapshot",
+  "protocolVersion": "1.0",
+  "windows": {
+    "old-iphone": {
+      "server": "srv_home",
+      "account": "acct_ana",
+      "client": "ios",
+      "protocolVersion": "0.9"
+    },
+    "new-mac": {
+      "server": "srv_home",
+      "account": "acct_ana",
+      "client": "macos",
+      "protocolVersion": "1.1"
+    },
+    "legacy-web": {
+      "server": "srv_home",
+      "account": "acct_ana",
+      "client": "web",
+      "protocolVersion": null
+    },
+    "current-pc": {
+      "server": "srv_home",
+      "account": "acct_ana",
+      "client": "windows",
+      "protocolVersion": "1.0"
+    }
+  },
+  "steps": [
+    {
+      "window": "old-iphone",
+      "note": "Discovery works for any version and says how it compares",
+      "request": {
+        "method": "GET",
+        "path": "/api/protocol",
+        "headers": {
+          "SuperBot-Protocol-Version": "0.9"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "protocolVersion": "1.0",
+          "server": {
+            "id": "srv_home",
+            "build": "botd 0.1.0"
+          },
+          "readOnlyFormats": [],
+          "compatibility": {
+            "clientVersion": "0.9",
+            "match": "client_older",
+            "action": "update_client"
+          }
+        }
+      }
+    },
+    {
+      "window": "old-iphone",
+      "note": "An older client is refused, never partly served",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/snapshot",
+        "headers": {
+          "SuperBot-Protocol-Version": "0.9"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "protocolVersion": "1.0",
+          "scope": {
+            "serverId": "srv_home",
+            "accountId": "acct_ana"
+          },
+          "epoch": "ep_1",
+          "head": "300",
+          "cursor": "cur_q21_300",
+          "generatedAt": 1797724900000,
+          "capabilities": {
+            "revision": "1",
+            "workflows": [
+              {
+                "id": "daily_briefing_v1",
+                "revision": "1",
+                "cohort": "pilot_a",
+                "enabled": false
+              }
+            ]
+          },
+          "bots": [
+            {
+              "id": "bot_scout",
+              "name": "Scout",
+              "rev": "1"
+            }
+          ],
+          "arrangement": {
+            "rev": "1",
+            "order": [
+              "bot_scout"
+            ],
+            "pins": []
+          },
+          "threads": [
+            {
+              "id": "th_1",
+              "botId": "bot_scout",
+              "title": "Today",
+              "rev": "1",
+              "shared": false,
+              "createdAt": 1797724800000
+            }
+          ],
+          "messages": [],
+          "history": [
+            {
+              "threadId": "th_1",
+              "token": "hist_th_1_300"
+            }
+          ],
+          "drafts": [],
+          "readMarkers": [],
+          "unread": {
+            "total": 0,
+            "threads": [],
+            "bots": []
+          },
+          "runs": [],
+          "steps": [],
+          "replies": [],
+          "cards": []
+        }
+      }
+    },
+    {
+      "window": "old-iphone",
+      "note": "Commands are refused too; the text stays queued on the device",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/commands",
+        "headers": {
+          "SuperBot-Protocol-Version": "0.9"
+        },
+        "body": {
+          "protocolVersion": "0.9",
+          "commandId": "cmd_old_draft_01",
+          "kind": "draft.save",
+          "threadId": "th_1",
+          "baseRev": "1",
+          "text": "hello"
+        }
+      },
+      "response": {
+        "status": 426,
+        "body": {
+          "code": "update_required",
+          "error": "This Server speaks protocol 1.0. This app speaks 0.9.",
+          "serverVersion": "1.0",
+          "clientVersion": "0.9",
+          "direction": "client_older",
+          "action": "update_client",
+          "readOnlyFormats": []
+        }
+      }
+    },
+    {
+      "window": "new-mac",
+      "note": "A newer client is told to ask the Server's admin",
+      "request": {
+        "method": "GET",
+        "path": "/api/protocol",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.1"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "protocolVersion": "1.0",
+          "server": {
+            "id": "srv_home",
+            "build": "botd 0.1.0"
+          },
+          "readOnlyFormats": [],
+          "compatibility": {
+            "clientVersion": "1.1",
+            "match": "client_newer",
+            "action": "contact_server_admin"
+          }
+        }
+      }
+    },
+    {
+      "window": "new-mac",
+      "note": "Refused with client_newer",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/snapshot",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.1"
+        }
+      },
+      "response": {
+        "status": 426,
+        "body": {
+          "code": "update_required",
+          "error": "This Server speaks protocol 1.0. This app speaks 1.1.",
+          "serverVersion": "1.0",
+          "clientVersion": "1.1",
+          "direction": "client_newer",
+          "action": "contact_server_admin",
+          "readOnlyFormats": []
+        }
+      }
+    },
+    {
+      "window": "legacy-web",
+      "note": "A client that doesn't negotiate gets plain discovery",
+      "request": {
+        "method": "GET",
+        "path": "/api/protocol"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "protocolVersion": "1.0",
+          "server": {
+            "id": "srv_home",
+            "build": "botd 0.1.0"
+          },
+          "readOnlyFormats": []
+        }
+      }
+    },
+    {
+      "window": "legacy-web",
+      "note": "A missing version fails closed",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/snapshot"
+      },
+      "response": {
+        "status": 426,
+        "body": {
+          "code": "update_required",
+          "error": "This Server speaks protocol 1.0.",
+          "serverVersion": "1.0",
+          "direction": "missing",
+          "action": "update_client",
+          "readOnlyFormats": []
+        }
+      }
+    },
+    {
+      "window": "current-pc",
+      "note": "A matching client works",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/snapshot",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "protocolVersion": "1.0",
+          "scope": {
+            "serverId": "srv_home",
+            "accountId": "acct_ana"
+          },
+          "epoch": "ep_1",
+          "head": "300",
+          "cursor": "cur_q21_300",
+          "generatedAt": 1797724900000,
+          "capabilities": {
+            "revision": "1",
+            "workflows": [
+              {
+                "id": "daily_briefing_v1",
+                "revision": "1",
+                "cohort": "pilot_a",
+                "enabled": false
+              }
+            ]
+          },
+          "bots": [
+            {
+              "id": "bot_scout",
+              "name": "Scout",
+              "rev": "1"
+            }
+          ],
+          "arrangement": {
+            "rev": "1",
+            "order": [
+              "bot_scout"
+            ],
+            "pins": []
+          },
+          "threads": [
+            {
+              "id": "th_1",
+              "botId": "bot_scout",
+              "title": "Today",
+              "rev": "1",
+              "shared": false,
+              "createdAt": 1797724800000
+            }
+          ],
+          "messages": [],
+          "history": [
+            {
+              "threadId": "th_1",
+              "token": "hist_th_1_300"
+            }
+          ],
+          "drafts": [],
+          "readMarkers": [],
+          "unread": {
+            "total": 0,
+            "threads": [],
+            "bots": []
+          },
+          "runs": [],
+          "steps": [],
+          "replies": [],
+          "cards": []
+        }
+      }
+    },
+    {
+      "window": "current-pc",
+      "note": "Opens the stream after cur_q21_300",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/events",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0",
+          "Last-Event-ID": "cur_q21_300"
+        }
+      },
+      "response": {
+        "status": 200
+      }
+    },
+    {
+      "window": "current-pc",
+      "note": "The Server is upgraded to 1.1 mid-stream",
+      "sse": [
+        {
+          "event": "update_required",
+          "data": {
+            "code": "update_required",
+            "error": "This Server speaks protocol 1.1. This app speaks 1.0.",
+            "serverVersion": "1.1",
+            "clientVersion": "1.0",
+            "direction": "client_older",
+            "action": "update_client",
+            "readOnlyFormats": []
+          }
+        }
+      ]
+    },
+    {
+      "window": "current-pc",
+      "note": "Discovery now reports 1.1",
+      "request": {
+        "method": "GET",
+        "path": "/api/protocol",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "protocolVersion": "1.1",
+          "server": {
+            "id": "srv_home",
+            "build": "botd 0.1.0"
+          },
+          "readOnlyFormats": [],
+          "compatibility": {
+            "clientVersion": "1.0",
+            "match": "client_older",
+            "action": "update_client"
+          }
+        }
+      }
+    },
+    {
+      "window": "current-pc",
+      "note": "And everything else is refused",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/snapshot",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        }
+      },
+      "response": {
+        "status": 426,
+        "body": {
+          "code": "update_required",
+          "error": "This Server speaks protocol 1.1. This app speaks 1.0.",
+          "serverVersion": "1.1",
+          "clientVersion": "1.0",
+          "direction": "client_older",
+          "action": "update_client",
+          "readOnlyFormats": []
+        }
+      }
+    },
+    {
+      "window": "new-mac",
+      "note": "The 1.1 client now matches exactly",
+      "request": {
+        "method": "GET",
+        "path": "/api/protocol",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.1"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "protocolVersion": "1.1",
+          "server": {
+            "id": "srv_home",
+            "build": "botd 0.1.0"
+          },
+          "readOnlyFormats": [],
+          "compatibility": {
+            "clientVersion": "1.1",
+            "match": "exact"
+          }
+        }
+      }
+    }
+  ],
+  "expect": {
+    "old-iphone": {
+      "seq": null,
+      "updateRequired": true
+    },
+    "new-mac": {
+      "seq": null,
+      "updateRequired": true
+    },
+    "legacy-web": {
+      "seq": null,
+      "updateRequired": true
+    },
+    "current-pc": {
+      "seq": "300",
+      "stale": true,
+      "updateRequired": true
+    }
+  },
+  "violates": "version_gate"
+}

@@ -1,0 +1,832 @@
+{
+  "$schema": "../fixture.schema.json",
+  "id": "stale-draft-save-accepted",
+  "scenario": "M2",
+  "title": "A save over a stale revision commits",
+  "description": "Negative trace: a save over a stale revision commits",
+  "protocolVersion": "1.0",
+  "windows": {
+    "iphone": {
+      "server": "srv_home",
+      "account": "acct_ana",
+      "client": "ios",
+      "protocolVersion": "1.0"
+    },
+    "windows": {
+      "server": "srv_home",
+      "account": "acct_ana",
+      "client": "windows",
+      "protocolVersion": "1.0"
+    }
+  },
+  "steps": [
+    {
+      "window": "iphone",
+      "note": "Snapshot at 60 with Draft revision 2",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/snapshot",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "protocolVersion": "1.0",
+          "scope": {
+            "serverId": "srv_home",
+            "accountId": "acct_ana"
+          },
+          "epoch": "ep_1",
+          "head": "60",
+          "cursor": "cur_2_60",
+          "generatedAt": 1797724900000,
+          "capabilities": {
+            "revision": "1",
+            "workflows": [
+              {
+                "id": "daily_briefing_v1",
+                "revision": "1",
+                "cohort": "pilot_a",
+                "enabled": false
+              }
+            ]
+          },
+          "bots": [
+            {
+              "id": "bot_plan",
+              "name": "Planner",
+              "rev": "1"
+            }
+          ],
+          "arrangement": {
+            "rev": "1",
+            "order": [
+              "bot_plan"
+            ],
+            "pins": []
+          },
+          "threads": [
+            {
+              "id": "th_2",
+              "botId": "bot_plan",
+              "title": "Offsite",
+              "rev": "1",
+              "shared": false,
+              "createdAt": 1797724800000
+            }
+          ],
+          "messages": [
+            {
+              "id": "msg_19",
+              "threadId": "th_2",
+              "botId": "bot_plan",
+              "seq": "59",
+              "rev": "1",
+              "role": "bot",
+              "state": "final",
+              "text": "Which venue should I book?",
+              "createdAt": 1797724850000
+            }
+          ],
+          "history": [
+            {
+              "threadId": "th_2",
+              "token": "hist_th_2_60"
+            }
+          ],
+          "drafts": [
+            {
+              "threadId": "th_2",
+              "rev": "2",
+              "text": "Book the",
+              "updatedAt": 1797724890000
+            }
+          ],
+          "readMarkers": [
+            {
+              "threadId": "th_2",
+              "seq": "59",
+              "messageId": "msg_19"
+            }
+          ],
+          "unread": {
+            "total": 0,
+            "threads": [],
+            "bots": []
+          },
+          "runs": [],
+          "steps": [],
+          "replies": [],
+          "cards": []
+        }
+      }
+    },
+    {
+      "window": "iphone",
+      "note": "Opens the stream after cur_2_60",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/events",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0",
+          "Last-Event-ID": "cur_2_60"
+        }
+      },
+      "response": {
+        "status": 200
+      }
+    },
+    {
+      "window": "windows",
+      "note": "Snapshot at 60",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/snapshot",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "protocolVersion": "1.0",
+          "scope": {
+            "serverId": "srv_home",
+            "accountId": "acct_ana"
+          },
+          "epoch": "ep_1",
+          "head": "60",
+          "cursor": "cur_2_60",
+          "generatedAt": 1797724900000,
+          "capabilities": {
+            "revision": "1",
+            "workflows": [
+              {
+                "id": "daily_briefing_v1",
+                "revision": "1",
+                "cohort": "pilot_a",
+                "enabled": false
+              }
+            ]
+          },
+          "bots": [
+            {
+              "id": "bot_plan",
+              "name": "Planner",
+              "rev": "1"
+            }
+          ],
+          "arrangement": {
+            "rev": "1",
+            "order": [
+              "bot_plan"
+            ],
+            "pins": []
+          },
+          "threads": [
+            {
+              "id": "th_2",
+              "botId": "bot_plan",
+              "title": "Offsite",
+              "rev": "1",
+              "shared": false,
+              "createdAt": 1797724800000
+            }
+          ],
+          "messages": [
+            {
+              "id": "msg_19",
+              "threadId": "th_2",
+              "botId": "bot_plan",
+              "seq": "59",
+              "rev": "1",
+              "role": "bot",
+              "state": "final",
+              "text": "Which venue should I book?",
+              "createdAt": 1797724850000
+            }
+          ],
+          "history": [
+            {
+              "threadId": "th_2",
+              "token": "hist_th_2_60"
+            }
+          ],
+          "drafts": [
+            {
+              "threadId": "th_2",
+              "rev": "2",
+              "text": "Book the",
+              "updatedAt": 1797724890000
+            }
+          ],
+          "readMarkers": [
+            {
+              "threadId": "th_2",
+              "seq": "59",
+              "messageId": "msg_19"
+            }
+          ],
+          "unread": {
+            "total": 0,
+            "threads": [],
+            "bots": []
+          },
+          "runs": [],
+          "steps": [],
+          "replies": [],
+          "cards": []
+        }
+      }
+    },
+    {
+      "window": "windows",
+      "note": "Opens the stream after cur_2_60",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/events",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0",
+          "Last-Event-ID": "cur_2_60"
+        }
+      },
+      "response": {
+        "status": 200
+      }
+    },
+    {
+      "window": "iphone",
+      "note": "Saves over revision 2",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/commands",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        },
+        "body": {
+          "protocolVersion": "1.0",
+          "commandId": "cmd_ios_draft_0001",
+          "kind": "draft.save",
+          "threadId": "th_2",
+          "baseRev": "2",
+          "text": "Book the venue"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "commandId": "cmd_ios_draft_0001",
+          "kind": "draft.save",
+          "state": "committed",
+          "epoch": "ep_1",
+          "seq": "61",
+          "entity": {
+            "kind": "draft",
+            "id": "th_2",
+            "rev": "3"
+          }
+        }
+      }
+    },
+    {
+      "window": "iphone",
+      "note": "Revision 3",
+      "sse": [
+        {
+          "event": "commit",
+          "id": "cur_2_61",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "61",
+            "prev": "60",
+            "at": 1797724910000,
+            "commandId": "cmd_ios_draft_0001",
+            "changes": [
+              {
+                "kind": "draft.updated",
+                "draft": {
+                  "threadId": "th_2",
+                  "rev": "3",
+                  "text": "Book the venue",
+                  "updatedAt": 1797724910000
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "window": "windows",
+      "note": "Revision 3 reaches the PC",
+      "sse": [
+        {
+          "event": "commit",
+          "id": "cur_2_61",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "61",
+            "prev": "60",
+            "at": 1797724910000,
+            "commandId": "cmd_ios_draft_0001",
+            "changes": [
+              {
+                "kind": "draft.updated",
+                "draft": {
+                  "threadId": "th_2",
+                  "rev": "3",
+                  "text": "Book the venue",
+                  "updatedAt": 1797724910000
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "window": "iphone",
+      "note": "Goes offline and keeps typing",
+      "local": "offline"
+    },
+    {
+      "window": "windows",
+      "note": "Saves over revision 3",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/commands",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        },
+        "body": {
+          "protocolVersion": "1.0",
+          "commandId": "cmd_win_draft_0001",
+          "kind": "draft.save",
+          "threadId": "th_2",
+          "baseRev": "3",
+          "text": "Book the venue for Friday"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "commandId": "cmd_win_draft_0001",
+          "kind": "draft.save",
+          "state": "committed",
+          "epoch": "ep_1",
+          "seq": "62",
+          "entity": {
+            "kind": "draft",
+            "id": "th_2",
+            "rev": "4"
+          }
+        }
+      }
+    },
+    {
+      "window": "windows",
+      "note": "Revision 4",
+      "sse": [
+        {
+          "event": "commit",
+          "id": "cur_2_62",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "62",
+            "prev": "61",
+            "at": 1797724920000,
+            "commandId": "cmd_win_draft_0001",
+            "changes": [
+              {
+                "kind": "draft.updated",
+                "draft": {
+                  "threadId": "th_2",
+                  "rev": "4",
+                  "text": "Book the venue for Friday",
+                  "updatedAt": 1797724920000
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "window": "windows",
+      "note": "Sends revision 4",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/commands",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        },
+        "body": {
+          "protocolVersion": "1.0",
+          "commandId": "cmd_win_send_0001",
+          "kind": "message.send",
+          "threadId": "th_2",
+          "draftRev": "4",
+          "text": "Book the venue for Friday"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "commandId": "cmd_win_send_0001",
+          "kind": "message.send",
+          "state": "committed",
+          "epoch": "ep_1",
+          "seq": "63",
+          "entity": {
+            "kind": "message",
+            "id": "msg_20",
+            "rev": "1"
+          }
+        }
+      }
+    },
+    {
+      "window": "windows",
+      "note": "The send consumes revision 4: an empty revision 5 with a tombstone",
+      "sse": [
+        {
+          "event": "commit",
+          "id": "cur_2_63",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "63",
+            "prev": "62",
+            "at": 1797724940000,
+            "commandId": "cmd_win_send_0001",
+            "changes": [
+              {
+                "kind": "message.created",
+                "message": {
+                  "id": "msg_20",
+                  "threadId": "th_2",
+                  "botId": "bot_plan",
+                  "seq": "63",
+                  "rev": "1",
+                  "role": "user",
+                  "authorId": "acct_ana",
+                  "state": "final",
+                  "text": "Book the venue for Friday",
+                  "createdAt": 1797724940000
+                }
+              },
+              {
+                "kind": "draft.updated",
+                "draft": {
+                  "threadId": "th_2",
+                  "rev": "5",
+                  "text": "",
+                  "sent": {
+                    "rev": "4",
+                    "messageId": "msg_20"
+                  },
+                  "updatedAt": 1797724940000
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "window": "iphone",
+      "note": "Back online",
+      "local": "online"
+    },
+    {
+      "window": "iphone",
+      "note": "Its offline save is still based on revision 3",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/commands",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        },
+        "body": {
+          "protocolVersion": "1.0",
+          "commandId": "cmd_ios_draft_0002",
+          "kind": "draft.save",
+          "threadId": "th_2",
+          "baseRev": "3",
+          "text": "Book the venue, and catering"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "commandId": "cmd_ios_draft_0002",
+          "kind": "draft.save",
+          "state": "committed",
+          "epoch": "ep_1",
+          "seq": "64",
+          "entity": {
+            "kind": "draft",
+            "id": "th_2",
+            "rev": "6"
+          }
+        }
+      }
+    },
+    {
+      "window": "iphone",
+      "note": "Opens the stream after cur_2_61",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/events",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0",
+          "Last-Event-ID": "cur_2_61"
+        }
+      },
+      "response": {
+        "status": 200
+      }
+    },
+    {
+      "window": "iphone",
+      "note": "Catches up to the send",
+      "sse": [
+        {
+          "event": "commit",
+          "id": "cur_2_62",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "62",
+            "prev": "61",
+            "at": 1797724920000,
+            "commandId": "cmd_win_draft_0001",
+            "changes": [
+              {
+                "kind": "draft.updated",
+                "draft": {
+                  "threadId": "th_2",
+                  "rev": "4",
+                  "text": "Book the venue for Friday",
+                  "updatedAt": 1797724920000
+                }
+              }
+            ]
+          }
+        },
+        {
+          "event": "commit",
+          "id": "cur_2_63",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "63",
+            "prev": "62",
+            "at": 1797724940000,
+            "commandId": "cmd_win_send_0001",
+            "changes": [
+              {
+                "kind": "message.created",
+                "message": {
+                  "id": "msg_20",
+                  "threadId": "th_2",
+                  "botId": "bot_plan",
+                  "seq": "63",
+                  "rev": "1",
+                  "role": "user",
+                  "authorId": "acct_ana",
+                  "state": "final",
+                  "text": "Book the venue for Friday",
+                  "createdAt": 1797724940000
+                }
+              },
+              {
+                "kind": "draft.updated",
+                "draft": {
+                  "threadId": "th_2",
+                  "rev": "5",
+                  "text": "",
+                  "sent": {
+                    "rev": "4",
+                    "messageId": "msg_20"
+                  },
+                  "updatedAt": 1797724940000
+                }
+              }
+            ]
+          }
+        },
+        {
+          "event": "caught_up",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "63"
+          }
+        }
+      ]
+    },
+    {
+      "window": "iphone",
+      "note": "The user keeps their text explicitly: a new command over revision 5",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/commands",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        },
+        "body": {
+          "protocolVersion": "1.0",
+          "commandId": "cmd_ios_draft_0003",
+          "kind": "draft.save",
+          "threadId": "th_2",
+          "baseRev": "5",
+          "text": "Book the venue, and catering"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "commandId": "cmd_ios_draft_0003",
+          "kind": "draft.save",
+          "state": "committed",
+          "epoch": "ep_1",
+          "seq": "64",
+          "entity": {
+            "kind": "draft",
+            "id": "th_2",
+            "rev": "6"
+          }
+        }
+      }
+    },
+    {
+      "window": "iphone",
+      "note": "Revision 6",
+      "sse": [
+        {
+          "event": "commit",
+          "id": "cur_2_64",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "64",
+            "prev": "63",
+            "at": 1797724970000,
+            "commandId": "cmd_ios_draft_0003",
+            "changes": [
+              {
+                "kind": "draft.updated",
+                "draft": {
+                  "threadId": "th_2",
+                  "rev": "6",
+                  "text": "Book the venue, and catering",
+                  "updatedAt": 1797724970000
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "window": "windows",
+      "note": "Revision 6 reaches the PC",
+      "sse": [
+        {
+          "event": "commit",
+          "id": "cur_2_64",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "64",
+            "prev": "63",
+            "at": 1797724970000,
+            "commandId": "cmd_ios_draft_0003",
+            "changes": [
+              {
+                "kind": "draft.updated",
+                "draft": {
+                  "threadId": "th_2",
+                  "rev": "6",
+                  "text": "Book the venue, and catering",
+                  "updatedAt": 1797724970000
+                }
+              }
+            ]
+          }
+        },
+        {
+          "event": "caught_up",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "64"
+          }
+        }
+      ]
+    },
+    {
+      "window": "windows",
+      "note": "A lost-response retry of the send returns the original receipt",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/commands",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        },
+        "body": {
+          "protocolVersion": "1.0",
+          "commandId": "cmd_win_send_0001",
+          "kind": "message.send",
+          "threadId": "th_2",
+          "draftRev": "4",
+          "text": "Book the venue for Friday"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "commandId": "cmd_win_send_0001",
+          "kind": "message.send",
+          "state": "committed",
+          "epoch": "ep_1",
+          "seq": "63",
+          "entity": {
+            "kind": "message",
+            "id": "msg_20",
+            "rev": "1"
+          }
+        }
+      }
+    },
+    {
+      "window": "windows",
+      "note": "Looks the send up by ID",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/commands/cmd_win_send_0001",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "commandId": "cmd_win_send_0001",
+          "kind": "message.send",
+          "state": "committed",
+          "epoch": "ep_1",
+          "seq": "63",
+          "entity": {
+            "kind": "message",
+            "id": "msg_20",
+            "rev": "1"
+          }
+        }
+      }
+    }
+  ],
+  "expect": {
+    "iphone": {
+      "seq": "64",
+      "stale": false,
+      "drafts": {
+        "th_2": {
+          "rev": "6",
+          "text": "Book the venue, and catering"
+        }
+      },
+      "messages": {
+        "th_2": [
+          {
+            "id": "msg_19",
+            "text": "Which venue should I book?"
+          },
+          {
+            "id": "msg_20",
+            "text": "Book the venue for Friday"
+          }
+        ]
+      }
+    },
+    "windows": {
+      "seq": "64",
+      "stale": false,
+      "drafts": {
+        "th_2": {
+          "rev": "6",
+          "text": "Book the venue, and catering"
+        }
+      },
+      "messages": {
+        "th_2": [
+          {
+            "id": "msg_19",
+            "text": "Which venue should I book?"
+          },
+          {
+            "id": "msg_20",
+            "text": "Book the venue for Friday"
+          }
+        ]
+      }
+    }
+  },
+  "violates": "draft_revisions"
+}

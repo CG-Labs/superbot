@@ -1,0 +1,409 @@
+{
+  "$schema": "./fixture.schema.json",
+  "id": "q20-cohort-flag",
+  "scenario": "Q20",
+  "title": "Pilot: per-cohort workflow flags",
+  "description": "Workflow flags come from the Server per cohort, off by default, and change through the ordered log. Clients keep the newest revision, so a slow stale response can't turn a workflow back on.",
+  "protocolVersion": "1.0",
+  "windows": {
+    "iphone": {
+      "server": "srv_home",
+      "account": "acct_ana",
+      "client": "ios",
+      "protocolVersion": "1.0"
+    },
+    "mac": {
+      "server": "srv_home",
+      "account": "acct_ana",
+      "client": "macos",
+      "protocolVersion": "1.0"
+    }
+  },
+  "steps": [
+    {
+      "window": "iphone",
+      "note": "Flags are per cohort and off by default",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/capabilities",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "revision": "3",
+          "workflows": [
+            {
+              "id": "daily_briefing_v1",
+              "revision": "3",
+              "cohort": "pilot_a",
+              "enabled": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "window": "iphone",
+      "note": "The snapshot carries the same flags",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/snapshot",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "protocolVersion": "1.0",
+          "scope": {
+            "serverId": "srv_home",
+            "accountId": "acct_ana"
+          },
+          "epoch": "ep_1",
+          "head": "200",
+          "cursor": "cur_q20_200",
+          "generatedAt": 1797724900000,
+          "capabilities": {
+            "revision": "3",
+            "workflows": [
+              {
+                "id": "daily_briefing_v1",
+                "revision": "3",
+                "cohort": "pilot_a",
+                "enabled": false
+              }
+            ]
+          },
+          "bots": [
+            {
+              "id": "bot_brief",
+              "name": "Briefing",
+              "rev": "1"
+            }
+          ],
+          "arrangement": {
+            "rev": "1",
+            "order": [
+              "bot_brief"
+            ],
+            "pins": []
+          },
+          "threads": [
+            {
+              "id": "th_brief",
+              "botId": "bot_brief",
+              "title": "Daily briefing",
+              "rev": "1",
+              "shared": false,
+              "createdAt": 1797724800000
+            }
+          ],
+          "messages": [],
+          "history": [
+            {
+              "threadId": "th_brief",
+              "token": "hist_th_brief_200"
+            }
+          ],
+          "drafts": [],
+          "readMarkers": [],
+          "unread": {
+            "total": 0,
+            "threads": [],
+            "bots": []
+          },
+          "runs": [],
+          "steps": [],
+          "replies": [],
+          "cards": []
+        }
+      }
+    },
+    {
+      "window": "iphone",
+      "note": "Opens the stream after cur_q20_200",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/events",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0",
+          "Last-Event-ID": "cur_q20_200"
+        }
+      },
+      "response": {
+        "status": 200
+      }
+    },
+    {
+      "window": "mac",
+      "note": "Snapshot",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/snapshot",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "protocolVersion": "1.0",
+          "scope": {
+            "serverId": "srv_home",
+            "accountId": "acct_ana"
+          },
+          "epoch": "ep_1",
+          "head": "200",
+          "cursor": "cur_q20_200",
+          "generatedAt": 1797724900000,
+          "capabilities": {
+            "revision": "3",
+            "workflows": [
+              {
+                "id": "daily_briefing_v1",
+                "revision": "3",
+                "cohort": "pilot_a",
+                "enabled": false
+              }
+            ]
+          },
+          "bots": [
+            {
+              "id": "bot_brief",
+              "name": "Briefing",
+              "rev": "1"
+            }
+          ],
+          "arrangement": {
+            "rev": "1",
+            "order": [
+              "bot_brief"
+            ],
+            "pins": []
+          },
+          "threads": [
+            {
+              "id": "th_brief",
+              "botId": "bot_brief",
+              "title": "Daily briefing",
+              "rev": "1",
+              "shared": false,
+              "createdAt": 1797724800000
+            }
+          ],
+          "messages": [],
+          "history": [
+            {
+              "threadId": "th_brief",
+              "token": "hist_th_brief_200"
+            }
+          ],
+          "drafts": [],
+          "readMarkers": [],
+          "unread": {
+            "total": 0,
+            "threads": [],
+            "bots": []
+          },
+          "runs": [],
+          "steps": [],
+          "replies": [],
+          "cards": []
+        }
+      }
+    },
+    {
+      "window": "mac",
+      "note": "Opens the stream after cur_q20_200",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/events",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0",
+          "Last-Event-ID": "cur_q20_200"
+        }
+      },
+      "response": {
+        "status": 200
+      }
+    },
+    {
+      "window": "iphone",
+      "note": "The admin enables the workflow for the pilot cohort",
+      "sse": [
+        {
+          "event": "commit",
+          "id": "cur_q20_201",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "201",
+            "prev": "200",
+            "at": 1797724920000,
+            "changes": [
+              {
+                "kind": "capabilities.changed",
+                "capabilities": {
+                  "revision": "4",
+                  "workflows": [
+                    {
+                      "id": "daily_briefing_v1",
+                      "revision": "4",
+                      "cohort": "pilot_a",
+                      "enabled": true
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "window": "mac",
+      "note": "Same flag on the Mac",
+      "sse": [
+        {
+          "event": "commit",
+          "id": "cur_q20_201",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "201",
+            "prev": "200",
+            "at": 1797724920000,
+            "changes": [
+              {
+                "kind": "capabilities.changed",
+                "capabilities": {
+                  "revision": "4",
+                  "workflows": [
+                    {
+                      "id": "daily_briefing_v1",
+                      "revision": "4",
+                      "cohort": "pilot_a",
+                      "enabled": true
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "window": "iphone",
+      "note": "And turns it off again",
+      "sse": [
+        {
+          "event": "commit",
+          "id": "cur_q20_202",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "202",
+            "prev": "201",
+            "at": 1797724980000,
+            "changes": [
+              {
+                "kind": "capabilities.changed",
+                "capabilities": {
+                  "revision": "5",
+                  "workflows": [
+                    {
+                      "id": "daily_briefing_v1",
+                      "revision": "5",
+                      "cohort": "pilot_a",
+                      "enabled": false
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "event": "caught_up",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "202"
+          }
+        }
+      ]
+    },
+    {
+      "window": "mac",
+      "note": "Off on the Mac",
+      "sse": [
+        {
+          "event": "commit",
+          "id": "cur_q20_202",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "202",
+            "prev": "201",
+            "at": 1797724980000,
+            "changes": [
+              {
+                "kind": "capabilities.changed",
+                "capabilities": {
+                  "revision": "5",
+                  "workflows": [
+                    {
+                      "id": "daily_briefing_v1",
+                      "revision": "5",
+                      "cohort": "pilot_a",
+                      "enabled": false
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "window": "mac",
+      "note": "A slow capabilities response from before the change is older than what it has: ignored",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/capabilities",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "revision": "4",
+          "workflows": [
+            {
+              "id": "daily_briefing_v1",
+              "revision": "4",
+              "cohort": "pilot_a",
+              "enabled": true
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "expect": {
+    "iphone": {
+      "seq": "202",
+      "workflows": {
+        "daily_briefing_v1": false
+      }
+    },
+    "mac": {
+      "seq": "202",
+      "workflows": {
+        "daily_briefing_v1": false
+      }
+    }
+  }
+}

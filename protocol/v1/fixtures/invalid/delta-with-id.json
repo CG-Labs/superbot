@@ -1,0 +1,1357 @@
+{
+  "$schema": "../fixture.schema.json",
+  "id": "delta-with-id",
+  "scenario": "M1",
+  "title": "A provisional delta that carries an SSE id",
+  "description": "Negative trace: a provisional delta that carries an SSE id",
+  "protocolVersion": "1.0",
+  "windows": {
+    "iphone": {
+      "server": "srv_home",
+      "account": "acct_ana",
+      "client": "ios",
+      "protocolVersion": "1.0"
+    },
+    "mac": {
+      "server": "srv_home",
+      "account": "acct_ana",
+      "client": "macos",
+      "protocolVersion": "1.0"
+    },
+    "web": {
+      "server": "srv_home",
+      "account": "acct_ana",
+      "client": "web",
+      "protocolVersion": "1.0"
+    }
+  },
+  "steps": [
+    {
+      "window": "iphone",
+      "note": "Discovers the Server; versions match",
+      "request": {
+        "method": "GET",
+        "path": "/api/protocol",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "protocolVersion": "1.0",
+          "server": {
+            "id": "srv_home",
+            "build": "botd 0.1.0"
+          },
+          "readOnlyFormats": [],
+          "compatibility": {
+            "clientVersion": "1.0",
+            "match": "exact"
+          }
+        }
+      }
+    },
+    {
+      "window": "iphone",
+      "note": "Takes a snapshot at 40",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/snapshot",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "protocolVersion": "1.0",
+          "scope": {
+            "serverId": "srv_home",
+            "accountId": "acct_ana"
+          },
+          "epoch": "ep_1",
+          "head": "40",
+          "cursor": "cur_1_40",
+          "generatedAt": 1797724895000,
+          "capabilities": {
+            "revision": "1",
+            "workflows": [
+              {
+                "id": "daily_briefing_v1",
+                "revision": "1",
+                "cohort": "pilot_a",
+                "enabled": false
+              }
+            ]
+          },
+          "bots": [
+            {
+              "id": "bot_scout",
+              "name": "Scout",
+              "rev": "1"
+            }
+          ],
+          "arrangement": {
+            "rev": "1",
+            "order": [
+              "bot_scout"
+            ],
+            "pins": []
+          },
+          "threads": [
+            {
+              "id": "th_1",
+              "botId": "bot_scout",
+              "title": "Today",
+              "rev": "1",
+              "shared": false,
+              "createdAt": 1797724800000
+            }
+          ],
+          "messages": [
+            {
+              "id": "msg_1",
+              "threadId": "th_1",
+              "botId": "bot_scout",
+              "seq": "39",
+              "rev": "1",
+              "role": "bot",
+              "state": "final",
+              "text": "Morning. Ask me about your day.",
+              "createdAt": 1797724810000
+            }
+          ],
+          "history": [
+            {
+              "threadId": "th_1",
+              "token": "hist_th_1_40"
+            }
+          ],
+          "drafts": [
+            {
+              "threadId": "th_1",
+              "rev": "2",
+              "text": "What’s on today?",
+              "updatedAt": 1797724890000
+            }
+          ],
+          "readMarkers": [
+            {
+              "threadId": "th_1",
+              "seq": "39",
+              "messageId": "msg_1"
+            }
+          ],
+          "unread": {
+            "total": 0,
+            "threads": [],
+            "bots": []
+          },
+          "runs": [],
+          "steps": [],
+          "replies": [],
+          "cards": []
+        }
+      }
+    },
+    {
+      "window": "iphone",
+      "note": "Opens the stream after cur_1_40",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/events",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0",
+          "Last-Event-ID": "cur_1_40"
+        }
+      },
+      "response": {
+        "status": 200
+      }
+    },
+    {
+      "window": "web",
+      "note": "Resumes a cursor from a previous epoch",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/events",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0",
+          "Last-Event-ID": "cur_0_17"
+        }
+      },
+      "response": {
+        "status": 410,
+        "body": {
+          "code": "resnapshot_required",
+          "error": "This cursor belongs to an earlier epoch.",
+          "reason": "epoch_changed"
+        }
+      }
+    },
+    {
+      "window": "web",
+      "note": "Resnapshots at 40",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/snapshot",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "protocolVersion": "1.0",
+          "scope": {
+            "serverId": "srv_home",
+            "accountId": "acct_ana"
+          },
+          "epoch": "ep_1",
+          "head": "40",
+          "cursor": "cur_1_40",
+          "generatedAt": 1797724895000,
+          "capabilities": {
+            "revision": "1",
+            "workflows": [
+              {
+                "id": "daily_briefing_v1",
+                "revision": "1",
+                "cohort": "pilot_a",
+                "enabled": false
+              }
+            ]
+          },
+          "bots": [
+            {
+              "id": "bot_scout",
+              "name": "Scout",
+              "rev": "1"
+            }
+          ],
+          "arrangement": {
+            "rev": "1",
+            "order": [
+              "bot_scout"
+            ],
+            "pins": []
+          },
+          "threads": [
+            {
+              "id": "th_1",
+              "botId": "bot_scout",
+              "title": "Today",
+              "rev": "1",
+              "shared": false,
+              "createdAt": 1797724800000
+            }
+          ],
+          "messages": [
+            {
+              "id": "msg_1",
+              "threadId": "th_1",
+              "botId": "bot_scout",
+              "seq": "39",
+              "rev": "1",
+              "role": "bot",
+              "state": "final",
+              "text": "Morning. Ask me about your day.",
+              "createdAt": 1797724810000
+            }
+          ],
+          "history": [
+            {
+              "threadId": "th_1",
+              "token": "hist_th_1_40"
+            }
+          ],
+          "drafts": [
+            {
+              "threadId": "th_1",
+              "rev": "2",
+              "text": "What’s on today?",
+              "updatedAt": 1797724890000
+            }
+          ],
+          "readMarkers": [
+            {
+              "threadId": "th_1",
+              "seq": "39",
+              "messageId": "msg_1"
+            }
+          ],
+          "unread": {
+            "total": 0,
+            "threads": [],
+            "bots": []
+          },
+          "runs": [],
+          "steps": [],
+          "replies": [],
+          "cards": []
+        }
+      }
+    },
+    {
+      "window": "web",
+      "note": "Opens the stream with the cursor query (no Last-Event-ID support)",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/events?cursor=cur_1_40",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        }
+      },
+      "response": {
+        "status": 200
+      }
+    },
+    {
+      "window": "iphone",
+      "note": "Sends its Draft revision 2",
+      "request": {
+        "method": "POST",
+        "path": "/api/v1/commands",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        },
+        "body": {
+          "protocolVersion": "1.0",
+          "commandId": "cmd_ios_send_0001",
+          "kind": "message.send",
+          "threadId": "th_1",
+          "draftRev": "2",
+          "text": "What’s on today?"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "commandId": "cmd_ios_send_0001",
+          "kind": "message.send",
+          "state": "committed",
+          "epoch": "ep_1",
+          "seq": "41",
+          "entity": {
+            "kind": "message",
+            "id": "msg_2",
+            "rev": "1"
+          }
+        }
+      }
+    },
+    {
+      "window": "iphone",
+      "note": "The send, the consumed Draft and the run commit; the reply opens and streams (’ is 3 UTF-8 bytes)",
+      "sse": [
+        {
+          "event": "commit",
+          "id": "cur_1_41",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "41",
+            "prev": "40",
+            "at": 1797724900000,
+            "commandId": "cmd_ios_send_0001",
+            "changes": [
+              {
+                "kind": "message.created",
+                "message": {
+                  "id": "msg_2",
+                  "threadId": "th_1",
+                  "botId": "bot_scout",
+                  "seq": "41",
+                  "rev": "1",
+                  "role": "user",
+                  "authorId": "acct_ana",
+                  "state": "final",
+                  "text": "What’s on today?",
+                  "createdAt": 1797724900000
+                }
+              },
+              {
+                "kind": "draft.updated",
+                "draft": {
+                  "threadId": "th_1",
+                  "rev": "3",
+                  "text": "",
+                  "sent": {
+                    "rev": "2",
+                    "messageId": "msg_2"
+                  },
+                  "updatedAt": 1797724900000
+                }
+              },
+              {
+                "kind": "run.updated",
+                "run": {
+                  "id": "run_1",
+                  "jobId": "job_1",
+                  "threadId": "th_1",
+                  "botId": "bot_scout",
+                  "attempt": 1,
+                  "rev": "1",
+                  "state": "queued"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "event": "commit",
+          "id": "cur_1_42",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "42",
+            "prev": "41",
+            "at": 1797724901000,
+            "changes": [
+              {
+                "kind": "run.updated",
+                "run": {
+                  "id": "run_1",
+                  "jobId": "job_1",
+                  "threadId": "th_1",
+                  "botId": "bot_scout",
+                  "attempt": 1,
+                  "rev": "2",
+                  "state": "running",
+                  "startedAt": 1797724901000
+                }
+              },
+              {
+                "kind": "step.updated",
+                "step": {
+                  "id": "stp_1",
+                  "runId": "run_1",
+                  "tool": "calendar.read",
+                  "title": "Reading your calendar",
+                  "rev": "1",
+                  "state": "running"
+                }
+              },
+              {
+                "kind": "reply.opened",
+                "replyId": "rpl_1",
+                "runId": "run_1",
+                "threadId": "th_1",
+                "generation": 1
+              }
+            ]
+          }
+        },
+        {
+          "event": "delta",
+          "data": {
+            "replyId": "rpl_1",
+            "runId": "run_1",
+            "threadId": "th_1",
+            "generation": 1,
+            "offset": 0,
+            "text": "You’ve got "
+          }
+        },
+        {
+          "event": "delta",
+          "data": {
+            "replyId": "rpl_1",
+            "runId": "run_1",
+            "threadId": "th_1",
+            "generation": 1,
+            "offset": 13,
+            "text": "two meetings"
+          }
+        }
+      ]
+    },
+    {
+      "window": "mac",
+      "note": "Joins mid-stream: the snapshot carries the streaming prefix",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/snapshot",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "protocolVersion": "1.0",
+          "scope": {
+            "serverId": "srv_home",
+            "accountId": "acct_ana"
+          },
+          "epoch": "ep_1",
+          "head": "42",
+          "cursor": "cur_1_42",
+          "generatedAt": 1797724904000,
+          "capabilities": {
+            "revision": "1",
+            "workflows": [
+              {
+                "id": "daily_briefing_v1",
+                "revision": "1",
+                "cohort": "pilot_a",
+                "enabled": false
+              }
+            ]
+          },
+          "bots": [
+            {
+              "id": "bot_scout",
+              "name": "Scout",
+              "rev": "1"
+            }
+          ],
+          "arrangement": {
+            "rev": "1",
+            "order": [
+              "bot_scout"
+            ],
+            "pins": []
+          },
+          "threads": [
+            {
+              "id": "th_1",
+              "botId": "bot_scout",
+              "title": "Today",
+              "rev": "1",
+              "shared": false,
+              "createdAt": 1797724800000
+            }
+          ],
+          "messages": [
+            {
+              "id": "msg_1",
+              "threadId": "th_1",
+              "botId": "bot_scout",
+              "seq": "39",
+              "rev": "1",
+              "role": "bot",
+              "state": "final",
+              "text": "Morning. Ask me about your day.",
+              "createdAt": 1797724810000
+            },
+            {
+              "id": "msg_2",
+              "threadId": "th_1",
+              "botId": "bot_scout",
+              "seq": "41",
+              "rev": "1",
+              "role": "user",
+              "authorId": "acct_ana",
+              "state": "final",
+              "text": "What’s on today?",
+              "createdAt": 1797724900000
+            }
+          ],
+          "history": [
+            {
+              "threadId": "th_1",
+              "token": "hist_th_1_42"
+            }
+          ],
+          "drafts": [
+            {
+              "threadId": "th_1",
+              "rev": "3",
+              "text": "",
+              "sent": {
+                "rev": "2",
+                "messageId": "msg_2"
+              },
+              "updatedAt": 1797724900000
+            }
+          ],
+          "readMarkers": [
+            {
+              "threadId": "th_1",
+              "seq": "39",
+              "messageId": "msg_1"
+            }
+          ],
+          "unread": {
+            "total": 0,
+            "threads": [],
+            "bots": []
+          },
+          "runs": [
+            {
+              "id": "run_1",
+              "jobId": "job_1",
+              "threadId": "th_1",
+              "botId": "bot_scout",
+              "attempt": 1,
+              "rev": "2",
+              "state": "running",
+              "startedAt": 1797724901000
+            }
+          ],
+          "steps": [
+            {
+              "id": "stp_1",
+              "runId": "run_1",
+              "tool": "calendar.read",
+              "title": "Reading your calendar",
+              "rev": "1",
+              "state": "running"
+            }
+          ],
+          "replies": [
+            {
+              "id": "rpl_1",
+              "runId": "run_1",
+              "threadId": "th_1",
+              "generation": 1,
+              "state": "streaming",
+              "text": "You’ve got two meetings",
+              "nextOffset": 25
+            }
+          ],
+          "cards": []
+        }
+      }
+    },
+    {
+      "window": "mac",
+      "note": "Opens the stream after cur_1_42",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/events",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0",
+          "Last-Event-ID": "cur_1_42"
+        }
+      },
+      "response": {
+        "status": 200
+      }
+    },
+    {
+      "window": "mac",
+      "note": "A duplicate of a delta it already has is ignored; then a gap (offset 37 after 25) breaks the preview",
+      "sse": [
+        {
+          "event": "delta",
+          "data": {
+            "replyId": "rpl_1",
+            "runId": "run_1",
+            "threadId": "th_1",
+            "generation": 1,
+            "offset": 13,
+            "text": "two meetings"
+          },
+          "delivery": "duplicate"
+        },
+        {
+          "event": "delta",
+          "data": {
+            "replyId": "rpl_1",
+            "runId": "run_1",
+            "threadId": "th_1",
+            "generation": 1,
+            "offset": 37,
+            "text": " Lunch is free."
+          }
+        }
+      ]
+    },
+    {
+      "window": "iphone",
+      "note": "Keeps streaming",
+      "sse": [
+        {
+          "event": "delta",
+          "data": {
+            "replyId": "rpl_1",
+            "runId": "run_1",
+            "threadId": "th_1",
+            "generation": 1,
+            "offset": 25,
+            "text": " and a call."
+          },
+          "id": "cur_1_43"
+        }
+      ]
+    },
+    {
+      "window": "iphone",
+      "note": "Loses the network",
+      "local": "offline"
+    },
+    {
+      "window": "mac",
+      "note": "Refetches the reply after the gap",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/replies/rpl_1",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "id": "rpl_1",
+          "runId": "run_1",
+          "threadId": "th_1",
+          "generation": 1,
+          "state": "streaming",
+          "text": "You’ve got two meetings and a call. Lunch is free.",
+          "nextOffset": 52
+        }
+      }
+    },
+    {
+      "window": "web",
+      "note": "Commit 42 arrives before 41: prev doesn't match, so the mirror goes stale",
+      "sse": [
+        {
+          "event": "commit",
+          "id": "cur_1_42",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "42",
+            "prev": "41",
+            "at": 1797724901000,
+            "changes": [
+              {
+                "kind": "run.updated",
+                "run": {
+                  "id": "run_1",
+                  "jobId": "job_1",
+                  "threadId": "th_1",
+                  "botId": "bot_scout",
+                  "attempt": 1,
+                  "rev": "2",
+                  "state": "running",
+                  "startedAt": 1797724901000
+                }
+              },
+              {
+                "kind": "step.updated",
+                "step": {
+                  "id": "stp_1",
+                  "runId": "run_1",
+                  "tool": "calendar.read",
+                  "title": "Reading your calendar",
+                  "rev": "1",
+                  "state": "running"
+                }
+              },
+              {
+                "kind": "reply.opened",
+                "replyId": "rpl_1",
+                "runId": "run_1",
+                "threadId": "th_1",
+                "generation": 1
+              }
+            ]
+          },
+          "delivery": "reordered"
+        },
+        {
+          "event": "commit",
+          "id": "cur_1_41",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "41",
+            "prev": "40",
+            "at": 1797724900000,
+            "commandId": "cmd_ios_send_0001",
+            "changes": [
+              {
+                "kind": "message.created",
+                "message": {
+                  "id": "msg_2",
+                  "threadId": "th_1",
+                  "botId": "bot_scout",
+                  "seq": "41",
+                  "rev": "1",
+                  "role": "user",
+                  "authorId": "acct_ana",
+                  "state": "final",
+                  "text": "What’s on today?",
+                  "createdAt": 1797724900000
+                }
+              },
+              {
+                "kind": "draft.updated",
+                "draft": {
+                  "threadId": "th_1",
+                  "rev": "3",
+                  "text": "",
+                  "sent": {
+                    "rev": "2",
+                    "messageId": "msg_2"
+                  },
+                  "updatedAt": 1797724900000
+                }
+              },
+              {
+                "kind": "run.updated",
+                "run": {
+                  "id": "run_1",
+                  "jobId": "job_1",
+                  "threadId": "th_1",
+                  "botId": "bot_scout",
+                  "attempt": 1,
+                  "rev": "1",
+                  "state": "queued"
+                }
+              }
+            ]
+          },
+          "delivery": "reordered"
+        }
+      ]
+    },
+    {
+      "window": "mac",
+      "note": "The step ends, the final message lands with reply.closed in one commit",
+      "sse": [
+        {
+          "event": "commit",
+          "id": "cur_1_43",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "43",
+            "prev": "42",
+            "at": 1797724908000,
+            "changes": [
+              {
+                "kind": "step.updated",
+                "step": {
+                  "id": "stp_1",
+                  "runId": "run_1",
+                  "tool": "calendar.read",
+                  "title": "Reading your calendar",
+                  "rev": "2",
+                  "state": "succeeded"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "event": "commit",
+          "id": "cur_1_44",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "44",
+            "prev": "43",
+            "at": 1797724910000,
+            "changes": [
+              {
+                "kind": "message.created",
+                "message": {
+                  "id": "msg_3",
+                  "threadId": "th_1",
+                  "botId": "bot_scout",
+                  "seq": "44",
+                  "rev": "1",
+                  "role": "bot",
+                  "state": "final",
+                  "text": "You’ve got two meetings and a call. Lunch is free.",
+                  "runId": "run_1",
+                  "replyId": "rpl_1",
+                  "createdAt": 1797724910000
+                }
+              },
+              {
+                "kind": "reply.closed",
+                "replyId": "rpl_1",
+                "generation": 1,
+                "outcome": "final",
+                "messageId": "msg_3"
+              },
+              {
+                "kind": "run.updated",
+                "run": {
+                  "id": "run_1",
+                  "jobId": "job_1",
+                  "threadId": "th_1",
+                  "botId": "bot_scout",
+                  "attempt": 1,
+                  "rev": "3",
+                  "state": "succeeded",
+                  "startedAt": 1797724901000,
+                  "endedAt": 1797724910000
+                }
+              },
+              {
+                "kind": "unread.updated",
+                "unread": {
+                  "total": 1,
+                  "threads": [
+                    {
+                      "threadId": "th_1",
+                      "count": 1
+                    }
+                  ],
+                  "bots": [
+                    {
+                      "botId": "bot_scout",
+                      "count": 1
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "event": "caught_up",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "44"
+          }
+        }
+      ]
+    },
+    {
+      "window": "iphone",
+      "note": "Back online",
+      "local": "online"
+    },
+    {
+      "window": "iphone",
+      "note": "Resumes with Last-Event-ID after 42",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/events",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0",
+          "Last-Event-ID": "cur_1_42"
+        }
+      },
+      "response": {
+        "status": 200
+      }
+    },
+    {
+      "window": "iphone",
+      "note": "Replays 43 and 44; a late delta after reply.closed is fenced off",
+      "sse": [
+        {
+          "event": "commit",
+          "id": "cur_1_43",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "43",
+            "prev": "42",
+            "at": 1797724908000,
+            "changes": [
+              {
+                "kind": "step.updated",
+                "step": {
+                  "id": "stp_1",
+                  "runId": "run_1",
+                  "tool": "calendar.read",
+                  "title": "Reading your calendar",
+                  "rev": "2",
+                  "state": "succeeded"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "event": "commit",
+          "id": "cur_1_44",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "44",
+            "prev": "43",
+            "at": 1797724910000,
+            "changes": [
+              {
+                "kind": "message.created",
+                "message": {
+                  "id": "msg_3",
+                  "threadId": "th_1",
+                  "botId": "bot_scout",
+                  "seq": "44",
+                  "rev": "1",
+                  "role": "bot",
+                  "state": "final",
+                  "text": "You’ve got two meetings and a call. Lunch is free.",
+                  "runId": "run_1",
+                  "replyId": "rpl_1",
+                  "createdAt": 1797724910000
+                }
+              },
+              {
+                "kind": "reply.closed",
+                "replyId": "rpl_1",
+                "generation": 1,
+                "outcome": "final",
+                "messageId": "msg_3"
+              },
+              {
+                "kind": "run.updated",
+                "run": {
+                  "id": "run_1",
+                  "jobId": "job_1",
+                  "threadId": "th_1",
+                  "botId": "bot_scout",
+                  "attempt": 1,
+                  "rev": "3",
+                  "state": "succeeded",
+                  "startedAt": 1797724901000,
+                  "endedAt": 1797724910000
+                }
+              },
+              {
+                "kind": "unread.updated",
+                "unread": {
+                  "total": 1,
+                  "threads": [
+                    {
+                      "threadId": "th_1",
+                      "count": 1
+                    }
+                  ],
+                  "bots": [
+                    {
+                      "botId": "bot_scout",
+                      "count": 1
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "event": "delta",
+          "data": {
+            "replyId": "rpl_1",
+            "runId": "run_1",
+            "threadId": "th_1",
+            "generation": 1,
+            "offset": 37,
+            "text": " Lunch is free."
+          },
+          "delivery": "late"
+        },
+        {
+          "event": "caught_up",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "44"
+          }
+        }
+      ]
+    },
+    {
+      "window": "web",
+      "note": "Resnapshots after going stale",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/snapshot",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "protocolVersion": "1.0",
+          "scope": {
+            "serverId": "srv_home",
+            "accountId": "acct_ana"
+          },
+          "epoch": "ep_1",
+          "head": "44",
+          "cursor": "cur_1_44",
+          "generatedAt": 1797724920000,
+          "capabilities": {
+            "revision": "1",
+            "workflows": [
+              {
+                "id": "daily_briefing_v1",
+                "revision": "1",
+                "cohort": "pilot_a",
+                "enabled": false
+              }
+            ]
+          },
+          "bots": [
+            {
+              "id": "bot_scout",
+              "name": "Scout",
+              "rev": "1"
+            }
+          ],
+          "arrangement": {
+            "rev": "1",
+            "order": [
+              "bot_scout"
+            ],
+            "pins": []
+          },
+          "threads": [
+            {
+              "id": "th_1",
+              "botId": "bot_scout",
+              "title": "Today",
+              "rev": "1",
+              "shared": false,
+              "createdAt": 1797724800000
+            }
+          ],
+          "messages": [
+            {
+              "id": "msg_1",
+              "threadId": "th_1",
+              "botId": "bot_scout",
+              "seq": "39",
+              "rev": "1",
+              "role": "bot",
+              "state": "final",
+              "text": "Morning. Ask me about your day.",
+              "createdAt": 1797724810000
+            },
+            {
+              "id": "msg_2",
+              "threadId": "th_1",
+              "botId": "bot_scout",
+              "seq": "41",
+              "rev": "1",
+              "role": "user",
+              "authorId": "acct_ana",
+              "state": "final",
+              "text": "What’s on today?",
+              "createdAt": 1797724900000
+            },
+            {
+              "id": "msg_3",
+              "threadId": "th_1",
+              "botId": "bot_scout",
+              "seq": "44",
+              "rev": "1",
+              "role": "bot",
+              "state": "final",
+              "text": "You’ve got two meetings and a call. Lunch is free.",
+              "runId": "run_1",
+              "replyId": "rpl_1",
+              "createdAt": 1797724910000
+            }
+          ],
+          "history": [
+            {
+              "threadId": "th_1",
+              "token": "hist_th_1_44"
+            }
+          ],
+          "drafts": [
+            {
+              "threadId": "th_1",
+              "rev": "3",
+              "text": "",
+              "sent": {
+                "rev": "2",
+                "messageId": "msg_2"
+              },
+              "updatedAt": 1797724900000
+            }
+          ],
+          "readMarkers": [
+            {
+              "threadId": "th_1",
+              "seq": "39",
+              "messageId": "msg_1"
+            }
+          ],
+          "unread": {
+            "total": 1,
+            "threads": [
+              {
+                "threadId": "th_1",
+                "count": 1
+              }
+            ],
+            "bots": [
+              {
+                "botId": "bot_scout",
+                "count": 1
+              }
+            ]
+          },
+          "runs": [
+            {
+              "id": "run_1",
+              "jobId": "job_1",
+              "threadId": "th_1",
+              "botId": "bot_scout",
+              "attempt": 1,
+              "rev": "3",
+              "state": "succeeded",
+              "startedAt": 1797724901000,
+              "endedAt": 1797724910000
+            }
+          ],
+          "steps": [
+            {
+              "id": "stp_1",
+              "runId": "run_1",
+              "tool": "calendar.read",
+              "title": "Reading your calendar",
+              "rev": "2",
+              "state": "succeeded"
+            }
+          ],
+          "replies": [],
+          "cards": []
+        }
+      }
+    },
+    {
+      "window": "web",
+      "note": "Opens the stream at cur_1_44",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/events?cursor=cur_1_44",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        }
+      },
+      "response": {
+        "status": 200
+      }
+    },
+    {
+      "window": "web",
+      "note": "Caught up",
+      "sse": [
+        {
+          "event": "caught_up",
+          "data": {
+            "epoch": "ep_1",
+            "seq": "44"
+          }
+        }
+      ]
+    }
+  ],
+  "expect": {
+    "iphone": {
+      "seq": "44",
+      "epoch": "ep_1",
+      "stale": false,
+      "messages": {
+        "th_1": [
+          {
+            "id": "msg_1",
+            "text": "Morning. Ask me about your day."
+          },
+          {
+            "id": "msg_2",
+            "text": "What’s on today?"
+          },
+          {
+            "id": "msg_3",
+            "text": "You’ve got two meetings and a call. Lunch is free."
+          }
+        ]
+      },
+      "previews": {},
+      "drafts": {
+        "th_1": {
+          "rev": "3",
+          "text": ""
+        }
+      },
+      "readMarkers": {
+        "th_1": "39"
+      },
+      "unreadTotal": 1,
+      "runs": {
+        "run_1": "succeeded"
+      },
+      "steps": {
+        "stp_1": "succeeded"
+      }
+    },
+    "mac": {
+      "seq": "44",
+      "epoch": "ep_1",
+      "stale": false,
+      "messages": {
+        "th_1": [
+          {
+            "id": "msg_1",
+            "text": "Morning. Ask me about your day."
+          },
+          {
+            "id": "msg_2",
+            "text": "What’s on today?"
+          },
+          {
+            "id": "msg_3",
+            "text": "You’ve got two meetings and a call. Lunch is free."
+          }
+        ]
+      },
+      "previews": {},
+      "drafts": {
+        "th_1": {
+          "rev": "3",
+          "text": ""
+        }
+      },
+      "readMarkers": {
+        "th_1": "39"
+      },
+      "unreadTotal": 1,
+      "runs": {
+        "run_1": "succeeded"
+      },
+      "steps": {
+        "stp_1": "succeeded"
+      }
+    },
+    "web": {
+      "seq": "44",
+      "epoch": "ep_1",
+      "stale": false,
+      "messages": {
+        "th_1": [
+          {
+            "id": "msg_1",
+            "text": "Morning. Ask me about your day."
+          },
+          {
+            "id": "msg_2",
+            "text": "What’s on today?"
+          },
+          {
+            "id": "msg_3",
+            "text": "You’ve got two meetings and a call. Lunch is free."
+          }
+        ]
+      },
+      "previews": {},
+      "drafts": {
+        "th_1": {
+          "rev": "3",
+          "text": ""
+        }
+      },
+      "readMarkers": {
+        "th_1": "39"
+      },
+      "unreadTotal": 1,
+      "runs": {
+        "run_1": "succeeded"
+      },
+      "steps": {
+        "stp_1": "succeeded"
+      }
+    }
+  },
+  "violates": "schema"
+}
