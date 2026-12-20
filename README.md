@@ -73,7 +73,7 @@ Then open the web app and say hi to SuperBot. Install and log in to the agent CL
 
 **Docker Compose:** `botd` + Caddy HTTPS + daily backups on any Docker host (amd64 or arm64), from published images with the Bots' screens and browser built in — [Docker Compose (supported)](deploy/README.md#docker-compose-supported).
 
-**Mobile & desktop client:** cross-platform app in [`apps/client`](apps/client/) (Expo: iOS/Android via EAS, web at `/app/`, Electron for Windows/Linux). It is the single primary interface; the server's own pages are an admin fallback ([ADR 0027](docs/adr/0027-expo-primary-hermes-default.md)).
+**Mobile & desktop client:** cross-platform app in [`apps/client`](apps/client/) (Expo: iOS/Android via EAS, web at `/app/`, Electron for Windows/Linux). It is the single primary interface; the server's own pages are an admin fallback ([ADR 0027](docs/adr/0027-expo-primary-hermes-default.md)). Native SwiftUI apps for iPhone and Mac are starting in [`apps/apple`](apps/apple/) (scaffold only, [ADR 0354](docs/adr/0354-native-apple-apps-scaffold.md)).
 
 ## Harness agnostic
 
