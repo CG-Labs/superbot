@@ -8,14 +8,15 @@ import Testing
 /// status means, and each window's stream position, staleness and update state must end where
 /// the fixture's `expect` says. Event streams are re-encoded in several wire styles and cut into
 /// chunks, and must always decode to the records the generated `SseRecord` type reads.
+///
+/// protocol/v1/conformance.json (ADR 0368) lists every fixture. Each negative trace this window
+/// can see must be refused with the manifest's message; the rest must replay clean, so the
+/// manifest changes when this client starts catching one.
 @Suite struct FixtureReplayTests {
-    @Test func everyCanonicalFixtureIsReplayed() {
-        let expected = [
-            "m1-history-merge.json", "m1-stream-mid-join.json", "m2-draft-sync-conflict.json",
-            "m3-read-markers-forward-only.json", "m4-first-decision-wins.json", "m5-isolation.json",
-            "q20-cohort-flag.json", "q21-version-mismatch.json",
-        ]
-        #expect(Set(expected).isSubset(of: Set(Fixtures.names)), "\(Fixtures.names)")
+    @Test func theManifestListsEveryFixture() {
+        #expect(Conformance.loaded, "protocol/v1/conformance.json is missing or not JSON")
+        #expect(Conformance.canonical == Fixtures.names, "canonical fixtures on disk and in conformance.json")
+        #expect(Conformance.invalid.keys.sorted() == Fixtures.invalidNames, "negative fixtures on disk and in conformance.json")
     }
 
     @Test(arguments: Fixtures.names, WireStyle.all)
@@ -23,6 +24,32 @@ import Testing
         var replay = try Replay(name: name, style: style)
         try await replay.run()
         try replay.checkExpectations()
+        Conformance.report(name, "replayed")
+    }
+
+    @Test(arguments: Fixtures.invalidNames)
+    func negative(fixture name: String) async throws {
+        let verdict = try #require(Conformance.invalid[name], "\(name) has no swift verdict in conformance.json")
+        let style = WireStyle.all[0]
+        switch verdict {
+        case .unseen:
+            var replay = try Replay(name: name, style: style)
+            try await replay.run()
+            try replay.checkExpectations()
+            Conformance.report(name, "unseen")
+        case .refuses(let why):
+            let log = IssueLog()
+            try await withKnownIssue("\(name) is refused") {
+                var replay = try Replay(name: name, style: style)
+                try await replay.run()
+                try replay.checkExpectations()
+            } matching: { issue in
+                log.add(issue)
+                return true
+            }
+            #expect(log.all.contains { $0.contains(why) }, "\(name) must be refused with \"\(why)\", got \(log.all)")
+            if log.all.contains(where: { $0.contains(why) }) { Conformance.report(name, "refused") }
+        }
     }
 }
 
@@ -34,6 +61,8 @@ private struct Window {
     /// The open event stream and the events its remaining records mean.
     var stream: EventStream.AsyncIterator?
     var expected: [StreamEvent] = []
+    /// Why the generated `SseRecord` type refused the record after `expected`, if it did.
+    var refused: String?
 }
 
 private struct Replay {
@@ -103,6 +132,17 @@ private struct Replay {
     /// Pulls the next `count` events off the window's stream, as the fixture delivers them.
     private mutating func receive(_ count: Int, window id: String, at: String) async throws {
         for _ in 0..<count {
+            if var stream = windows[id]?.stream, windows[id]?.expected.isEmpty == true, let refused = windows[id]?.refused {
+                // BotAPI itself must refuse what the generated types refuse.
+                windows[id]?.stream = nil
+                do {
+                    let event = try await stream.next()
+                    Issue.record("\(at) [\(style)]: BotAPI read \(String(describing: event)), but \(refused)")
+                } catch {
+                    Issue.record("\(at) [\(style)]: \(error)")
+                }
+                return
+            }
             guard var stream = windows[id]?.stream, let expected = windows[id]?.expected.first else {
                 Issue.record("\(at): records arrive on no open stream")
                 return
@@ -280,7 +320,9 @@ private struct Replay {
             #expect(cursor == position.cursor, "\(at): a live window resumes exactly where it applied")
         }
         windows[id]?.stream = stream.makeAsyncIterator()
-        windows[id]?.expected = try Self.oracle(records)
+        let (expected, refused) = try Self.oracle(records)
+        windows[id]?.expected = expected
+        windows[id]?.refused = refused
     }
 
     private mutating func apply(_ event: StreamEvent, window id: String, at: String) throws {
@@ -378,13 +420,19 @@ private struct Replay {
     }
 
     /// What the records mean, read by the generated `SseRecord` union rather than BotAPI, up to
-    /// the first record that ends the stream.
-    private static func oracle(_ records: [[String: Any]]) throws -> [StreamEvent] {
+    /// the first record that ends the stream, or the first one it refuses, and why.
+    private static func oracle(_ records: [[String: Any]]) throws -> ([StreamEvent], refused: String?) {
         var events: [StreamEvent] = []
         for var record in records {
             record.removeValue(forKey: "delivery")
+            let decoded: Components.Schemas.SseRecord
+            do {
+                decoded = try Fixtures.decode(Components.Schemas.SseRecord.self, record)
+            } catch {
+                return (events, "the generated SseRecord refuses it: \(error)")
+            }
             let event: StreamEvent
-            switch try Fixtures.decode(Components.Schemas.SseRecord.self, record) {
+            switch decoded {
             case .commit(let commit):
                 event = .commit(cursor: commit.id, envelope: commit.data)
             case .delta(let delta):
@@ -408,7 +456,7 @@ private struct Replay {
             events.append(event)
             if event.endsStream { break }
         }
-        return events
+        return (events, nil)
     }
 
     func checkExpectations() throws {

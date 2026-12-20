@@ -2,6 +2,7 @@
 import Foundation
 import HTTPTypes
 import OpenAPIRuntime
+import Testing
 
 /// A transport that answers from a script and records every request it was sent.
 final class ScriptedTransport: ClientTransport, @unchecked Sendable {
@@ -164,10 +165,15 @@ enum Fixtures {
         .appendingPathComponent("../../../../../../protocol/v1/fixtures")
         .standardized
 
-    static let names: [String] = {
+    static let names: [String] = list(directory)
+
+    /// The negative traces, as paths under the fixtures directory (`invalid/<name>`).
+    static let invalidNames: [String] = list(directory.appendingPathComponent("invalid")).map { "invalid/\($0)" }
+
+    private static func list(_ directory: URL) -> [String] {
         let files = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
         return files.filter { $0.hasSuffix(".json") && $0 != "fixture.schema.json" }.sorted()
-    }()
+    }
 
     static func load(_ name: String) throws -> [String: Any] {
         let data = try Data(contentsOf: directory.appendingPathComponent(name))
@@ -184,6 +190,62 @@ enum Fixtures {
     static func json(_ value: Any) throws -> String {
         String(decoding: try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]), as: UTF8.self)
     }
+}
+
+/// protocol/v1/conformance.json (ADR 0368): every fixture, and what this runtime must do with each
+/// negative trace: refuse it with a message, or replay it clean because one window can't see it.
+enum Conformance {
+    enum Verdict: Sendable, Equatable {
+        case refuses(String)
+        case unseen
+    }
+
+    private static func manifest() -> [String: Any]? {
+        let url = Fixtures.directory.appendingPathComponent("../conformance.json").standardized
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    }
+
+    static let loaded = manifest() != nil
+
+    static let canonical: [String] = ((manifest()?["canonical"] as? [String: Any]) ?? [:]).keys.sorted()
+
+    /// Each negative trace's verdict for Swift, keyed like ``Fixtures/invalidNames``.
+    static let invalid: [String: Verdict] = {
+        var verdicts: [String: Verdict] = [:]
+        for (name, entry) in (manifest()?["invalid"] as? [String: [String: Any]]) ?? [:] {
+            if let refuses = (entry["swift"] as? [String: Any])?["refuses"] as? String {
+                verdicts["invalid/\(name)"] = .refuses(refuses)
+            } else if entry["swift"] as? String == "unseen" {
+                verdicts["invalid/\(name)"] = .unseen
+            }
+        }
+        return verdicts
+    }()
+
+    /// Notes that this runtime covered a fixture, for the cross-runtime parity check. Only when
+    /// `SUPERBOT_CONFORMANCE_DIR` is set, as `protocol/v1/check.sh` and CI do.
+    static func report(_ name: String, _ outcome: String) {
+        guard let root = ProcessInfo.processInfo.environment["SUPERBOT_CONFORMANCE_DIR"], !root.isEmpty else { return }
+        let kind = name.hasPrefix("invalid/") ? "invalid" : "canonical"
+        let file = String(name.split(separator: "/").last ?? "")
+        let dir = URL(fileURLWithPath: root).appendingPathComponent("swift/\(kind)")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? Data(outcome.utf8).write(to: dir.appendingPathComponent(file))
+    }
+}
+
+/// Issue texts gathered from inside `withKnownIssue`, which may call its matcher concurrently.
+final class IssueLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var texts: [String] = []
+
+    func add(_ issue: Issue) {
+        let text = ([String(describing: issue)] + issue.comments.map(\.rawValue)).joined(separator: " ")
+        lock.withLock { texts.append(text) }
+    }
+
+    var all: [String] { lock.withLock { texts } }
 }
 
 struct FixtureError: Error, CustomStringConvertible {
