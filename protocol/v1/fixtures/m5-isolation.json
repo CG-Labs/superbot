@@ -3,7 +3,7 @@
   "id": "m5-isolation",
   "scenario": "M5",
   "title": "Isolation: one partition per Server and Account",
-  "description": "Two Accounts share a thread on one Server, and one Account uses two Servers. Each partition has its own log, sequence, cursors, command IDs, Drafts and markers. A foreign cursor is refused, another Account's command is unknown, a lost entitlement resets to a new epoch, and sign-out purges the partition.",
+  "description": "Two Accounts share a thread on one Server, and one Account uses two Servers. Each partition has its own log, sequence, cursors, command IDs, Drafts and markers. A foreign cursor is refused and closes the stream until a fresh snapshot, another Account's command is unknown, a lost entitlement resets to a new epoch, and sign-out purges the partition.",
   "protocolVersion": "1.0",
   "windows": {
     "alice-iphone": {
@@ -631,6 +631,181 @@
           "error": "No such command."
         }
       }
+    },
+    {
+      "window": "bob-mac",
+      "note": "The 410 closed Bob's stream: he takes a fresh snapshot of his own partition",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/snapshot",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "protocolVersion": "1.0",
+          "scope": {
+            "serverId": "srv_alpha",
+            "accountId": "acct_bob"
+          },
+          "epoch": "ep_b1",
+          "head": "31",
+          "cursor": "cur_bob_31",
+          "generatedAt": 1797724940000,
+          "capabilities": {
+            "revision": "1",
+            "workflows": [
+              {
+                "id": "daily_briefing_v1",
+                "revision": "1",
+                "cohort": "pilot_a",
+                "enabled": false
+              }
+            ]
+          },
+          "bots": [
+            {
+              "id": "bot_team",
+              "name": "Team",
+              "rev": "1"
+            },
+            {
+              "id": "bot_mine",
+              "name": "Mine",
+              "rev": "1"
+            }
+          ],
+          "arrangement": {
+            "rev": "1",
+            "order": [
+              "bot_team",
+              "bot_mine"
+            ],
+            "pins": []
+          },
+          "threads": [
+            {
+              "id": "th_team",
+              "botId": "bot_team",
+              "title": "Launch",
+              "rev": "1",
+              "shared": true,
+              "createdAt": 1797724800000
+            },
+            {
+              "id": "th_bob",
+              "botId": "bot_mine",
+              "title": "Notes",
+              "rev": "1",
+              "shared": false,
+              "createdAt": 1797724800000
+            }
+          ],
+          "messages": [
+            {
+              "id": "msg_bob_1",
+              "threadId": "th_bob",
+              "botId": "bot_mine",
+              "seq": "28",
+              "rev": "1",
+              "role": "bot",
+              "state": "final",
+              "text": "Saved your notes.",
+              "createdAt": 1797724815000
+            },
+            {
+              "id": "msg_team_0",
+              "threadId": "th_team",
+              "botId": "bot_team",
+              "seq": "29",
+              "rev": "1",
+              "role": "bot",
+              "state": "final",
+              "text": "Launch checklist is ready.",
+              "createdAt": 1797724820000
+            },
+            {
+              "id": "msg_team_1",
+              "threadId": "th_team",
+              "botId": "bot_team",
+              "seq": "31",
+              "rev": "1",
+              "role": "user",
+              "authorId": "acct_alice",
+              "state": "final",
+              "text": "Shipping today",
+              "createdAt": 1797724920000
+            }
+          ],
+          "history": [
+            {
+              "threadId": "th_team",
+              "token": "hist_th_team_31"
+            },
+            {
+              "threadId": "th_bob",
+              "token": "hist_th_bob_31"
+            }
+          ],
+          "drafts": [
+            {
+              "threadId": "th_team",
+              "rev": "4",
+              "text": "lgtm"
+            }
+          ],
+          "readMarkers": [],
+          "unread": {
+            "total": 1,
+            "threads": [
+              {
+                "threadId": "th_team",
+                "count": 1
+              }
+            ],
+            "bots": [
+              {
+                "botId": "bot_team",
+                "count": 1
+              }
+            ]
+          },
+          "runs": [],
+          "steps": [],
+          "replies": [],
+          "cards": []
+        }
+      }
+    },
+    {
+      "window": "bob-mac",
+      "note": "Opens another stream after cur_bob_31",
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/events",
+        "headers": {
+          "SuperBot-Protocol-Version": "1.0",
+          "Last-Event-ID": "cur_bob_31"
+        }
+      },
+      "response": {
+        "status": 200
+      }
+    },
+    {
+      "window": "bob-mac",
+      "note": "Caught up again in his own epoch",
+      "sse": [
+        {
+          "event": "caught_up",
+          "data": {
+            "epoch": "ep_b1",
+            "seq": "31"
+          }
+        }
+      ]
     },
     {
       "window": "bob-mac",

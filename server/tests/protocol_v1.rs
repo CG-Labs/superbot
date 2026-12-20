@@ -877,6 +877,12 @@ impl<'a> Run<'a> {
         let query = s(req, "path").split_once("cursor=").map(|(_, q)| q.split('&').next().unwrap().to_string());
         let cursor = self.header(req, "Last-Event-ID").map(String::from).or(query);
         let known = cursor.as_ref().and_then(|c| self.world.cursors.get(c)).cloned();
+        let mirror = self.mirrors.get_mut(name).unwrap();
+        mirror.live = false;
+        if status == 410 {
+            mirror.stale = true;
+            mirror.connected = false;
+        }
         if let Some((scope, _, _)) = &known
             && *scope != w.scope
         {
@@ -884,11 +890,7 @@ impl<'a> Run<'a> {
                 format!("{name} resumed another partition's cursor and got {status}")
             });
         }
-        let mirror = self.mirrors.get_mut(name).unwrap();
-        mirror.live = false;
         if status == 410 {
-            mirror.stale = true;
-            mirror.connected = false;
             return Ok(());
         }
         if status != 200 {
