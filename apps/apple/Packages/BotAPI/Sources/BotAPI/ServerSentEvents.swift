@@ -23,6 +23,13 @@ public enum ServerSentEventError: Error, Equatable, Sendable {
     case recordTooLarge(limit: Int)
 }
 
+/// What a chunk of the stream completed, in stream order.
+public enum ServerSentEventItem: Equatable, Sendable {
+    case event(ServerSentEvent)
+    /// A valid `retry` field: the new reconnection time in milliseconds.
+    case retry(milliseconds: Int)
+}
+
 /// An incremental `text/event-stream` parser following the WHATWG HTML event stream rules. Feed
 /// it bytes as they arrive, split anywhere: lines end at CRLF, LF or CR (a CR at the end of one
 /// chunk and an LF at the start of the next are one line break), a leading byte order mark is
@@ -59,7 +66,32 @@ public struct ServerSentEventParser: Sendable {
 
     /// Consumes the next bytes of the stream and returns every record they complete.
     public mutating func push(_ bytes: some Sequence<UInt8>) throws(ServerSentEventError) -> [ServerSentEvent] {
-        var events: [ServerSentEvent] = []
+        let (items, failure) = read(bytes)
+        if let failure { throw failure }
+        return items.compactMap { item in
+            if case .event(let event) = item { event } else { nil }
+        }
+    }
+
+    /// Consumes the next bytes of the stream and returns what they complete, records and
+    /// reconnection times in stream order, however the bytes were split. On a failure it stops
+    /// there and still returns everything completed before it.
+    public mutating func read(
+        _ bytes: some Sequence<UInt8>
+    ) -> (items: [ServerSentEventItem], failure: ServerSentEventError?) {
+        var items: [ServerSentEventItem] = []
+        do {
+            try consume(bytes, into: &items)
+            return (items, nil)
+        } catch {
+            return (items, error)
+        }
+    }
+
+    private mutating func consume(
+        _ bytes: some Sequence<UInt8>,
+        into events: inout [ServerSentEventItem]
+    ) throws(ServerSentEventError) {
         for byte in bytes {
             if var pending = bom {
                 pending.append(byte)
@@ -77,7 +109,6 @@ public struct ServerSentEventParser: Sendable {
             }
             try consume(byte, into: &events)
         }
-        return events
     }
 
     /// Ends the stream: any record or line still open is discarded, as the rules require. The
@@ -97,7 +128,7 @@ public struct ServerSentEventParser: Sendable {
     private static let colon: UInt8 = 0x3A
     private static let space: UInt8 = 0x20
 
-    private mutating func consume(_ byte: UInt8, into events: inout [ServerSentEvent]) throws(ServerSentEventError) {
+    private mutating func consume(_ byte: UInt8, into events: inout [ServerSentEventItem]) throws(ServerSentEventError) {
         if afterCR {
             afterCR = false
             if byte == Self.lineFeed { return }
@@ -121,7 +152,7 @@ public struct ServerSentEventParser: Sendable {
         }
     }
 
-    private mutating func endLine(into events: inout [ServerSentEvent]) {
+    private mutating func endLine(into events: inout [ServerSentEventItem]) {
         defer { line.removeAll(keepingCapacity: true) }
         if commentLine {
             commentLine = false
@@ -129,7 +160,7 @@ public struct ServerSentEventParser: Sendable {
             return
         }
         if line.isEmpty {
-            if let event = dispatch() { events.append(event) }
+            if let event = dispatch() { events.append(.event(event)) }
             return
         }
         let field: ArraySlice<UInt8>
@@ -160,6 +191,7 @@ public struct ServerSentEventParser: Sendable {
                 let milliseconds = Int(String(decoding: value, as: UTF8.self))
             {
                 retry = milliseconds
+                events.append(.retry(milliseconds: milliseconds))
             }
         default:
             break

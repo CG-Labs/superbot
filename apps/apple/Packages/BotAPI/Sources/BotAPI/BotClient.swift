@@ -89,7 +89,17 @@ public struct BotClient: Sendable {
         guard let server = ProtocolVersion(info.protocolVersion) else {
             throw .malformedResponse("discovery names an invalid protocol version")
         }
-        let local = version.compatibility(withServer: server)
+        var local = version.compatibility(withServer: server)
+        if case .updateRequired(let update) = local {
+            local = .updateRequired(
+                UpdateRequired(
+                    serverVersion: update.serverVersion,
+                    clientVersion: update.clientVersion,
+                    direction: update.direction,
+                    route: update.route,
+                    readOnlyFormats: info.readOnlyFormats,
+                    origin: .discovery))
+        }
         guard let verdict = info.compatibility, verdict.clientVersion == version.rawValue else {
             return ProtocolDiscovery(info: info, serverVersion: server, compatibility: local)
         }

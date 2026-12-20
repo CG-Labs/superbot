@@ -172,4 +172,11 @@ private func parse(_ text: String, _ chunking: Chunking = .whole) throws -> [Ser
         #expect(parser.lastEventID == "cur_1")
         #expect(try parser.push(bytes("\n\ndata: next\n\n")) == [ServerSentEvent(data: "next", lastEventID: "cur_1")])
     }
+
+    @Test func readKeepsWhatCompletedBeforeAnOversizedRecord() {
+        var parser = ServerSentEventParser(maximumRecordBytes: 16)
+        let (items, failure) = parser.read(bytes("retry: 10\n\ndata: a\n\nretry: 20\ndata: 0123456789abcdef\n\ndata: b\n\n"))
+        #expect(items == [.retry(milliseconds: 10), .event(ServerSentEvent(data: "a")), .retry(milliseconds: 20)])
+        #expect(failure == .recordTooLarge(limit: 16))
+    }
 }

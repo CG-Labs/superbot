@@ -160,6 +160,23 @@ private func failure(_ call: () async throws -> Void) async -> BotAPIError? {
         #expect(update.message == "This Server speaks protocol 1.1. This app speaks 1.0.")
     }
 
+    @Test(arguments: [
+        "",
+        #","compatibility":{"clientVersion":"9.9","match":"client_newer"}"#,
+        #","compatibility":{"clientVersion":"1.0","match":"exact"}"#,
+    ])
+    func discoveryKeepsTheReadOnlyFormatsOfEveryMismatch(verdict: String) async throws {
+        let body = #"{"protocolVersion":"77.0","server":{"id":"srv_1"},"readOnlyFormats":["markdown"]"# + verdict + "}"
+        let client = try BotClient.scripted(ScriptedTransport(status: 200, json: body), version: ProtocolVersion(major: 1, minor: 0))
+        guard case .updateRequired(let update) = try await client.discover().compatibility else {
+            Issue.record("expected update_required")
+            return
+        }
+        #expect(update.readOnlyFormats == ["markdown"])
+        #expect(update.direction == .clientOlder)
+        #expect(update.origin == .discovery)
+    }
+
     @Test func aMissingVersionNamesNoClientVersion() async throws {
         let body = #"{"code":"update_required","error":"x","serverVersion":"1.0","direction":"missing","action":"update_client","readOnlyFormats":[]}"#
         let client = try BotClient.scripted(ScriptedTransport(status: 426, json: body))

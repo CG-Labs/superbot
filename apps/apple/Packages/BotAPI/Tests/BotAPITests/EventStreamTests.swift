@@ -88,9 +88,10 @@ private func kinds(_ events: [StreamEvent]) -> [String] {
         }
     }
 
-    @Test func aRecordPastTheLimitEndsTheStream() async {
-        let (events, error) = await drain(stream(caughtUp + commit41, .every(5), limit: 64))
-        #expect(kinds(events) == ["caught_up"])
+    @Test(arguments: [Chunking.whole, .every(1), .every(5), .random(seed: 3, maxSize: 40)])
+    func aRecordPastTheLimitEndsTheStreamAfterTheRecordsBeforeIt(chunking: Chunking) async {
+        let (events, error) = await drain(stream("retry: 100\n\n" + caughtUp + commit41, chunking, limit: 64))
+        #expect(kinds(events) == ["retry 100", "caught_up"])
         #expect(error == .malformedStream("record over 64 bytes"))
     }
 
@@ -109,9 +110,12 @@ private func kinds(_ events: [StreamEvent]) -> [String] {
         #expect(kinds(events) == ["commit cur_41"])
     }
 
-    @Test func onlyAChangedRetryIsReported() async {
-        let (events, _) = await drain(stream("retry: 100\n\n" + caughtUp + "retry: 100\n\nretry: 250\n\n", .every(1)))
-        #expect(kinds(events) == ["retry 100", "caught_up", "retry 250"])
+    @Test(arguments: [Chunking.whole, .every(1), .every(4), .random(seed: 5, maxSize: 30)])
+    func retryChangesKeepTheirPlaceInTheStream(chunking: Chunking) async {
+        let text = "retry: 100\n\n" + commit41 + "retry: 100\n\nretry: 250\n\n" + caughtUp + "retry: 100\n\n"
+        let (events, error) = await drain(stream(text, chunking))
+        #expect(error == nil)
+        #expect(kinds(events) == ["retry 100", "commit cur_41", "retry 250", "caught_up", "retry 100"])
     }
 
     @Test func heartbeatsAloneYieldNothing() async {

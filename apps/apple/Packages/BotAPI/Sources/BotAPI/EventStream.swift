@@ -146,28 +146,29 @@ public struct EventStream: AsyncSequence, Sendable {
         /// Queues the chunk's events. A malformed record ends the stream, after the valid records
         /// before it.
         private mutating func decode(_ chunk: HTTPBody.ByteChunk) {
-            let records: [ServerSentEvent]
-            do {
-                records = try parser.push(chunk)
-            } catch {
+            let (items, overflow) = parser.read(chunk)
+            for item in items {
+                switch item {
+                case .retry(let milliseconds):
+                    if milliseconds != reportedRetry {
+                        reportedRetry = milliseconds
+                        pending.append(.retry(milliseconds: milliseconds))
+                    }
+                case .event(let record):
+                    do {
+                        let event = try StreamEvent.decode(record)
+                        pending.append(event)
+                        if event.endsStream { return }
+                    } catch {
+                        ended = true
+                        failure = error
+                        return
+                    }
+                }
+            }
+            if overflow != nil {
                 ended = true
                 failure = .malformedStream("record over \(parser.maximumRecordBytes) bytes")
-                return
-            }
-            if let retry = parser.retry, retry != reportedRetry {
-                reportedRetry = retry
-                pending.append(.retry(milliseconds: retry))
-            }
-            for record in records {
-                do {
-                    let event = try StreamEvent.decode(record)
-                    pending.append(event)
-                    if event.endsStream { return }
-                } catch {
-                    ended = true
-                    failure = error
-                    return
-                }
             }
         }
     }
