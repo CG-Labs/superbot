@@ -412,6 +412,29 @@ describe("following an event stream", () => {
     expect(stream.isClosed).toBe(true);
   });
 
+  it("won't resume past a commit the mirror failed to apply", async () => {
+    const cursor = new StreamCursor();
+    cursor.snapshot(SNAPSHOT);
+    cursor.opened();
+    cursor.record({ event: "caught_up", data: { epoch: "ep_1", seq: "30" } });
+    const body = reader(wire([commit(31), commit(32)]));
+    const applied: string[] = [];
+    const stream = new EventStream(body, "cur_1_30");
+    const failed = follow(stream, cursor, {
+      onRecord: (r) => {
+        if (r.event === "commit" && r.data.seq === "31") throw new Error("mirror failed");
+        applied.push(r.event);
+      },
+    });
+    await expect(failed).rejects.toThrow("mirror failed");
+    expect(applied).toEqual([]);
+    expect(cursor.state).toMatchObject({ stale: true, connected: false, live: false });
+    expect(cursor.resumeFrom()).toBeNull();
+    expect(cursor.canAct()).toBe(false);
+    expect(stream.isClosed).toBe(true);
+    expect(body.cancelled).toBe(true);
+  });
+
   it("treats a dropped connection as a disconnect, not a gap", async () => {
     const cursor = new StreamCursor();
     cursor.snapshot(SNAPSHOT);

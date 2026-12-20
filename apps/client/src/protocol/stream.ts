@@ -238,7 +238,10 @@ export class StreamCursor {
 }
 
 export interface FollowHandlers {
-  /** Every decoded record, with the cursor's verdict. Only "apply" may change the mirror. */
+  /**
+   * Every decoded record, with the cursor's verdict. Only "apply" may change the mirror. If a
+   * handler throws, the stream closes, the cursor goes stale and `follow` rethrows.
+   */
   onRecord?(record: SseRecord, verdict: Verdict): void;
   /** A record the client couldn't read. The stream stops and the window resnapshots. */
   onMalformed?(reason: string, message?: SseMessage): void;
@@ -255,22 +258,32 @@ export type StreamEnd = "ended" | "closed" | "failed" | "resnapshot" | "update_r
 export async function follow(stream: EventStream, cursor: StreamCursor, handlers: FollowHandlers = {}): Promise<StreamEnd> {
   cursor.opened();
   let end: StreamEnd = "ended";
+  let thrown: { error: unknown } | null = null;
   const read = await stream.run((item) => {
     if (end !== "ended") return;
-    if (item.kind === "heartbeat") return handlers.onHeartbeat?.();
-    if (item.kind === "malformed") {
+    try {
+      if (item.kind === "heartbeat") return handlers.onHeartbeat?.();
+      if (item.kind === "malformed") {
+        cursor.resnapshot();
+        end = "resnapshot";
+        stream.close();
+        return handlers.onMalformed?.(item.reason, item.message);
+      }
+      const verdict = cursor.record(item.record);
+      if (verdict === "resnapshot" || verdict === "update_required") {
+        end = verdict;
+        stream.close();
+      }
+      handlers.onRecord?.(item.record, verdict);
+    } catch (error) {
+      // The cursor may already be past a commit the mirror never applied: only a snapshot is safe.
+      thrown = { error };
       cursor.resnapshot();
-      end = "resnapshot";
-      handlers.onMalformed?.(item.reason, item.message);
-      return stream.close();
-    }
-    const verdict = cursor.record(item.record);
-    handlers.onRecord?.(item.record, verdict);
-    if (verdict === "resnapshot" || verdict === "update_required") {
-      end = verdict;
+      if (end === "ended") end = "resnapshot";
       stream.close();
     }
   });
+  if (thrown) throw (thrown as { error: unknown }).error;
   if (read === "failed" && end === "ended") end = "failed";
   if (end === "ended" && stream.isClosed) end = "closed";
   if (end === "ended" || end === "closed" || end === "failed") cursor.disconnected();
