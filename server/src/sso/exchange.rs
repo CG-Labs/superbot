@@ -128,7 +128,10 @@ pub(super) fn allowed(sso: &Sso, client: Client, r: &str) -> bool {
 
 /// A listed loopback redirect with no port, and `u` the same but for its port.
 fn any_port(listed: &str, u: &Url) -> bool {
-    Url::parse(listed).is_ok_and(|l| shape(&l) == Shape::Loopback && l.port().is_none() && l.host() == u.host() && l.path() == u.path() && u.port().is_some())
+    // From the text: `Url` drops a default port, so `:80` would look like no port at all.
+    let authority = listed.strip_prefix("http://").and_then(|r| r.split('/').next()).unwrap_or("");
+    let portless = authority.ends_with(']') || !authority.contains(':');
+    portless && Url::parse(listed).is_ok_and(|l| shape(&l) == Shape::Loopback && l.port().is_none() && l.host() == u.host() && l.path() == u.path() && u.port().is_some())
 }
 
 /// The app flow's start parameters, for `/api/auth/sso/{id}/start?session=token`: `redirect`,
@@ -279,7 +282,7 @@ mod tests {
         Sso::from_vars(&|k| vars.get(k).map(|v| v.to_string())).unwrap()
     }
 
-    const LISTED: &str = "superbot://auth,https://links.example.com/auth,http://127.0.0.1/callback,http://[::1]:7000/cb,https://bot.example.com/app/auth/callback,http://localhost/cb";
+    const LISTED: &str = "superbot://auth,https://links.example.com/auth,http://127.0.0.1/callback,http://[::1]:7000/cb,http://127.0.0.1:80/eighty,http://[::1]:80/eighty6,https://bot.example.com/app/auth/callback,http://localhost/cb";
 
     #[test]
     fn each_client_takes_only_listed_redirects_of_its_own_kind() {
@@ -303,6 +306,11 @@ mod tests {
             (Windows, "http://127.0.0.2:53111/callback", false),
             (Windows, "http://[::1]:7000/cb", true),
             (Windows, "http://[::1]:7001/cb", false),
+            // An explicit :80 is a port, though URL parsing drops it.
+            (Windows, "http://127.0.0.1:80/eighty", true),
+            (Windows, "http://127.0.0.1/eighty", false),
+            (Windows, "http://127.0.0.1:53111/eighty", false),
+            (Windows, "http://[::1]:53111/eighty6", false),
             (Ios, "http://127.0.0.1:53111/callback", false),
             (Ios, "http://127.0.0.1/callback", false),
             (Web, "http://127.0.0.1:53111/callback", false),
