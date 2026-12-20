@@ -11,6 +11,8 @@ on:
       - 'site/**'
       - 'web/**'
       - 'apps/client/**'
+      # botd's version gate is tested against the contract and its Q21 trace (ADR 0362).
+      - 'protocol/**'
       - '.github/workflows/server.yml'
   pull_request:
     paths:
@@ -22,6 +24,8 @@ on:
       - 'site/**'
       - 'web/**'
       - 'apps/client/**'
+      # botd's version gate is tested against the contract and its Q21 trace (ADR 0362).
+      - 'protocol/**'
       - '.github/workflows/server.yml'
 
 permissions:
