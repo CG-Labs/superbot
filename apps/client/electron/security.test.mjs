@@ -283,6 +283,20 @@ describe("resolveAppFile", () => {
     }
   });
 
+  it("refuses the index.html fallback when it links outside dist", () => {
+    const linked = path.join(tmp, "linked-dist");
+    fs.mkdirSync(path.join(linked, "_expo"), { recursive: true });
+    fs.symlinkSync(path.join(tmp, "secret.txt"), path.join(linked, "index.html"));
+    for (const url of [
+      "app://superbot/",
+      "app://superbot/settings/account",
+      "app://superbot/_expo",
+      "app://superbot/index.html",
+    ]) {
+      assert.equal(resolveAppFile(url, linked), null, url);
+    }
+  });
+
   it("serves nothing when dist is missing", () => {
     assert.equal(resolveAppFile("app://superbot/", path.join(tmp, "nope")), null);
   });

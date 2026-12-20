@@ -164,15 +164,20 @@ export function resolveAppFile(url, dist) {
     const r = path.relative(root, p);
     return r === "" || (!r.startsWith("..") && !path.isAbsolute(r));
   };
-  const index = path.join(root, "index.html");
+  const fileInside = (p) => {
+    let real;
+    try {
+      real = fs.realpathSync(p);
+    } catch {
+      return undefined;
+    }
+    if (!inside(real)) return null;
+    return fs.statSync(real).isFile() ? real : undefined;
+  };
   const target = path.resolve(root, `.${rel}`);
   if (!inside(target)) return null;
-  let real;
-  try {
-    real = fs.realpathSync(target);
-  } catch {
-    return path.extname(target) ? null : index;
-  }
-  if (!inside(real)) return null;
-  return fs.statSync(real).isFile() ? real : index;
+  const file = fileInside(target);
+  if (file !== undefined) return file;
+  if (path.extname(target) && !fs.existsSync(target)) return null;
+  return fileInside(path.join(root, "index.html")) ?? null;
 }
