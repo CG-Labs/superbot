@@ -1,6 +1,6 @@
 # SuperBot for iPhone, iPad and Mac
 
-Native SwiftUI apps, in Swift 6 with complete concurrency checking ([ADR 0359](../../docs/adr/0359-native-apple-apps-scaffold.md); the decision to go native is [ADR 0355](../../docs/adr/0355-apple-native-swiftui-and-windows-web-clients.md)). This is the scaffold: both apps launch and show their scenes, but they don't connect to a Server yet.
+Native SwiftUI apps, in Swift 6 with complete concurrency checking ([ADR 0359](../../docs/adr/0359-native-apple-apps-scaffold.md); the decision to go native is [ADR 0355](../../docs/adr/0355-apple-native-swiftui-and-windows-web-clients.md)). Both apps launch and show their scenes. `BotAPI` speaks protocol v1 ([ADR 0364](../../docs/adr/0364-apple-transport.md)), but the apps don't connect to a Server until sign-in lands.
 
 ## Layout
 
@@ -16,20 +16,22 @@ apps/apple/
 
 | Package | Holds | Builds on Linux |
 |---|---|---|
-| `BotAPI` | Identifiers, Server origins, the partition key (one Account on one Server), protocol version matching | Yes |
+| `BotAPI` | Identifiers, Server origins, the partition key (one Account on one Server), and the protocol v1 client: exact version matching, typed requests over the generated [`SuperBotProtocol`](../../protocol/v1/codegen/swift) package, the event stream parser and resume cursor | Yes |
 | `BotAuth` | The session vault interface and an in-memory vault; credentials never print | Yes |
 | `BotStore` | A cache kept apart per partition; botd stays the authority | Yes |
 | `BotSync` | The gate: actions only on a live, gap-free stream | Yes |
-| `BotDesign` | Design tokens matching `apps/client/src/tokens.json`, shared SwiftUI pieces | Tokens only |
-| `BotFeatures` | Account list, per-window state, iPhone and Mac scenes | Model only |
+| `BotDesign` | Design tokens matching `apps/client/src/tokens.json`, shared SwiftUI pieces such as the inline update banner | Tokens only |
+| `BotFeatures` | Account list, per-window state, update guidance, iPhone and Mac scenes | Model only |
 
-Dependencies point one way: `BotAPI` ← `BotAuth`, `BotStore`, `BotSync` ← `BotFeatures`; `BotDesign` stands alone. The apps depend only on `BotFeatures`. Keep server and harness logic out of the client: it presents what botd says.
+Dependencies point one way: `SuperBotProtocol` ← `BotAPI` ← `BotAuth`, `BotStore`, `BotSync` ← `BotFeatures`; `BotDesign` stands alone. The apps depend only on `BotFeatures`. Keep server and harness logic out of the client: it presents what botd says.
+
+When a Server speaks another Protocol Version, its screens show an inline "Update required" banner naming both versions and who must act. The update link comes from the app, never the Server: set it with `.environment(\.updateChannel, .appStore(url))` once the app has a store listing. Until then the banner offers no link.
 
 Each window keeps its own presentation (which Account, which tab). Debug builds start with demo Servers that reuse an account ID, so you can see that nothing crosses Accounts; release builds start empty.
 
 ## Build on a Mac
 
-Needs Xcode 16 or later and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
+Needs Xcode 26 or later, because the protocol bindings' generator needs Swift 6.2, and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`). The first build asks you to trust the `OpenAPIGenerator` plugin, which generates the protocol v1 types from `protocol/v1/openapi.yaml`.
 
 ```sh
 cd apps/apple
@@ -52,11 +54,11 @@ scripts/test-packages.sh
 
 # macOS app, and its scheme's tests (the package tests)
 xcodebuild -project SuperBot.xcodeproj -scheme SuperBot-macOS -destination 'platform=macOS' \
-  CODE_SIGNING_ALLOWED=NO build test
+  -skipPackagePluginValidation CODE_SIGNING_ALLOWED=NO build test
 
 # iOS app on a simulator; pick an available one with `xcrun simctl list -j devices available`
 xcodebuild -project SuperBot.xcodeproj -scheme SuperBot-iOS \
-  -destination 'platform=iOS Simulator,name=iPhone 16' CODE_SIGNING_ALLOWED=NO build test
+  -destination 'platform=iOS Simulator,name=iPhone 16' -skipPackagePluginValidation CODE_SIGNING_ALLOWED=NO build test
 ```
 
 ## CI on a Mac
@@ -81,12 +83,14 @@ scripts/ci-mac.sh --dry-run  # print the commands; works on Linux
 
 ## Test on Linux
 
-The portable packages build and test with the [Swift 6 toolchain](https://www.swift.org/install/linux/); SwiftUI code compiles out. CI runs this in the `apple` workflow:
+The portable packages build and test with the [Swift 6.2 toolchain](https://www.swift.org/install/linux/); SwiftUI code compiles out. Each package's manifest makes its own warnings errors, but not those in generated or third-party code. CI runs this in the `apple` workflow:
 
 ```sh
-apps/apple/scripts/test-packages.sh -Xswiftc -warnings-as-errors
+apps/apple/scripts/test-packages.sh
 ```
+
+`BotAPI`'s tests replay every fixture in [`protocol/v1/fixtures`](../../protocol/v1/fixtures) through the client, with the event stream cut into chunks as small as one byte.
 
 ## Next
 
-Transport and protocol fixtures, sign-in with the Keychain, the mirrored thread store and sync, drafts, approvals and alerts follow as separate pull requests. Until then the scenes say they aren't connected and keep actions off.
+Sign-in with the Keychain, the mirrored thread store and sync, drafts, approvals and alerts follow as separate pull requests. Until then the scenes say they aren't connected and keep actions off.
