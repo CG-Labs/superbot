@@ -11,6 +11,8 @@ on:
       - 'apps/client/package.json'
       - 'apps/client/package-lock.json'
       - 'apps/client/npm-audit-allow.json'
+      - 'protocol/v1/codegen/typescript/package.json'
+      - 'protocol/v1/codegen/typescript/package-lock.json'
       - '.github/workflows/dependency-audit.yml'
   pull_request:
     paths:
@@ -20,6 +22,8 @@ on:
       - 'apps/client/package.json'
       - 'apps/client/package-lock.json'
       - 'apps/client/npm-audit-allow.json'
+      - 'protocol/v1/codegen/typescript/package.json'
+      - 'protocol/v1/codegen/typescript/package-lock.json'
       - '.github/workflows/dependency-audit.yml'
   schedule:
     - cron: '41 5 * * 1'
@@ -76,3 +80,7 @@ jobs:
             echo "$blocking"
             exit 1
           fi
+      # The protocol's TypeScript codegen (ADR 0354): build-time only, nothing accepted.
+      - name: Fail on high and critical advisories in the protocol codegen
+        working-directory: protocol/v1/codegen/typescript
+        run: npm audit --package-lock-only --audit-level=high
