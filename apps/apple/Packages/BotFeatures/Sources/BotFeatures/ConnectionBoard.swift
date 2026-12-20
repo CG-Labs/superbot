@@ -3,7 +3,8 @@ import BotSync
 import Observation
 
 /// Each partition's connection to its Server, shared by every window: two windows on the same
-/// Account see the same state. Nothing connects yet; transport arrives with A2.
+/// Account see the same state. Nothing connects yet: BotAPI's transport (A2) needs a session
+/// (A3) and the mirror (A4) before it drives these gates.
 @MainActor @Observable
 public final class ConnectionBoard {
     private var gates: [Partition: SyncGate] = [:]
@@ -29,9 +30,17 @@ public final class ConnectionBoard {
 public struct ConnectionNotice: Equatable, Sendable {
     public let title: String
     public let message: String
+    /// Set when the Protocol Versions differ: what to do about it.
+    public let update: UpdateGuidance?
+
+    public init(title: String, message: String, update: UpdateGuidance? = nil) {
+        self.title = title
+        self.message = message
+        self.update = update
+    }
 
     /// `nil` while live: nothing to say.
-    public static func `for`(_ phase: SyncPhase) -> ConnectionNotice? {
+    public static func `for`(_ phase: SyncPhase, channel: UpdateChannel = .manual) -> ConnectionNotice? {
         switch phase {
         case .live:
             return nil
@@ -44,15 +53,8 @@ public struct ConnectionNotice: Equatable, Sendable {
                 title: "Catching up",
                 message: "Loading the latest from the Server before you can act.")
         case .frozen(.updateRequired(let update)):
-            let versions = "This Server speaks protocol \(update.required); this app speaks \(update.client)."
-            switch update.remedy {
-            case .updateApp:
-                return ConnectionNotice(title: "Update required", message: "\(versions) Update the app to continue.")
-            case .updateServer:
-                return ConnectionNotice(
-                    title: "Update required",
-                    message: "\(versions) Ask the Server's administrator to update it.")
-            }
+            let guidance = UpdateGuidance(update, channel: channel)
+            return ConnectionNotice(title: guidance.title, message: guidance.message, update: guidance)
         case .frozen:
             return ConnectionNotice(
                 title: "Reconnecting",

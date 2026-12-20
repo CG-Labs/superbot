@@ -86,7 +86,8 @@ import Testing
 
     @Test func aProtocolMismatchBlocksUntilReconnectedAfterAnUpdate() {
         let update = UpdateRequired(
-            required: ProtocolVersion(revision: 2), client: ProtocolVersion(revision: 1), remedy: .updateApp)
+            serverVersion: ProtocolVersion(major: 1, minor: 1), clientVersion: .current, direction: .clientOlder,
+            route: .updateClient, origin: .stream)
         var gate = liveGate()
         gate.apply(.protocolMismatch(update))
         #expect(gate.phase == .frozen(.updateRequired(update)))
