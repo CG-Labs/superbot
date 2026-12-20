@@ -417,8 +417,8 @@ components:
     # ---- Primitives ----
     ProtocolVersion:
       type: string
-      pattern: "^[0-9]{1,4}\\.[0-9]{1,4}$"
-      description: Compared by exact string equality. `1.0` is this document.
+      pattern: "^(0|[1-9][0-9]{0,3})\\.(0|[1-9][0-9]{0,3})$"
+      description: Compared by exact string equality. No leading zeros, so each version has one spelling. `1.0` is this document.
       examples: ["1.0"]
     Counter:
       type: string

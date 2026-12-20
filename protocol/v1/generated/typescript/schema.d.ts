@@ -218,7 +218,7 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         /**
-         * @description Compared by exact string equality. `1.0` is this document.
+         * @description Compared by exact string equality. No leading zeros, so each version has one spelling. `1.0` is this document.
          * @example 1.0
          */
         ProtocolVersion: string;

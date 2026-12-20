@@ -731,6 +731,9 @@ impl<'a> Run<'a> {
         ensure(sent == w.version.as_deref(), "version_gate", || {
             format!("{what}: sends version {sent:?}, but the build implements {:?}", w.version)
         })?;
+        if let Some(v) = sent {
+            self.contract.check("/components/schemas/ProtocolVersion", &json!(v), &format!("{what} version header"))?;
+        }
 
         let op = self.contract.operation(method, path).ok_or_else(|| Violation { check: "route", msg: format!("{what}: no such operation") })?;
         if self.contract.at(&op).get("requestBody").is_some() {
@@ -1200,10 +1203,14 @@ fn send_effects(env: &Value, cmd: &Value) -> Res<()> {
 
 /// How a client version compares to the Server's, and what the client should do.
 fn gate(client: &str, server: &str) -> (&'static str, Option<&'static str>) {
+    if client == server {
+        return ("exact", None);
+    }
     match version_tuple(client).cmp(&version_tuple(server)) {
-        std::cmp::Ordering::Equal => ("exact", None),
         std::cmp::Ordering::Less => ("client_older", Some("update_client")),
         std::cmp::Ordering::Greater => ("client_newer", Some("contact_server_admin")),
+        // ProtocolVersion forbids leading zeros, so equal numbers are equal strings.
+        std::cmp::Ordering::Equal => unreachable!("{client} and {server} spell one version two ways"),
     }
 }
 
@@ -1290,6 +1297,17 @@ fn openapi_is_a_consistent_openapi_3_1_contract() {
     assert!(v.is_valid(&json!("42")) && !v.is_valid(&json!(42)) && !v.is_valid(&json!("042")) && !v.is_valid(&json!("-1")));
     let v = contract.validator("/components/schemas/Cursor");
     assert!(!v.is_valid(&json!("a\nb")), "a cursor can't break an SSE id line");
+    let v = contract.validator("/components/schemas/ProtocolVersion");
+    for ok in ["1.0", "0.9", "10.12"] {
+        assert!(v.is_valid(&json!(ok)), "{ok} is a Protocol Version");
+    }
+    for bad in ["01.0", "1.00", "1", "1.0.0", "v1.0"] {
+        assert!(!v.is_valid(&json!(bad)), "{bad} is not one canonical spelling");
+    }
+    let pattern = &doc["components"]["schemas"]["ProtocolVersion"]["pattern"];
+    let fixture: Value = serde_json::from_str(&fs::read_to_string(protocol_dir().join("fixtures/fixture.schema.json")).unwrap()).unwrap();
+    assert_eq!(&fixture["properties"]["protocolVersion"]["pattern"], pattern, "fixtures spell versions like the contract");
+    assert_eq!(&fixture["$defs"]["window"]["properties"]["protocolVersion"]["pattern"], pattern, "windows spell versions like the contract");
 }
 
 #[test]
