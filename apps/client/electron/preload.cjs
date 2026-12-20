@@ -1,4 +1,4 @@
-// Runs sandboxed in each window before the app (ADR 0354). A sandboxed preload can't
+// Runs sandboxed in each window before the app (ADR 0358). A sandboxed preload can't
 // require local files, so the channels are repeated from security.mjs; a test checks they match.
 "use strict";
 

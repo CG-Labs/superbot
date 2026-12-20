@@ -1,4 +1,4 @@
-# 0354: The desktop app's security boundary
+# 0358: The desktop app's security boundary
 
 ## Status
 

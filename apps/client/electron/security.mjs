@@ -1,4 +1,4 @@
-// The desktop app's security policy (ADR 0354). Nothing here imports Electron, so the
+// The desktop app's security policy (ADR 0358). Nothing here imports Electron, so the
 // rules run under plain `node --test`; desktop.mjs applies them to the real app.
 import fs from "node:fs";
 import path from "node:path";

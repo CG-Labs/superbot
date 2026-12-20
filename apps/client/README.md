@@ -87,7 +87,7 @@ Pack installers (on the OS you run the command):
 npm run desktop:pack # electron-builder → release/
 ```
 
-The window is sandboxed with no Node access and serves the export from `app://superbot`, so add that origin to the server's `CORS_ORIGINS`. It stays on the app: other `http(s)` links open in your browser and nothing else opens at all. The page reaches the main process only through `window.superbotDesktop` from `electron/preload.cjs` ([ADR 0354](../../docs/adr/0354-electron-security-boundary.md)). `npm run desktop:test` checks that boundary.
+The window is sandboxed with no Node access and serves the export from `app://superbot`, so add that origin to the server's `CORS_ORIGINS`. It stays on the app: other `http(s)` links open in your browser and nothing else opens at all. The page reaches the main process only through `window.superbotDesktop` from `electron/preload.cjs` ([ADR 0358](../../docs/adr/0358-electron-security-boundary.md)). `npm run desktop:test` checks that boundary.
 
 ## Android (no Mac)
 
