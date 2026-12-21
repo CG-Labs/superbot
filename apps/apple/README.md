@@ -1,6 +1,6 @@
 # SuperBot for iPhone, iPad and Mac
 
-Native SwiftUI apps, in Swift 6 with complete concurrency checking ([ADR 0359](../../docs/adr/0359-native-apple-apps-scaffold.md); the decision to go native is [ADR 0355](../../docs/adr/0355-apple-native-swiftui-and-windows-web-clients.md)). Both apps launch and show their scenes. `BotAPI` speaks protocol v1 ([ADR 0364](../../docs/adr/0364-apple-transport.md)) and `BotAuth` signs in ([ADR 0371](../../docs/adr/0371-apple-sign-in-keychain-and-app-lock.md)), and `BotStore` with `BotSync` keep each Account's Session Mirror in step with botd ([ADR 0382](../../docs/adr/0382-apple-mirror-store-and-sync.md)). `ComposerSync` and BotFeatures's `ChatWorkspace` add Drafts, idempotent sends and read markers, with views for threads and the composer ([ADR 0388](../../docs/adr/0388-apple-composer-drafts-and-read-markers.md)), but the scenes don't connect to a Server yet.
+Native SwiftUI apps, in Swift 6 with complete concurrency checking ([ADR 0359](../../docs/adr/0359-native-apple-apps-scaffold.md); the decision to go native is [ADR 0355](../../docs/adr/0355-apple-native-swiftui-and-windows-web-clients.md)). Both apps launch and show their scenes. `BotAPI` speaks protocol v1 ([ADR 0364](../../docs/adr/0364-apple-transport.md)) and `BotAuth` signs in ([ADR 0371](../../docs/adr/0371-apple-sign-in-keychain-and-app-lock.md)), and `BotStore` with `BotSync` keep each Account's Session Mirror in step with botd ([ADR 0382](../../docs/adr/0382-apple-mirror-store-and-sync.md)), and `BotFeatures` reviews and decides approval cards over it ([ADR 0389](../../docs/adr/0389-apple-review-cards.md)). `ComposerSync` and BotFeatures's `ChatWorkspace` add Drafts, idempotent sends and read markers, with views for threads and the composer ([ADR 0388](../../docs/adr/0388-apple-composer-drafts-and-read-markers.md)), but the scenes don't connect to a Server yet.
 
 ## Layout
 
@@ -21,9 +21,9 @@ apps/apple/
 | `BotStore` | The Session Mirror per partition: protocol v1's projection rules, and one atomic record of projection and cursor per Server and Account on disk (hashed file names, no backups, purged on sign-out); each thread's composer and the outbox of unsynced Drafts, sends and reads, stored the same way; botd stays the authority | Yes |
 | `BotSync` | The gate (actions only once caught up on a gap-free stream), the sync engine (resume from the stored cursor, rebuild from a snapshot on a gap or reset, refetch a streaming reply after a hole, back off and retry) and one shared stream per partition across windows; `ComposerSync` for debounced Draft saves, conflict recovery, idempotent sends with lookups, and forward-only reads | Yes |
 | `BotDesign` | Design tokens matching `apps/client/src/tokens.json`, shared SwiftUI pieces such as the inline update banner | Tokens only |
-| `BotFeatures` | Account list, per-window state, update guidance, alerts (APNs registration, rotation, removal and tap routing), the chat workspace (shared composers, unread badges, read marking), iPhone and Mac scenes with thread and composer views | Model only; the notification delegate compiles out |
+| `BotFeatures` | Account list, per-window state, update guidance, alerts (APNs registration, rotation, removal and tap routing), approval cards (exact terms, digest check, blocked unknowns, decisions only unlocked and live), the chat workspace (shared composers, unread badges, read marking), iPhone and Mac scenes with thread and composer views | Model only; the notification delegate and views compile out |
 
-Dependencies point one way: `SuperBotProtocol` ← `BotAPI` ← `BotAuth`, `BotStore` ← `BotSync` ← `BotFeatures`; `BotDesign` stands alone. `BotAuth` and `BotStore` also use [`swift-crypto`](https://github.com/apple/swift-crypto) for SHA-256 (CryptoKit on Apple platforms). The apps depend only on `BotFeatures`. Keep server and harness logic out of the client: it presents what botd says.
+Dependencies point one way: `SuperBotProtocol` ← `BotAPI` ← `BotAuth`, `BotStore` ← `BotSync` ← `BotFeatures`; `BotDesign` stands alone. `BotAuth`, `BotStore` and `BotFeatures` also use [`swift-crypto`](https://github.com/apple/swift-crypto) for SHA-256 (CryptoKit on Apple platforms). The apps depend only on `BotFeatures`. Keep server and harness logic out of the client: it presents what botd says.
 
 When a Server speaks another Protocol Version, its screens show an inline "Update required" banner naming both versions and who must act. The update link comes from the app, never the Server: set it with `.environment(\.updateChannel, .appStore(url))` once the app has a store listing. Until then the banner offers no link.
 
@@ -36,6 +36,10 @@ Each window keeps its own presentation (which Account, which tab). Debug builds 
 ## Alerts
 
 `AlertCenter` ([ADR 0379](../../docs/adr/0379-apple-alerts.md)) registers the APNs token on the session of each Server's open Account, sends it again when Apple rotates it, and removes it when a window switches Account or Server or the person signs out. Nothing is sent while the app is locked. A tapped notice is read only from its opaque IDs (never its text), held while locked, and opened after the unlock only in the Account it was registered for. The app delegates hand tokens and taps to `AlertInbox`, which holds them until a `SessionManager` exists. To receive notifications, add the Push Notifications capability with your development team; the Server needs `PUSH_PROVIDER=apns` and its APNs settings ([ADR 0370](../../docs/adr/0370-direct-apns.md)), with `APNS_ENVIRONMENT=sandbox` for Xcode builds.
+
+## Review
+
+`ReviewDesk` ([ADR 0389](../../docs/adr/0389-apple-review-cards.md)) decides approval cards for one Account, shared by every window on it. A card shows its title and every term exactly as botd signed them, checked against its digest; anything the app can't show safely (an unknown kind or effect, or characters that could hide text) is still shown, with hidden characters drawn as code points, but blocks the decision with an update prompt. Cards with fields the contract doesn't define fail to decode and never reach review. Approve and Deny work only while unlocked on a live, caught-up stream, are never queued, and use a fresh challenge that any lock discards. `ReviewModel` redraws a window whenever the mirror, the desk, the stream or the lock changes, so a win on another device or in another window turns its buttons off at once.
 
 ## Build on a Mac
 
@@ -97,8 +101,8 @@ The portable packages build and test with the [Swift 6.2 toolchain](https://www.
 apps/apple/scripts/test-packages.sh
 ```
 
-`BotAPI`'s tests replay every fixture in [`protocol/v1/fixtures`](../../protocol/v1/fixtures) through the client, with the event stream cut into chunks as small as one byte. `BotStore`'s replay every fixture through the mirror and check each window's projection against the fixture's `expect`; `BotSync`'s drive the M1 mid-stream join end to end on iPhone, Mac and web against a scripted botd, and M2 and M3 (autosave, offline edits, conflicts, lost sends, forward-only reads) on several devices and windows against a stateful fake botd.
+`BotAPI`'s tests replay every fixture in [`protocol/v1/fixtures`](../../protocol/v1/fixtures) through the client, with the event stream cut into chunks as small as one byte. `BotStore`'s replay every fixture through the mirror and check each window's projection against the fixture's `expect`; `BotSync`'s drive the M1 mid-stream join end to end on iPhone, Mac and web against a scripted botd, and M2 and M3 (autosave, offline edits, conflicts, lost sends, forward-only reads) on several devices and windows against a stateful fake botd. `BotFeatures`' replay M4 (first decision wins) on iPhone, Mac and web against a fake botd that arbitrates cards like the real one, over real mirror streams.
 
 ## Next
 
-Putting the mirror, sign-in and alerts on screen, drafts (A5) and approvals (A6) follow as separate pull requests. Until then the scenes say they aren't connected and keep actions off.
+Putting the mirror, sign-in, alerts and approval cards on screen, and drafts (A5), follow as separate pull requests. Until then the scenes say they aren't connected and keep actions off.
