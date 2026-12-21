@@ -1,12 +1,13 @@
 //! `POST /api/v1/commands` and `GET /api/v1/commands/{commandId}` (ADR 0377). Each command
 //! runs once per (Server, Account, command ID) through the ordered log (ADR 0363), which
 //! keeps its receipt with its commit. The Account is the signed-in person's, never one the
-//! body names. `read.advance` (R9) is served; the other kinds answer `501` until their slice
-//! lands.
+//! body names. `read.advance` (R9) and `card.decide` (R10, in [`super::decisions`]) are
+//! served; the other kinds answer `501` until their slice lands.
 
 use super::read;
 use super::replay::{Reader, no_store};
 use crate::protocol_log::{self as log, Answer};
+use crate::audit::Who;
 use crate::users::Caller;
 use crate::{AppState, db};
 use axum::extract::rejection::JsonRejection;
@@ -34,7 +35,7 @@ fn answer(a: log::Result<Answer>) -> Response {
 }
 
 /// `POST /api/v1/commands`.
-pub async fn submit(State(app): State<AppState>, Extension(c): Extension<Caller>, body: Result<Json<Value>, JsonRejection>) -> Response {
+pub async fn submit(State(app): State<AppState>, Extension(c): Extension<Caller>, Extension(by): Extension<Who>, body: Result<Json<Value>, JsonRejection>) -> Response {
     let reader = match Reader::of(&app, &c) {
         Ok(r) => r,
         Err(res) => return res,
@@ -52,7 +53,8 @@ pub async fn submit(State(app): State<AppState>, Extension(c): Extension<Caller>
             let at = db::now();
             answer(app.db.with_conn(|conn| log::submit(conn, &reader.scope, &body, at, |ctx| read::advance(ctx, &cmd))))
         }
-        Some("draft.save" | "message.send" | "card.decide" | "bots.arrange") => no_store(super::off().await),
+        Some("card.decide") => super::decisions::command(&app, &c, &by, &body).await,
+        Some("draft.save" | "message.send" | "bots.arrange") => no_store(super::off().await),
         _ => invalid_request("Unknown command kind."),
     }
 }
