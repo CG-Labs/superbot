@@ -319,6 +319,30 @@ describe("the desktop protocol bridge (ADR 0375)", () => {
     await expect(client.snapshot()).rejects.toMatchObject({ code: "invalid" });
   });
 
+  it("works for a Server with a path prefix, leaving the prefix to the main process", async () => {
+    const PREFIXED = { serverId: "c".repeat(32), server: "https://example.com/superbot", accountId: "u_carol" };
+    const { main, dp } = await started({ active: PREFIXED });
+    const client = dp.client()!;
+    expect(client.baseUrl).toBe("https://example.com");
+    main.answer((_c, req) => ({ kind: "response", generation: req.generation, status: 200, json: true, body: SNAPSHOT }));
+    expect(await client.snapshot()).toEqual({ kind: "ok", status: 200, body: SNAPSHOT });
+    main.answer((_c, req) => ({ kind: "stream", generation: req.generation, subscriptionId: req.subscriptionId as string, status: 200 }));
+    expect((await client.events({ cursor: "cur_1_30" })).kind).toBe("ok");
+    expect(main.calls).toEqual([
+      ["get", { generation: 1, resource: "snapshot" }],
+      ["subscribe", { generation: 1, subscriptionId: "sub_00000001", cursor: "cur_1_30" }],
+    ]);
+  });
+
+  it("discovers a Server with a path prefix before signing in, passing the full URL on", async () => {
+    const { main, dp } = await started({ active: null });
+    main.answer((_c, req) => ({ kind: "response", generation: req.generation, status: 200, json: true, body: { protocolVersion: "1.0", server: { id: "srv" }, readOnlyFormats: [] } }));
+    const client = await dp.discover("https://example.com/superbot");
+    expect((await client.discover()).kind).toBe("ok");
+    expect(main.calls).toEqual([["discover", { generation: 1, server: "https://example.com/superbot" }]]);
+    await expect(dp.discover("not a url")).rejects.toMatchObject({ code: "invalid" });
+  });
+
   it("discards bytes of a stream that ended unread when the session changes", async () => {
     const { main, dp } = await started();
     const cursor = new StreamCursor();

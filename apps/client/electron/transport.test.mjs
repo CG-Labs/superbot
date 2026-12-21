@@ -360,6 +360,20 @@ describe("the main-process transport (ADR 0375)", () => {
     assert.deepEqual(await notJson.get({ generation: 1, resource: "snapshot" }), { kind: "response", generation: 1, status: 502, json: false, body: null });
   });
 
+  it("keeps a Server's path prefix on every request, discovery before sign-in included", async () => {
+    const urls = [];
+    const transport = createTransport({
+      vault: fakeVault("https://example.com/superbot"),
+      fetch: async (url) => {
+        urls.push(url);
+        return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+      },
+    });
+    await transport.get({ generation: 1, resource: "snapshot" });
+    await transport.discover(parseDiscover({ generation: 1, server: "https://example.com/superbot/" }));
+    assert.deepEqual(urls, ["https://example.com/superbot/api/v1/snapshot", "https://example.com/superbot/api/protocol"]);
+  });
+
   it("sends each window the lifecycle on every change, newest only", async () => {
     const { botd, vault, win, transport } = await setup();
     try {

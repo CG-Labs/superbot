@@ -281,21 +281,28 @@ export class DesktopProtocol {
     return () => this.cursors.delete(cursor);
   }
 
-  /** A client for the active session, or null when locked or signed out. */
+  /**
+   * A client for the active session, or null when locked or signed out. Its `baseUrl` is only
+   * the Server's origin: the main process sends each request to the saved Server URL, path
+   * prefix included.
+   */
   client(): ProtocolClient | null {
     const s = this.current;
     if (!s || s.locked || !s.active) return null;
-    return new ProtocolClient({ baseUrl: s.active.server, fetch: this.fetchFor(s.generation) });
+    const origin = originOf(s.active.server);
+    return origin ? new ProtocolClient({ baseUrl: origin, fetch: this.fetchFor(s.generation) }) : null;
   }
 
-  /** Discovery for a Server before signing in to it: public, so no session is used. */
+  /** Discovery for a Server before signing in to it: public, so no session is used. `server` may have a path prefix. */
   async discover(server: string): Promise<ProtocolClient> {
     const gen = this.generation;
+    const origin = originOf(server);
+    if (!origin) throw new DesktopTransportError("invalid", "That isn't a Server address.");
     const fetch: FetchLike = async (url, init) => {
       if (new URL(url).pathname !== "/api/protocol" || init.method !== "GET") throw new DesktopTransportError("invalid", "That request isn't allowed.");
       return this.response(gen, await abortable(() => this.bridge.protocolDiscover({ generation: gen, server }), init.signal));
     };
-    return new ProtocolClient({ baseUrl: server, fetch });
+    return new ProtocolClient({ baseUrl: origin, fetch });
   }
 
   private apply(next: unknown): void {
@@ -426,6 +433,16 @@ export class DesktopProtocol {
       body.drop();
       throw e;
     }
+  }
+}
+
+/** The http(s) origin of a Server URL, whose path prefix stays with the main process. */
+function originOf(server: string): string | null {
+  try {
+    const u = new URL(server);
+    return u.protocol === "https:" || u.protocol === "http:" ? u.origin : null;
+  } catch {
+    return null;
   }
 }
 
