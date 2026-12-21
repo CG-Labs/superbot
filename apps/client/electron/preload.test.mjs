@@ -5,6 +5,7 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import { IPC } from "./security.mjs";
+import { PUSH } from "./transport.mjs";
 
 const source = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "preload.cjs"), "utf8");
 
@@ -25,6 +26,7 @@ function fakeStorage(entries = {}) {
 function loadPreload({ localStorage, reply } = {}) {
   const exposed = {};
   const invoked = [];
+  const listeners = [];
   const ipcRenderer = {
     invoke: async (channel, ...args) => {
       invoked.push([channel, ...args]);
@@ -32,7 +34,14 @@ function loadPreload({ localStorage, reply } = {}) {
     },
     send: () => assert.fail("no fire-and-forget IPC"),
     sendSync: () => assert.fail("no synchronous IPC"),
-    on: () => assert.fail("no listeners"),
+    on: (channel, fn) => {
+      assert.ok(Object.values(PUSH).includes(channel), `listens only to push channels, not ${channel}`);
+      listeners.push([channel, fn]);
+    },
+    removeListener: (channel, fn) => {
+      const i = listeners.findIndex(([c, f]) => c === channel && f === fn);
+      if (i >= 0) listeners.splice(i, 1);
+    },
   };
   const contextBridge = {
     exposeInMainWorld: (key, api) => {
@@ -48,7 +57,7 @@ function loadPreload({ localStorage, reply } = {}) {
   };
   const module = { exports: {} };
   vm.runInNewContext(source, { require, module, exports: module.exports, Promise, TypeError, Object, Array, globalThis: { localStorage } });
-  return { exposed, invoked, required, ipcRenderer };
+  return { exposed, invoked, required, ipcRenderer, listeners };
 }
 
 describe("preload", () => {
@@ -61,7 +70,16 @@ describe("preload", () => {
       "appInfo",
       "cancelSignIn",
       "lockSession",
+      "onProtocolEvent",
+      "onProtocolLifecycle",
       "openExternal",
+      "protocolChallenge",
+      "protocolCommand",
+      "protocolDiscover",
+      "protocolGet",
+      "protocolState",
+      "protocolSubscribe",
+      "protocolUnsubscribe",
       "purgeSessions",
       "sessionStatus",
       "signIn",
@@ -97,6 +115,15 @@ describe("preload", () => {
     await api.unlockSession();
     await api.signOut(account);
     await api.purgeSessions();
+    const command = { commandId: "cmd_00000001", kind: "read.advance", threadId: "t1", seq: "3" };
+    const digest = `sha256:${"a".repeat(64)}`;
+    await api.protocolState();
+    await api.protocolDiscover({ generation: 1 });
+    await api.protocolGet({ generation: 1, resource: "snapshot" });
+    await api.protocolCommand({ generation: 1, command });
+    await api.protocolChallenge({ generation: 1, cardId: "card_1", request: { rev: "2", digest, protocolVersion: "1.0" } });
+    await api.protocolSubscribe({ generation: 1, subscriptionId: "sub_00000001", cursor: "cur_1" });
+    await api.protocolUnsubscribe({ subscriptionId: "sub_00000001" });
     assert.deepEqual(JSON.parse(JSON.stringify(invoked)), [
       [IPC.appInfo],
       [IPC.openExternal, "https://example.com"],
@@ -108,6 +135,13 @@ describe("preload", () => {
       [IPC.unlockSession],
       [IPC.signOut, account],
       [IPC.purgeSessions],
+      [IPC.protocolState],
+      [IPC.protocolDiscover, { generation: 1 }],
+      [IPC.protocolGet, { generation: 1, resource: "snapshot" }],
+      [IPC.protocolCommand, { generation: 1, command }],
+      [IPC.protocolChallenge, { generation: 1, cardId: "card_1", request: { rev: "2", digest, protocolVersion: "1.0" } }],
+      [IPC.protocolSubscribe, { generation: 1, subscriptionId: "sub_00000001", cursor: "cur_1" }],
+      [IPC.protocolUnsubscribe, { subscriptionId: "sub_00000001" }],
     ]);
     assert.deepEqual(new Set(invoked.map(([c]) => c)), new Set(Object.values(IPC)));
   });
@@ -181,7 +215,64 @@ describe("preload", () => {
     const ts = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "../src/desktopSession.ts"), "utf8");
     const calls = JSON.parse(ts.match(/const CALLS: [^=]+= (\[[^\]]+\]);/)[1]);
     const api = loadPreload().exposed.superbotDesktop;
-    const sessionCalls = Object.keys(api).filter((k) => k !== "appInfo" && k !== "openExternal");
+    const sessionCalls = Object.keys(api).filter((k) => k !== "appInfo" && k !== "openExternal" && !/protocol/i.test(k));
     assert.deepEqual([...calls].sort(), sessionCalls.sort());
+  });
+
+  it("matches the page's typed protocol bridge in src/protocol/desktop.ts", () => {
+    const ts = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "../src/protocol/desktop.ts"), "utf8");
+    const calls = JSON.parse(ts.match(/export const PROTOCOL_CALLS: [^=]+= (\[[^\]]+\]);/)[1].replace(/,\s*\]/, "]"));
+    const api = loadPreload().exposed.superbotDesktop;
+    assert.deepEqual([...calls].sort(), Object.keys(api).filter((k) => /protocol/i.test(k)).sort());
+  });
+
+  it("repeats the main process's push channels exactly", () => {
+    const pushed = Object.fromEntries([...source.match(/const PUSH = Object\.freeze\(\{([^}]+)\}\)/)[1].matchAll(/(\w+): "([^"]+)"/g)].map((m) => [m[1], m[2]]));
+    assert.deepEqual(pushed, { ...PUSH });
+  });
+
+  it("copies only the named fields of protocol calls and refuses the rest", async () => {
+    const { exposed, invoked } = loadPreload();
+    const api = exposed.superbotDesktop;
+    await api.protocolGet({ generation: 2, resource: "reply", id: "r1" });
+    await api.protocolChallenge({ generation: 2, cardId: "c1", request: { rev: "1", digest: "d" } });
+    const live = { commandId: "cmd_00000001", kind: "message.send", text: "hi", toJSON: undefined };
+    await api.protocolCommand({ generation: 2, command: live });
+    assert.equal(invoked.length, 3);
+    assert.notEqual(invoked[2][1].command, live, "the command is a copy");
+    for (const [fn, bad] of [
+      ["protocolGet", { generation: 0, resource: "snapshot" }],
+      ["protocolGet", { generation: 1.5, resource: "snapshot" }],
+      ["protocolGet", { generation: "1", resource: "snapshot" }],
+      ["protocolGet", { generation: 1, resource: "snapshot", url: "https://evil.test/" }],
+      ["protocolGet", { generation: 1, resource: "snapshot", headers: { Authorization: "x" } }],
+      ["protocolDiscover", { generation: 1, server: 5 }],
+      ["protocolCommand", { generation: 1, command: "message.send" }],
+      ["protocolCommand", { generation: 1, command: { text: "x".repeat(300 * 1024) } }],
+      ["protocolChallenge", { generation: 1, cardId: "c1", request: { rev: "1" } }],
+      ["protocolChallenge", { generation: 1, cardId: "c1", request: { rev: 1, digest: "d" } }],
+      ["protocolSubscribe", { generation: 1, subscriptionId: "s", cursor: 1 }],
+      ["protocolUnsubscribe", { subscriptionId: "s", generation: 1 }],
+      ["protocolUnsubscribe", undefined],
+    ]) {
+      await assert.rejects(api[fn](bad), TypeError, `${fn} ${JSON.stringify(bad)?.slice(0, 80)}`);
+    }
+    assert.equal(invoked.length, 3);
+  });
+
+  it("hands push listeners the payload only, never the IPC event, and lets them go", () => {
+    const { exposed, listeners } = loadPreload();
+    const api = exposed.superbotDesktop;
+    const got = [];
+    const off = api.onProtocolEvent((...args) => got.push(args));
+    const offLifecycle = api.onProtocolLifecycle((...args) => got.push(args));
+    assert.deepEqual(listeners.map(([c]) => c), [PUSH.event, PUSH.lifecycle]);
+    const event = { sender: { invoke: () => {} }, ports: [] };
+    for (const [, fn] of listeners) fn(event, { generation: 1 });
+    assert.deepEqual(got, [[{ generation: 1 }], [{ generation: 1 }]]);
+    off();
+    offLifecycle();
+    assert.equal(listeners.length, 0);
+    assert.throws(() => api.onProtocolEvent("not a function"), TypeError);
   });
 });
