@@ -1,0 +1,832 @@
+{
+  "gate": "C4",
+  "name": "Candidate gate",
+  "schemaVersion": 1,
+  "adr": "docs/adr/0392-candidate-gate.md",
+  "runbook": "docs/ops/candidate-gate.md",
+  "flag": "daily_briefing_v1",
+  "cohort": "internal",
+  "requirements": {
+    "M1": "One writer per thread: sends are idempotent, and every window replays to the same mirror.",
+    "M2": "A Draft edited in two places ends in an explicit conflict and recovers; nothing is overwritten.",
+    "M3": "Read Markers only move forward.",
+    "M4": "One decision wins a Review Card; every other window closes it.",
+    "M5": "Sign-out purges the session's state, and an account switch never shows another account's.",
+    "connect-source": "A reader connects their own Microsoft 365 inbox, read-only, through Microsoft's consent page.",
+    "schedule-routine": "The reader sets the Daily Briefing's time and time zone.",
+    "briefing-run": "A due Routine runs and its cited briefing shows in the reader's private thread.",
+    "review-approval": "A Review Card shows what it asks, and an Approval decides it once.",
+    "pause-stop-disconnect": "The reader pauses and resumes, turns the briefing off, and disconnects the inbox.",
+    "sign-out-purge": "Signing out ends the session and leaves nothing of it behind.",
+    "enable": "Turning daily_briefing_v1 on for the internal cohort turns the pilot on, and nothing else.",
+    "rollback": "Turning it off turns the pilot off with no corruption, stuck approvals, leaked sessions or broken surfaces, and stopping still works."
+  },
+  "groups": {
+    "mirror": [
+      "M1",
+      "M2",
+      "M3",
+      "M4",
+      "M5"
+    ],
+    "journey": [
+      "connect-source",
+      "schedule-routine",
+      "briefing-run",
+      "review-approval",
+      "pause-stop-disconnect",
+      "sign-out-purge"
+    ],
+    "rehearsal": [
+      "enable",
+      "rollback"
+    ]
+  },
+  "suites": {
+    "botd": {
+      "runtime": "libtest",
+      "runs": "cargo test --locked --bin botd -- protocol:: briefing:: daily_routine:: source::http_tests checkpoint_http_tests::signing_out_ends_that_session_and_its_streams_only"
+    },
+    "rehearsal": {
+      "runtime": "libtest",
+      "runs": "cargo test --locked --bin botd -- --exact candidate_http_tests::rehearsal_the_internal_cohort_enables_and_rolls_back_cleanly"
+    },
+    "client": {
+      "runtime": "jest",
+      "runs": "apps/client: npx jest --ci --json src/__tests__/protocol"
+    },
+    "electron": {
+      "runtime": "node",
+      "runs": "apps/client: node --test --test-reporter=../../protocol/checkpoints/candidate-node-reporter.mjs electron/transport.test.mjs electron/sessions.test.mjs electron/desktop.test.mjs"
+    },
+    "apple": {
+      "runtime": "xunit",
+      "runs": "swift test --disable-xctest --xunit-output, for apps/apple's BotAPI, BotStore, BotSync and BotFeatures"
+    },
+    "c2-parity": {
+      "runtime": "libtest",
+      "runs": "cargo test --locked --test protocol_contracts -- --ignored --exact every_runtime_covered_every_fixture"
+    }
+  },
+  "upstream": {
+    "C2": {
+      "suite": "c2-parity",
+      "test": "every_runtime_covered_every_fixture",
+      "adr": "docs/adr/0368-protocol-contract-gate.md"
+    },
+    "C3": {
+      "report": "c3/report.json",
+      "adr": "docs/adr/0380-entra-checkpoint.md"
+    }
+  },
+  "surfaces": {
+    "server": {
+      "client": "botd",
+      "runner": "Linux",
+      "proofs": {
+        "M1": [
+          {
+            "suite": "botd",
+            "test": "protocol::chat_http_tests::m1_replays_on_four_windows"
+          },
+          {
+            "conformance": "rust",
+            "fixture": "m1-history-merge.json"
+          },
+          {
+            "conformance": "rust",
+            "fixture": "m1-stream-mid-join.json"
+          }
+        ],
+        "M2": [
+          {
+            "suite": "botd",
+            "test": "protocol::drafts_http_tests::m2_replays_on_two_windows"
+          },
+          {
+            "conformance": "rust",
+            "fixture": "m2-draft-sync-conflict.json"
+          }
+        ],
+        "M3": [
+          {
+            "suite": "botd",
+            "test": "protocol::read_http_tests::m3_replays"
+          },
+          {
+            "conformance": "rust",
+            "fixture": "m3-read-markers-forward-only.json"
+          }
+        ],
+        "M4": [
+          {
+            "suite": "botd",
+            "test": "protocol::decisions_http_tests::the_first_decision_from_any_device_wins_and_closes_every_window"
+          },
+          {
+            "suite": "botd",
+            "test": "protocol::decisions_http_tests::many_devices_racing_many_times_never_double_decide"
+          },
+          {
+            "conformance": "rust",
+            "fixture": "m4-first-decision-wins.json"
+          }
+        ],
+        "M5": [
+          {
+            "suite": "botd",
+            "test": "protocol::replay_http_tests::m5_replays"
+          },
+          {
+            "suite": "botd",
+            "test": "protocol::replay_http_tests::only_signed_in_people_read_their_own_mirror"
+          },
+          {
+            "suite": "botd",
+            "test": "protocol::replay_http_tests::an_open_stream_closes_when_its_session_ends"
+          },
+          {
+            "conformance": "rust",
+            "fixture": "m5-isolation.json"
+          }
+        ],
+        "connect-source": [
+          {
+            "suite": "botd",
+            "test": "source::http_tests::a_reader_connects_their_own_inbox_read_only_and_the_tokens_are_sealed"
+          },
+          {
+            "suite": "botd",
+            "test": "source::http_tests::connecting_and_reading_need_the_daily_briefing_flag_but_disconnecting_never_does"
+          },
+          {
+            "suite": "rehearsal",
+            "test": "candidate_http_tests::rehearsal_the_internal_cohort_enables_and_rolls_back_cleanly"
+          }
+        ],
+        "schedule-routine": [
+          {
+            "suite": "botd",
+            "test": "daily_routine::http_tests::a_reader_sets_pauses_resumes_and_removes_their_routine"
+          },
+          {
+            "suite": "rehearsal",
+            "test": "candidate_http_tests::rehearsal_the_internal_cohort_enables_and_rolls_back_cleanly"
+          }
+        ],
+        "briefing-run": [
+          {
+            "suite": "botd",
+            "test": "briefing::tests::a_due_routine_delivers_a_cited_briefing_to_the_private_thread"
+          },
+          {
+            "suite": "rehearsal",
+            "test": "candidate_http_tests::rehearsal_the_internal_cohort_enables_and_rolls_back_cleanly"
+          }
+        ],
+        "review-approval": [
+          {
+            "suite": "botd",
+            "test": "protocol::decisions_http_tests::a_decision_must_name_what_it_reviewed_with_a_live_challenge_from_this_session"
+          },
+          {
+            "suite": "rehearsal",
+            "test": "candidate_http_tests::rehearsal_the_internal_cohort_enables_and_rolls_back_cleanly"
+          }
+        ],
+        "pause-stop-disconnect": [
+          {
+            "suite": "botd",
+            "test": "daily_routine::http_tests::a_reader_sets_pauses_resumes_and_removes_their_routine"
+          },
+          {
+            "suite": "botd",
+            "test": "source::http_tests::disconnecting_deletes_the_tokens_once_and_erasure_does_too"
+          },
+          {
+            "suite": "rehearsal",
+            "test": "candidate_http_tests::rehearsal_the_internal_cohort_enables_and_rolls_back_cleanly"
+          }
+        ],
+        "sign-out-purge": [
+          {
+            "suite": "botd",
+            "test": "checkpoint_http_tests::signing_out_ends_that_session_and_its_streams_only"
+          },
+          {
+            "suite": "botd",
+            "test": "protocol::replay_http_tests::an_open_stream_closes_when_its_session_ends"
+          },
+          {
+            "suite": "rehearsal",
+            "test": "candidate_http_tests::rehearsal_the_internal_cohort_enables_and_rolls_back_cleanly"
+          }
+        ],
+        "enable": [
+          {
+            "suite": "botd",
+            "test": "protocol::cohort_http_tests::enable_disable_and_rollback_are_audited_in_order"
+          },
+          {
+            "suite": "rehearsal",
+            "test": "candidate_http_tests::rehearsal_the_internal_cohort_enables_and_rolls_back_cleanly"
+          },
+          {
+            "conformance": "rust",
+            "fixture": "q20-cohort-flag.json"
+          }
+        ],
+        "rollback": [
+          {
+            "suite": "botd",
+            "test": "protocol::cohort_http_tests::enable_disable_and_rollback_are_audited_in_order"
+          },
+          {
+            "suite": "rehearsal",
+            "test": "candidate_http_tests::rehearsal_the_internal_cohort_enables_and_rolls_back_cleanly"
+          },
+          {
+            "conformance": "rust",
+            "fixture": "q20-cohort-flag.json"
+          }
+        ]
+      }
+    },
+    "windows": {
+      "client": "apps/client in Electron's main process and renderer",
+      "runner": "Linux, Node 20",
+      "proofs": {
+        "M1": [
+          {
+            "suite": "client",
+            "test": "the mirror replays every canonical fixture (ADR 0383) > electron, one read per step, LF > m1-history-merge.json: every window ends with the expected mirror"
+          },
+          {
+            "suite": "client",
+            "test": "the mirror replays every canonical fixture (ADR 0383) > electron, one read per step, LF > m1-stream-mid-join.json: every window ends with the expected mirror"
+          },
+          {
+            "suite": "client",
+            "test": "M1 mid-stream reconstruction, step by step (ADR 0383) > electron: a mid-join keeps the prefix, ignores the repeat, breaks at the hole and heals from the refetch"
+          },
+          {
+            "suite": "client",
+            "test": "the composer, two Windows windows (ADR 0386, M2) > sends once when the answer is lost and the retry carries the same ID and body"
+          },
+          {
+            "conformance": "typescript",
+            "fixture": "m1-history-merge.json"
+          },
+          {
+            "conformance": "typescript",
+            "fixture": "m1-stream-mid-join.json"
+          }
+        ],
+        "M2": [
+          {
+            "suite": "client",
+            "test": "the composer, two Windows windows (ADR 0386, M2) > never overwrites newer text: a dirty window gets an explicit conflict, and Keep mine saves over it"
+          },
+          {
+            "suite": "client",
+            "test": "the canonical traces with the composer driving the window, electron (ADR 0386) > M2: follows the other device, saves and sends with the trace's IDs, then follows the kept text"
+          },
+          {
+            "conformance": "typescript",
+            "fixture": "m2-draft-sync-conflict.json"
+          }
+        ],
+        "M3": [
+          {
+            "suite": "client",
+            "test": "Read Markers and unread counts, two Windows windows (ADR 0386, M3) > never moves back: a late read of an older message is a no-op and the newer marker stands"
+          },
+          {
+            "suite": "client",
+            "test": "the canonical traces with the composer driving the window, electron (ADR 0386) > M3: reads through the newest message with the trace's ID and ends with the phone's marker"
+          },
+          {
+            "conformance": "typescript",
+            "fixture": "m3-read-markers-forward-only.json"
+          }
+        ],
+        "M4": [
+          {
+            "suite": "client",
+            "test": "review cards, electron (ADR 0387) > the first decision wins (M4) > lets exactly one of two simultaneous decisions win, and both converge"
+          },
+          {
+            "suite": "client",
+            "test": "M4 through the review cards, electron (ADR 0387) > decides first where the trace does, refuses the late ones itself, and converges every window"
+          },
+          {
+            "conformance": "typescript",
+            "fixture": "m4-first-decision-wins.json"
+          }
+        ],
+        "M5": [
+          {
+            "suite": "client",
+            "test": "the mirror sync loop, electron (ADR 0383) > refuses another account's snapshot without a session change, and keeps nothing"
+          },
+          {
+            "suite": "client",
+            "test": "a window's session ends with what it typed (ADR 0386) > electron: switching account drops unsaved text instead of saving it for the new account"
+          },
+          {
+            "conformance": "typescript",
+            "fixture": "m5-isolation.json"
+          },
+          {
+            "suite": "electron",
+            "test": "main-process protocol transport (ADR 0375) > switching accounts and Servers ends the other's stream and sends the new one's token"
+          }
+        ],
+        "connect-source": [
+          {
+            "suite": "client",
+            "test": "Daily Briefing, electron (ADR 0390) > setup > opens Microsoft's consent page outside the app and waits until the inbox is connected"
+          },
+          {
+            "suite": "electron",
+            "test": "the main-process transport (ADR 0375) > sends the Daily Briefing's calls to their fixed routes with the session (ADR 0390)"
+          }
+        ],
+        "schedule-routine": [
+          {
+            "suite": "client",
+            "test": "Daily Briefing, electron (ADR 0390) > setup > sets the time and time zone, after checking them"
+          }
+        ],
+        "briefing-run": [
+          {
+            "suite": "client",
+            "test": "Daily Briefing, electron (ADR 0390) > the briefing thread > shows each briefing's coverage, partial reads and what was left out, newest first"
+          }
+        ],
+        "review-approval": [
+          {
+            "suite": "client",
+            "test": "review cards, electron (ADR 0387) > full cards > shows everything a reviewer needs, checked against the digest"
+          },
+          {
+            "suite": "client",
+            "test": "review cards, electron (ADR 0387) > deciding > approves with one command naming what was reviewed"
+          },
+          {
+            "suite": "client",
+            "test": "review cards on Windows (ADR 0387) > sends no credentials from the renderer"
+          }
+        ],
+        "pause-stop-disconnect": [
+          {
+            "suite": "client",
+            "test": "Daily Briefing, electron (ADR 0390) > pause, resume and turning it off > pauses and resumes"
+          },
+          {
+            "suite": "client",
+            "test": "Daily Briefing, electron (ADR 0390) > pause, resume and turning it off > turns it off: the Routine goes and past briefings stay"
+          },
+          {
+            "suite": "client",
+            "test": "Daily Briefing, electron (ADR 0390) > disconnect > revokes the source, forgets resolved links and goes back to step one"
+          }
+        ],
+        "sign-out-purge": [
+          {
+            "suite": "client",
+            "test": "Daily Briefing, electron (ADR 0390) > sessions and versions > clears everything on sign-out, lock and a switch, and drops answers from before"
+          },
+          {
+            "suite": "client",
+            "test": "the mirror sync loop, electron (ADR 0383) > empties the mirror on sign-out and stays empty"
+          },
+          {
+            "suite": "client",
+            "test": "a window's session ends with what it typed (ADR 0386) > electron: a send answered after sign-out lands nowhere"
+          },
+          {
+            "suite": "electron",
+            "test": "main-process sign-in (ADR 0372) > signs out at the Server and leaves nothing on disk after a purge"
+          },
+          {
+            "suite": "electron",
+            "test": "main-process protocol transport (ADR 0375) > signing out or purging closes everything and leaves no session to use"
+          }
+        ],
+        "enable": [
+          {
+            "suite": "client",
+            "test": "Daily Briefing, electron (ADR 0390) > the flag > starts off when the snapshot says so, and appears when an admin turns it on"
+          },
+          {
+            "conformance": "typescript",
+            "fixture": "q20-cohort-flag.json"
+          }
+        ],
+        "rollback": [
+          {
+            "suite": "client",
+            "test": "Daily Briefing, electron (ADR 0390) > the flag > shows setup when on, and hides everything new the moment it turns off, without a reload"
+          },
+          {
+            "suite": "client",
+            "test": "Daily Briefing, electron (ADR 0390) > pause, resume and turning it off > still pauses and disconnects with the flag off, but won't resume"
+          },
+          {
+            "conformance": "typescript",
+            "fixture": "q20-cohort-flag.json"
+          }
+        ]
+      }
+    },
+    "web": {
+      "client": "apps/client in a browser",
+      "runner": "Linux, Node 20",
+      "proofs": {
+        "M1": [
+          {
+            "suite": "client",
+            "test": "the mirror replays every canonical fixture (ADR 0383) > browser, one read per step, LF > m1-history-merge.json: every window ends with the expected mirror"
+          },
+          {
+            "suite": "client",
+            "test": "the mirror replays every canonical fixture (ADR 0383) > browser, one read per step, LF > m1-stream-mid-join.json: every window ends with the expected mirror"
+          },
+          {
+            "suite": "client",
+            "test": "M1 mid-stream reconstruction, step by step (ADR 0383) > browser: a mid-join keeps the prefix, ignores the repeat, breaks at the hole and heals from the refetch"
+          },
+          {
+            "suite": "client",
+            "test": "the composer, two web tabs (ADR 0386, M2) > sends once when the answer is lost and the retry carries the same ID and body"
+          },
+          {
+            "conformance": "typescript",
+            "fixture": "m1-history-merge.json"
+          },
+          {
+            "conformance": "typescript",
+            "fixture": "m1-stream-mid-join.json"
+          }
+        ],
+        "M2": [
+          {
+            "suite": "client",
+            "test": "the composer, two web tabs (ADR 0386, M2) > never overwrites newer text: a dirty window gets an explicit conflict, and Keep mine saves over it"
+          },
+          {
+            "suite": "client",
+            "test": "the canonical traces with the composer driving the window, browser (ADR 0386) > M2: follows the other device, saves and sends with the trace's IDs, then follows the kept text"
+          },
+          {
+            "conformance": "typescript",
+            "fixture": "m2-draft-sync-conflict.json"
+          }
+        ],
+        "M3": [
+          {
+            "suite": "client",
+            "test": "Read Markers and unread counts, two web tabs (ADR 0386, M3) > never moves back: a late read of an older message is a no-op and the newer marker stands"
+          },
+          {
+            "suite": "client",
+            "test": "the canonical traces with the composer driving the window, browser (ADR 0386) > M3: reads through the newest message with the trace's ID and ends with the phone's marker"
+          },
+          {
+            "conformance": "typescript",
+            "fixture": "m3-read-markers-forward-only.json"
+          }
+        ],
+        "M4": [
+          {
+            "suite": "client",
+            "test": "review cards, browser (ADR 0387) > the first decision wins (M4) > lets exactly one of two simultaneous decisions win, and both converge"
+          },
+          {
+            "suite": "client",
+            "test": "M4 through the review cards, browser (ADR 0387) > decides first where the trace does, refuses the late ones itself, and converges every window"
+          },
+          {
+            "conformance": "typescript",
+            "fixture": "m4-first-decision-wins.json"
+          }
+        ],
+        "M5": [
+          {
+            "suite": "client",
+            "test": "the mirror sync loop, browser (ADR 0383) > refuses another account's snapshot without a session change, and keeps nothing"
+          },
+          {
+            "suite": "client",
+            "test": "a window's session ends with what it typed (ADR 0386) > browser: switching account drops unsaved text instead of saving it for the new account"
+          },
+          {
+            "conformance": "typescript",
+            "fixture": "m5-isolation.json"
+          }
+        ],
+        "connect-source": [
+          {
+            "suite": "client",
+            "test": "Daily Briefing, browser (ADR 0390) > setup > opens Microsoft's consent page outside the app and waits until the inbox is connected"
+          }
+        ],
+        "schedule-routine": [
+          {
+            "suite": "client",
+            "test": "Daily Briefing, browser (ADR 0390) > setup > sets the time and time zone, after checking them"
+          }
+        ],
+        "briefing-run": [
+          {
+            "suite": "client",
+            "test": "Daily Briefing, browser (ADR 0390) > the briefing thread > shows each briefing's coverage, partial reads and what was left out, newest first"
+          }
+        ],
+        "review-approval": [
+          {
+            "suite": "client",
+            "test": "review cards, browser (ADR 0387) > full cards > shows everything a reviewer needs, checked against the digest"
+          },
+          {
+            "suite": "client",
+            "test": "review cards, browser (ADR 0387) > deciding > approves with one command naming what was reviewed"
+          },
+          {
+            "suite": "client",
+            "test": "review cards in two browser tabs (ADR 0387) > converges both tabs when one decides, through the shared cookie session"
+          }
+        ],
+        "pause-stop-disconnect": [
+          {
+            "suite": "client",
+            "test": "Daily Briefing, browser (ADR 0390) > pause, resume and turning it off > pauses and resumes"
+          },
+          {
+            "suite": "client",
+            "test": "Daily Briefing, browser (ADR 0390) > pause, resume and turning it off > turns it off: the Routine goes and past briefings stay"
+          },
+          {
+            "suite": "client",
+            "test": "Daily Briefing, browser (ADR 0390) > disconnect > revokes the source, forgets resolved links and goes back to step one"
+          }
+        ],
+        "sign-out-purge": [
+          {
+            "suite": "client",
+            "test": "Daily Briefing, browser (ADR 0390) > sessions and versions > clears everything on sign-out, lock and a switch, and drops answers from before"
+          },
+          {
+            "suite": "client",
+            "test": "the mirror sync loop, browser (ADR 0383) > empties the mirror on sign-out and stays empty"
+          },
+          {
+            "suite": "client",
+            "test": "a window's session ends with what it typed (ADR 0386) > browser: a send answered after sign-out lands nowhere"
+          }
+        ],
+        "enable": [
+          {
+            "suite": "client",
+            "test": "Daily Briefing, browser (ADR 0390) > the flag > starts off when the snapshot says so, and appears when an admin turns it on"
+          },
+          {
+            "conformance": "typescript",
+            "fixture": "q20-cohort-flag.json"
+          }
+        ],
+        "rollback": [
+          {
+            "suite": "client",
+            "test": "Daily Briefing, browser (ADR 0390) > the flag > shows setup when on, and hides everything new the moment it turns off, without a reload"
+          },
+          {
+            "suite": "client",
+            "test": "Daily Briefing, browser (ADR 0390) > pause, resume and turning it off > still pauses and disconnects with the flag off, but won't resume"
+          },
+          {
+            "conformance": "typescript",
+            "fixture": "q20-cohort-flag.json"
+          }
+        ]
+      }
+    },
+    "apple": {
+      "client": "apps/apple's packages, shared by iPhone, iPad and Mac",
+      "runner": "Linux, Swift 6.2",
+      "proofs": {
+        "M1": [
+          {
+            "suite": "apple",
+            "test": "BotStoreTests.MirrorReplayTests/macJoinsMidStreamAndRepairsAHole()"
+          },
+          {
+            "suite": "apple",
+            "test": "BotStoreTests.MirrorReplayTests/iPhoneReconstructsTheReplyAcrossAReconnect()"
+          },
+          {
+            "suite": "apple",
+            "test": "BotSyncTests.MirrorSyncTests/everyDeviceShowsTheSameThread()"
+          },
+          {
+            "suite": "apple",
+            "test": "BotSyncTests.ComposerSendTests/sendOnce()"
+          },
+          {
+            "conformance": "swift",
+            "fixture": "m1-history-merge.json"
+          },
+          {
+            "conformance": "swift",
+            "fixture": "m1-stream-mid-join.json"
+          }
+        ],
+        "M2": [
+          {
+            "suite": "apple",
+            "test": "BotStoreTests.ThreadComposerTests/staleEditIsAConflict()"
+          },
+          {
+            "suite": "apple",
+            "test": "BotStoreTests.ThreadComposerTests/conflictKeepsBoth()"
+          },
+          {
+            "suite": "apple",
+            "test": "BotSyncTests.ComposerDraftTests/concurrentFirstWrites()"
+          },
+          {
+            "conformance": "swift",
+            "fixture": "m2-draft-sync-conflict.json"
+          }
+        ],
+        "M3": [
+          {
+            "suite": "apple",
+            "test": "BotStoreTests.OutboxReadTests/forwardOnly()"
+          },
+          {
+            "suite": "apple",
+            "test": "BotSyncTests.ComposerReadTests/readsConverge()"
+          },
+          {
+            "conformance": "swift",
+            "fixture": "m3-read-markers-forward-only.json"
+          }
+        ],
+        "M4": [
+          {
+            "suite": "apple",
+            "test": "BotFeaturesTests.ReviewRaceTests/exactlyOneOfManySimultaneousDecisionsWins(devices:)"
+          },
+          {
+            "suite": "apple",
+            "test": "BotFeaturesTests.ReviewRaceTests/replaysTheM4Fixture()"
+          },
+          {
+            "conformance": "swift",
+            "fixture": "m4-first-decision-wins.json"
+          }
+        ],
+        "M5": [
+          {
+            "suite": "apple",
+            "test": "BotStoreTests.MirrorReplayTests/isolationHoldsInOneSharedStore()"
+          },
+          {
+            "suite": "apple",
+            "test": "BotSyncTests.MirrorHubTests/switchingAccountsMovesTheWindow()"
+          },
+          {
+            "suite": "apple",
+            "test": "BotFeaturesTests.ComposerEdgeTests/anAccountSwitchedAwayFromLeavesNothingCached()"
+          },
+          {
+            "conformance": "swift",
+            "fixture": "m5-isolation.json"
+          }
+        ],
+        "connect-source": [
+          {
+            "suite": "apple",
+            "test": "BotFeaturesTests.BriefingModelTests/connectingOpensOnlyMicrosoftsConsentPage()"
+          },
+          {
+            "suite": "apple",
+            "test": "BotAPITests.BriefingClientTests/eachActionUsesItsRoute()"
+          }
+        ],
+        "schedule-routine": [
+          {
+            "suite": "apple",
+            "test": "BotFeaturesTests.BriefingModelTests/savingTheScheduleStartsTheBriefing()"
+          },
+          {
+            "suite": "apple",
+            "test": "BotAPITests.BriefingClientTests/settingTheRoutineSendsTimeAndZone()"
+          }
+        ],
+        "briefing-run": [
+          {
+            "suite": "apple",
+            "test": "BotFeaturesTests.BriefingModelTests/theMirrorCarriesTheFlagAndTheLatestBriefing()"
+          },
+          {
+            "suite": "apple",
+            "test": "BotFeaturesTests.BriefingCoverageTests/theLatestBriefingSaysWhatItCovers()"
+          },
+          {
+            "suite": "apple",
+            "test": "BotFeaturesTests.BriefingCoverageTests/theNewestRunIsReported()"
+          }
+        ],
+        "review-approval": [
+          {
+            "suite": "apple",
+            "test": "BotFeaturesTests.ReviewDeskTests/approveSendsTheFixtureChallengeAndDecisionExactly()"
+          },
+          {
+            "suite": "apple",
+            "test": "BotFeaturesTests.CardPresentationTests/readyOnlyWhenUnlockedLiveOpenUnexpiredAndReviewable()"
+          }
+        ],
+        "pause-stop-disconnect": [
+          {
+            "suite": "apple",
+            "test": "BotFeaturesTests.BriefingModelTests/pausingAndResuming()"
+          },
+          {
+            "suite": "apple",
+            "test": "BotFeaturesTests.BriefingModelTests/disconnectingForgetsTheInboxAndTheSchedule()"
+          }
+        ],
+        "sign-out-purge": [
+          {
+            "suite": "apple",
+            "test": "BotFeaturesTests.BriefingModelTests/purgingForgetsEverything()"
+          },
+          {
+            "suite": "apple",
+            "test": "BotFeaturesTests.AccountPurgeTests/signingOutOfOneAccountRemovesOnlyIt()"
+          },
+          {
+            "suite": "apple",
+            "test": "BotSyncTests.MirrorHubTests/signingOutPurgesOnlyThatAccount()"
+          },
+          {
+            "suite": "apple",
+            "test": "BotFeaturesTests.MirrorSessionsTests/signingOutOfAServerDeletesOnlyItsMirrors()"
+          }
+        ],
+        "enable": [
+          {
+            "suite": "apple",
+            "test": "BotFeaturesTests.BriefingModelTests/nothingShowsOrLoadsUntilTheFlagIsKnown()"
+          },
+          {
+            "suite": "apple",
+            "test": "BotFeaturesTests.BriefingModelTests/theMirrorCarriesTheFlagAndTheLatestBriefing()"
+          },
+          {
+            "conformance": "swift",
+            "fixture": "q20-cohort-flag.json"
+          }
+        ],
+        "rollback": [
+          {
+            "suite": "apple",
+            "test": "BotFeaturesTests.BriefingModelTests/turningOffKeepsOnlyTheWaysToStop()"
+          },
+          {
+            "suite": "apple",
+            "test": "BotFeaturesTests.BriefingModelTests/botdSayingTheWorkflowIsOffTurnsItOff()"
+          },
+          {
+            "suite": "apple",
+            "test": "BotFeaturesTests.BriefingModelTests/anOlderRevisionCantTurnTheFlagBack()"
+          },
+          {
+            "suite": "apple",
+            "test": "BotFeaturesTests.BriefingModelTests/pausingWorksWithTheWorkflowOffButResumingDoesnt()"
+          },
+          {
+            "suite": "apple",
+            "test": "BotFeaturesTests.BriefingModelTests/disconnectingWorksWithTheWorkflowOffAndThenHides()"
+          },
+          {
+            "conformance": "swift",
+            "fixture": "q20-cohort-flag.json"
+          }
+        ]
+      }
+    }
+  },
+  "signOff": [
+    "The Mac app, signed and notarized, and the iPhone app from TestFlight each run the journey on a real device (C1's Mac runner covers the Mac build).",
+    "The packaged Windows app runs the journey on a real Windows machine.",
+    "The internal cohort's real Entra tenant signs in, and a real Microsoft 365 inbox connects read-only and gets one briefing.",
+    "A real APNs alert reaches an iPhone for a Review Card, and the decision closes it on every device.",
+    "The rehearsal, on the real Server: enable for the internal cohort, then roll back, then check the audit log shows both with their reasons.",
+    "The release owner records this bundle's commit, attaches it, and approves enabling daily_briefing_v1 for the internal cohort."
+  ]
+}

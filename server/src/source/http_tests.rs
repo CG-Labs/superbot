@@ -17,19 +17,19 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-const TID: &str = "11111111-2222-3333-4444-555555555555";
-const ANA: &str = "aaaaaaaa-0000-0000-0000-000000000001";
+pub(crate) const TID: &str = "11111111-2222-3333-4444-555555555555";
+pub(crate) const ANA: &str = "aaaaaaaa-0000-0000-0000-000000000001";
 const BO: &str = "bbbbbbbb-0000-0000-0000-000000000002";
 const CY: &str = "cccccccc-0000-0000-0000-000000000003";
 const DY: &str = "dddddddd-0000-0000-0000-000000000004";
-const REDIRECT: &str = "https://bots.example.com/api/sources/m365/callback";
+pub(crate) const REDIRECT: &str = "https://bots.example.com/api/sources/m365/callback";
 /// 2026-12-20T07:00:00Z.
 const T0: i64 = 1_797_750_000_000;
 const MIN: i64 = 60_000;
 
 /// Microsoft, as far as botd sees it.
 #[derive(Default)]
-struct Fake {
+pub(crate) struct Fake {
     s: Mutex<World>,
     /// When set, the next token request waits: `entered` fires as it arrives, and it is
     /// answered only once `release` fires, with Microsoft's state as it is then.
@@ -200,7 +200,7 @@ impl Fake {
     }
 
     /// The reader consents at Microsoft: a code for this challenge, mailbox and grant.
-    fn approve(&self, challenge: &str, mailbox: &str, scopes: &str) -> String {
+    pub(crate) fn approve(&self, challenge: &str, mailbox: &str, scopes: &str) -> String {
         self.with(|s| {
             s.n += 1;
             let code = format!("code-{}", s.n);
@@ -209,7 +209,7 @@ impl Fake {
         })
     }
 
-    fn deliver(&self, mailbox: &str, id: &str, received: i64, subject: &str) {
+    pub(crate) fn deliver(&self, mailbox: &str, id: &str, received: i64, subject: &str) {
         let m = json!({
             "id": id,
             "receivedDateTime": at(received),
@@ -232,14 +232,31 @@ struct Pilot {
     fake: Arc<Fake>,
 }
 
-const READ_ONLY: &str = "openid profile email offline_access https://graph.microsoft.com/Mail.Read https://graph.microsoft.com/User.Read";
+pub(crate) const READ_ONLY: &str = "openid profile email offline_access https://graph.microsoft.com/Mail.Read https://graph.microsoft.com/User.Read";
+
+/// An in-memory Microsoft whose access tokens last an hour, installed as `app`'s source.
+pub(crate) fn install_microsoft(app: &crate::runner::App) -> Arc<Fake> {
+    let fake = microsoft();
+    reinstall_microsoft(app, &fake);
+    fake
+}
+
+/// An in-memory Microsoft whose access tokens last an hour.
+pub(crate) fn microsoft() -> Arc<Fake> {
+    let fake = Arc::new(Fake::default());
+    fake.with(|s| s.expires_in = 3600);
+    fake
+}
+
+/// The same Microsoft as `app`'s source again: botd after a restart.
+pub(crate) fn reinstall_microsoft(app: &crate::runner::App, fake: &Arc<Fake>) {
+    let settings = Settings { client_id: "app".into(), client_secret: Secret::new("shh"), tenant: "organizations".into(), redirect_uri: REDIRECT.into() };
+    app.sources.set_m365(M365::new(settings, fake.clone()));
+}
 
 async fn pilot() -> Pilot {
     let (port, app, admin, key) = serve_app().await;
-    let fake = Arc::new(Fake::default());
-    fake.with(|s| s.expires_in = 3600);
-    let settings = Settings { client_id: "app".into(), client_secret: Secret::new("shh"), tenant: "organizations".into(), redirect_uri: REDIRECT.into() };
-    app.sources.set_m365(M365::new(settings, fake.clone()));
+    let fake = install_microsoft(&app);
     let (code, body) =
         call(port, "PUT", &format!("/api/admin/cohorts/pilot_a/workflows/{}", crate::protocol::cohort::DAILY_BRIEFING), &admin, &json!({ "enabled": true, "reason": "R12 pilot" }).to_string()).await;
     assert_eq!(code, 200, "{body}");
