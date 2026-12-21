@@ -53,6 +53,7 @@ public actor MirrorSync {
     private var lease: MirrorStore.Lease?
     private var gate: SyncGate
     private var reachedLive = false
+    private var halted = false
     private var retryHint: Duration?
     private var watchers: [Int: AsyncStream<SyncPhase>.Continuation] = [:]
     private var nextWatcher = 0
@@ -111,17 +112,23 @@ public actor MirrorSync {
     /// until it ends. One at a time: ``run(policy:)`` calls it in a loop.
     public func connect() async -> Ending {
         reachedLive = false
+        halted = false
+        if case .frozen(.updateRequired) = gate.phase { disconnect() }
         do {
-            let ending = try await stream()
-            disconnect()
-            return ending
+            return finish(try await stream())
         } catch let stop as Stop {
-            disconnect()
-            return stop.ending
+            return finish(stop.ending)
         } catch {
-            disconnect()
-            return .unavailable("\(error)")
+            return finish(.unavailable("\(error)"))
         }
+    }
+
+    /// Turns actions off at once, such as when the app locks, and ignores whatever the current
+    /// connection still reports until the next ``connect()``. The caller cancels the task
+    /// running it.
+    public func halt() {
+        if case .frozen(.updateRequired) = gate.phase {} else { disconnect() }
+        halted = true
     }
 
     private func stream() async throws -> Ending {
@@ -289,7 +296,7 @@ public actor MirrorSync {
 
     private func currentLease() async -> MirrorStore.Lease {
         if let lease { return lease }
-        let taken = await store.lease(partition)
+        let taken = await store.takeOver(partition)
         lease = taken
         return taken
     }
@@ -298,7 +305,16 @@ public actor MirrorSync {
         signal(.disconnect)
     }
 
+    /// Ends one connection. An update-required phase stays, so windows keep saying what to
+    /// update, until the next ``connect()``.
+    private func finish(_ ending: Ending) -> Ending {
+        if case .updateRequired = ending { return ending }
+        disconnect()
+        return ending
+    }
+
     private func signal(_ signal: SyncSignal) {
+        guard !halted else { return }
         let before = gate.phase
         gate.apply(signal)
         if case .live = gate.phase { reachedLive = true }

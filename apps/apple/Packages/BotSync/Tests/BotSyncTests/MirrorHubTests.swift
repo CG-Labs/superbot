@@ -148,4 +148,100 @@ actor Latch {
         #expect(await hub.running.isEmpty)
         #expect(persistence.partitions.isEmpty)
     }
+
+    /// Locking turns actions off at once and stops the stream; unlocking resumes from the
+    /// cursor.
+    @Test func lockingTurnsActionsOffAndUnlockingResumes() async throws {
+        let snapshot = try Fixtures.json(try Wire.snapshot(server: "srv_alpha", account: "acct_alice"))
+        let caughtUp = try Fixtures.sse([Wire.caughtUp(seq: 10)])
+        let server = ScriptedBotd([
+            .init(method: "GET", route: "/api/v1/snapshot", cursor: nil) { ScriptedBotd.response(status: 200, json: snapshot) },
+            .init(method: "GET", route: "/api/v1/events", cursor: "cur_ep_1_10") { ScriptedBotd.openStream(caughtUp) },
+            .init(method: "GET", route: "/api/v1/events", cursor: "cur_ep_1_10") { ScriptedBotd.openStream(caughtUp) },
+        ])
+        let hub = hub([alice: server])
+        let sync = await hub.attach(UUID(), to: alice)
+        await eventually("Alice is live") { await sync.allowsActions }
+
+        await hub.pause()
+        #expect(await !sync.allowsActions)
+        #expect(await sync.phase == .disconnected)
+        #expect(await hub.running.isEmpty)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await sync.phase == .disconnected, "the stopped stream reports nothing more")
+
+        await hub.resume()
+        await eventually("Alice is live again") { await sync.allowsActions }
+        #expect(server.sent.count == 3, "one snapshot, then the stream resumed from the cursor")
+    }
+
+    /// A stream stopped for an update stays stopped, still saying what to update, until the
+    /// user asks to reconnect.
+    @Test func aRequiredUpdateWaitsForAnExplicitReconnect() async throws {
+        let body = #"{"code":"update_required","error":"update","serverVersion":"1.1","clientVersion":"1.0","direction":"client_older","action":"update_client","readOnlyFormats":[]}"#
+        let server = ScriptedBotd([
+            .init(method: "GET", route: "/api/v1/snapshot", cursor: nil) { ScriptedBotd.response(status: 426, json: body) },
+        ])
+        let hub = hub([alice: server])
+        let sync = await hub.attach(UUID(), to: alice)
+        await eventually("the stream stopped") { await hub.running.isEmpty }
+        await hub.resume()
+        #expect(await hub.running.isEmpty)
+        guard case .frozen(.updateRequired) = await sync.phase else {
+            Issue.record("an unlock doesn't clear what to update")
+            return
+        }
+        #expect(server.sent.count == 1)
+
+        await hub.reconnect(alice)
+        await eventually("the reconnect reached botd") { server.sent.count == 2 }
+        await eventually("the guidance cleared") { await sync.phase == .disconnected }
+    }
+
+    /// A purge whose records can't be deleted hides them and keeps retrying until they're gone.
+    @Test func anUndeletedPurgeIsRetried() async throws {
+        let persistence = FlakyPersistence()
+        let hub = hub([alice: try botd(account: "acct_alice")], persistence: persistence)
+        let sync = await hub.attach(UUID(), to: alice)
+        await eventually("Alice is live") { await sync.allowsActions }
+
+        persistence.failRemoves = true
+        await #expect(throws: MirrorError.self) { try await hub.purge(.partition(alice)) }
+        #expect(await hub.store.mirror(for: alice) == nil)
+        #expect(persistence.inner.partitions == [alice])
+        persistence.failRemoves = false
+        await eventually("the retry deleted Alice's record") { persistence.inner.partitions.isEmpty }
+        #expect(await !hub.store.hasUnremovedPurges)
+    }
+
+    /// A window that leaves and comes back gets a new engine; the old one, still finishing its
+    /// snapshot, can't overwrite what the new one wrote.
+    @Test func aDetachedEngineCantOverwriteItsReplacement() async throws {
+        let persistence = InMemoryMirrorPersistence()
+        let latch = Latch()
+        let stale = try Fixtures.json(try Wire.snapshot(server: "srv_alpha", account: "acct_alice"))
+        let fresh = try Fixtures.json(try Wire.snapshot(server: "srv_alpha", account: "acct_alice", head: "20"))
+        let caughtUp = try Fixtures.sse([Wire.caughtUp(seq: 20)])
+        let server = ScriptedBotd([
+            .init(method: "GET", route: "/api/v1/snapshot", cursor: nil) {
+                await latch.wait()
+                return ScriptedBotd.response(status: 200, json: stale)
+            },
+            .init(method: "GET", route: "/api/v1/snapshot", cursor: nil) { ScriptedBotd.response(status: 200, json: fresh) },
+            .init(method: "GET", route: "/api/v1/events", cursor: "cur_ep_1_20") { ScriptedBotd.openStream(caughtUp) },
+        ])
+        let hub = hub([alice: server], persistence: persistence)
+        let first = UUID()
+        let old = await hub.attach(first, to: alice)
+        await eventually("the first snapshot was requested") { server.sent.count == 1 }
+        await hub.detach(first)
+        let replacement = await hub.attach(UUID(), to: alice)
+        #expect(old !== replacement)
+        await eventually("the replacement is live") { await replacement.allowsActions }
+
+        await latch.release()
+        await eventually("the old engine gave up") { await old.phase == .disconnected }
+        #expect(await hub.store.mirror(for: alice)?.sequence == 20)
+        #expect(await MirrorStore(persistence: persistence).mirror(for: alice)?.sequence == 20)
+    }
 }

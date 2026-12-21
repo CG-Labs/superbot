@@ -4,17 +4,23 @@ import BotStore
 import Foundation
 import Testing
 
-/// A persistence that fails writes on demand.
+/// A persistence that fails writes or deletes on demand.
 final class FlakyPersistence: MirrorPersistence, @unchecked Sendable {
     struct WriteFailed: Error {}
 
     let inner = InMemoryMirrorPersistence()
     private let lock = NSLock()
     private var failing = false
+    private var failingRemoves = false
 
     var failWrites: Bool {
         get { lock.withLock { failing } }
         set { lock.withLock { failing = newValue } }
+    }
+
+    var failRemoves: Bool {
+        get { lock.withLock { failingRemoves } }
+        set { lock.withLock { failingRemoves = newValue } }
     }
 
     func read(_ partition: Partition) throws -> Data? { try inner.read(partition) }
@@ -24,7 +30,10 @@ final class FlakyPersistence: MirrorPersistence, @unchecked Sendable {
         try inner.write(record, for: partition)
     }
 
-    func remove(_ scope: MirrorScope) throws { try inner.remove(scope) }
+    func remove(_ scope: MirrorScope) throws {
+        if failRemoves { throw WriteFailed() }
+        try inner.remove(scope)
+    }
 }
 
 /// The M1 mid-stream join, driven end to end through ``MirrorSync`` against a scripted botd:
@@ -238,6 +247,71 @@ final class FlakyPersistence: MirrorPersistence, @unchecked Sendable {
             return
         }
         #expect(botd.sent.count == 1)
+    }
+
+    /// An update-required ending, from a `426` or a stream record, keeps the phase so windows
+    /// keep saying what to update; only the next connect clears it.
+    @Test func aRequiredUpdateKeepsItsGuidanceUntilAReconnect() async throws {
+        let body = #"{"code":"update_required","error":"update","serverVersion":"1.1","clientVersion":"1.0","direction":"client_older","action":"update_client","readOnlyFormats":[]}"#
+        let record = try #require(try JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any])
+        let snapshot = try Fixtures.json(try Wire.snapshot())
+        let stream = try Fixtures.sse([Wire.caughtUp(seq: 10), ["event": "update_required", "data": record]])
+        let scripts: [[ScriptedBotd.Exchange]] = [
+            [.init(method: "GET", route: "/api/v1/snapshot", cursor: nil) { ScriptedBotd.response(status: 426, json: body) }],
+            [
+                .init(method: "GET", route: "/api/v1/snapshot", cursor: nil) { ScriptedBotd.response(status: 200, json: snapshot) },
+                .init(method: "GET", route: "/api/v1/events", cursor: "cur_ep_1_10") { ScriptedBotd.openStream(stream) },
+            ],
+        ]
+        for script in scripts {
+            let sync = engine(ScriptedBotd(script), store: MirrorStore(persistence: InMemoryMirrorPersistence()))
+            guard case .updateRequired = await sync.run(policy: .immediate),
+                case .frozen(.updateRequired) = await sync.phase
+            else {
+                Issue.record("windows keep saying what to update")
+                continue
+            }
+            guard case .unauthorized = await sync.connect() else {
+                Issue.record("the reconnect reached botd")
+                continue
+            }
+            #expect(await sync.phase == .disconnected)
+        }
+    }
+
+    /// An engine that was replaced while its snapshot was on its way can't overwrite what its
+    /// replacement wrote.
+    @Test func aReplacedEngineCantOverwriteItsReplacement() async throws {
+        let persistence = InMemoryMirrorPersistence()
+        let store = MirrorStore(persistence: persistence)
+        let latch = Latch()
+        let stale = try Fixtures.json(try Wire.snapshot())
+        let fresh = try Fixtures.json(try Wire.snapshot(head: "20"))
+        let caughtUp = try Fixtures.sse([Wire.caughtUp(seq: 20)])
+        let oldBotd = ScriptedBotd([
+            .init(method: "GET", route: "/api/v1/snapshot", cursor: nil) {
+                await latch.wait()
+                return ScriptedBotd.response(status: 200, json: stale)
+            },
+        ], label: "old")
+        let newBotd = ScriptedBotd([
+            .init(method: "GET", route: "/api/v1/snapshot", cursor: nil) { ScriptedBotd.response(status: 200, json: fresh) },
+            .init(method: "GET", route: "/api/v1/events", cursor: "cur_ep_1_20") { ScriptedBotd.openStream(caughtUp) },
+        ], label: "new")
+
+        let old = engine(oldBotd, store: store)
+        let oldRun = Task { await old.connect() }
+        await eventually("the old snapshot was requested") { oldBotd.sent.count == 1 }
+        let replacement = engine(newBotd, store: store)
+        let newRun = Task { await replacement.connect() }
+        await eventually("the replacement is live") { await replacement.allowsActions }
+
+        await latch.release()
+        #expect(await oldRun.value == .purged)
+        #expect(await store.mirror(for: partition)?.sequence == 20)
+        #expect(await MirrorStore(persistence: persistence).mirror(for: partition)?.sequence == 20)
+        #expect(await replacement.allowsActions)
+        newRun.cancel()
     }
 
     @Test func aLockedAppStopsWithoutARequest() async throws {

@@ -6,6 +6,9 @@ import Foundation
 /// two windows on one Account never hold two streams or two copies. A window that switches
 /// Account detaches from one partition and attaches to another; the last window to leave stops
 /// that partition's stream, and its stored mirror stays for next time. Signing out purges.
+///
+/// Each new engine takes over its partition's lease, so an engine that was stopped but is still
+/// finishing a snapshot or commit can't overwrite what its replacement wrote.
 public actor MirrorHub {
     /// Opens a client for a partition's current session.
     public typealias Connector = @Sendable (Partition) async throws -> BotClient
@@ -13,6 +16,10 @@ public actor MirrorHub {
     private struct Engine {
         let sync: MirrorSync
         var task: Task<MirrorSync.Ending, Never>?
+        /// A cancelled run that may still be finishing. The next run waits for it, so one
+        /// engine never runs twice at once.
+        var draining: Task<MirrorSync.Ending, Never>?
+        var run = 0
         var windows: Set<UUID>
     }
 
@@ -21,6 +28,8 @@ public actor MirrorHub {
     private let policy: RetryPolicy
     private var engines: [Partition: Engine] = [:]
     private var windows: [UUID: Partition] = [:]
+    private var runs = 0
+    private var purgeRetry: Task<Void, Never>?
 
     public init(store: MirrorStore, policy: RetryPolicy = .standard, connector: @escaping Connector) {
         self.store = store
@@ -37,7 +46,7 @@ public actor MirrorHub {
             detach(window)
         }
         windows[window] = partition
-        var engine = engines[partition] ?? Engine(sync: makeSync(for: partition), task: nil, windows: [])
+        var engine = engines[partition] ?? Engine(sync: makeSync(for: partition), windows: [])
         engine.windows.insert(window)
         engines[partition] = engine
         start(partition)
@@ -56,25 +65,51 @@ public actor MirrorHub {
         }
     }
 
+    /// Stops every stream and turns actions off at once, such as when the app locks. Windows
+    /// stay attached; ``resume()`` restarts the streams.
+    public func pause() async {
+        for (partition, var engine) in engines {
+            guard let task = engine.task else { continue }
+            task.cancel()
+            engine.task = nil
+            engine.draining = task
+            engines[partition] = engine
+        }
+        for engine in engines.values { await engine.sync.halt() }
+    }
+
     /// Restarts every stopped stream that windows still show, such as after an unlock or a
-    /// fresh sign-in.
-    public func resume() {
-        for partition in engines.keys { start(partition) }
+    /// fresh sign-in. A stream that stopped for an update stays stopped until ``reconnect(_:)``.
+    public func resume() async {
+        for (partition, engine) in engines where engine.task == nil {
+            if case .frozen(.updateRequired) = await engine.sync.phase { continue }
+            start(partition)
+        }
+    }
+
+    /// Restarts the partition's stream whatever stopped it, such as when the user asks to try
+    /// again after an update.
+    public func reconnect(_ partition: Partition) {
+        start(partition)
     }
 
     /// Deletes every mirror the scope covers and stops their streams. The store is purged
     /// first, so a write still on its way is refused rather than resurrecting the Account.
     /// Windows stay attached and see no mirror until they move or the Account signs in again.
+    /// If the stored records can't be deleted, the store hides them and the hub keeps retrying.
     public func purge(_ scope: MirrorScope) async throws(MirrorError) {
         defer {
-            for (partition, var engine) in engines where scope.covers(partition) {
+            for (partition, engine) in engines where scope.covers(partition) {
                 engine.task?.cancel()
-                engine.task = nil
-                engine = Engine(sync: makeSync(for: partition), task: nil, windows: engine.windows)
-                engines[partition] = engine
+                engines[partition] = Engine(sync: makeSync(for: partition), windows: engine.windows)
             }
         }
-        try await store.purge(scope)
+        do {
+            try await store.purge(scope)
+        } catch {
+            retryPurgesLater()
+            throw error
+        }
     }
 
     /// The partitions with a running stream.
@@ -95,17 +130,43 @@ public actor MirrorHub {
         guard var engine = engines[partition], engine.task == nil else { return }
         let sync = engine.sync
         let policy = self.policy
+        let previous = engine.draining
+        runs += 1
+        let run = runs
         engine.task = Task { [weak self] in
-            let ending = await sync.run(policy: policy)
-            await self?.stopped(partition, sync)
+            _ = await previous?.value
+            let ending = Task.isCancelled ? .cancelled : await sync.run(policy: policy)
+            await self?.stopped(partition, run: run)
             return ending
         }
+        engine.draining = nil
+        engine.run = run
         engines[partition] = engine
     }
 
-    private func stopped(_ partition: Partition, _ sync: MirrorSync) {
-        guard var engine = engines[partition], engine.sync === sync else { return }
+    private func stopped(_ partition: Partition, run: Int) {
+        guard var engine = engines[partition], engine.run == run else { return }
         engine.task = nil
         engines[partition] = engine
+    }
+
+    private func retryPurgesLater() {
+        guard purgeRetry == nil else { return }
+        let store = self.store
+        let policy = self.policy
+        purgeRetry = Task { [weak self] in
+            var attempt = 1
+            while await store.hasUnremovedPurges {
+                do { try await policy.sleep(policy.delay(attempt: attempt)) } catch { break }
+                try? await store.retryPurges()
+                attempt += 1
+            }
+            await self?.purgeRetried()
+        }
+    }
+
+    private func purgeRetried() async {
+        purgeRetry = nil
+        if await store.hasUnremovedPurges { retryPurgesLater() }
     }
 }
