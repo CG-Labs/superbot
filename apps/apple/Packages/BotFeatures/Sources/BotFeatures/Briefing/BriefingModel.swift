@@ -230,6 +230,7 @@ public struct BriefingState: Equatable, Sendable {
             return hasSomethingToStop ? .enabled : .disabled("Nothing is connected.")
         case .openSource:
             guard flag == .on else { return flagOff }
+            guard !readOnly else { return update }
             return source.isConnected ? .enabled : .disabled("Connect your inbox to open originals.")
         }
     }
@@ -330,10 +331,12 @@ public final class BriefingModel {
     public func refresh() async {
         guard state.flag != .unknown, state.availability(.refresh).isEnabled else { return }
         guard
-            let (sources, status) = await perform(
+            let (sources, status) = await performInSteps(
                 .refreshing,
-                { service, token throws(BotAPIError) in
-                    (try await service.sources(token: token), try await service.routine(token: token))
+                { service, token, proceed throws(BotAPIError) in
+                    let sources = try await service.sources(token: token)
+                    try await proceed()
+                    return (sources, try await service.routine(token: token))
                 })
         else { return }
         apply(sources: sources)
@@ -355,7 +358,9 @@ public final class BriefingModel {
                 .problem, "The Server sent a sign-in link that isn't Microsoft's, so nothing was opened.")
             return .untrustedLink
         }
-        guard started == generation, state.lock == .unlocked else { return .refused(state.availability(.connect)) }
+        guard started == generation, state.lock == .unlocked, !state.readOnly else {
+            return .refused(state.availability(.connect))
+        }
         state.source = .awaitingConsent(consent)
         state.notice = BriefingNotice(.info, "Finish connecting in your browser, then come back here.")
         guard await opener.open(url), started == generation else {
@@ -409,14 +414,19 @@ public final class BriefingModel {
     public func disconnect() async {
         guard state.availability(.disconnect).isEnabled else { return }
         let started = generation
-        guard let removedRoutine = await perform(.disconnecting, { service, token throws(BotAPIError) -> Bool in
-            _ = try await service.disconnect(token: token)
-            do {
-                return try await service.removeRoutine(token: token)
-            } catch {
-                return false
-            }
-        }) else { return }
+        guard
+            let removedRoutine = await performInSteps(
+                .disconnecting,
+                { service, token, proceed throws(BotAPIError) -> Bool in
+                    _ = try await service.disconnect(token: token)
+                    try await proceed()
+                    do {
+                        return try await service.removeRoutine(token: token)
+                    } catch {
+                        return false
+                    }
+                })
+        else { return }
         guard started == generation else { return }
         state.source = state.source == .unconfigured ? .unconfigured : .disconnected
         state.routine = nil
@@ -448,7 +458,7 @@ public final class BriefingModel {
             state.notice = BriefingNotice(.info, "The original of “\(citation.label)” isn't available.")
             return .unavailable
         }
-        guard started == generation, state.lock == .unlocked else {
+        guard started == generation, state.lock == .unlocked, !state.readOnly else {
             return .refused(state.availability(.openSource))
         }
         guard await opener.open(url) else {
@@ -537,6 +547,18 @@ public final class BriefingModel {
         _ activity: BriefingActivity,
         _ request: @escaping @Sendable (any BriefingService, String) async throws(BotAPIError) -> Answer
     ) async -> Answer? {
+        await performInSteps(activity) { service, token, _ throws(BotAPIError) in try await request(service, token) }
+    }
+
+    /// Like `perform`, for requests that send more than once: `proceed` throws unless the model
+    /// is still unlocked on the same generation, so a lock stops the next request from going out.
+    private func performInSteps<Answer: Sendable>(
+        _ activity: BriefingActivity,
+        _ request:
+            @escaping @Sendable (
+                any BriefingService, String, _ proceed: @Sendable () async throws(BotAPIError) -> Void
+            ) async throws(BotAPIError) -> Answer
+    ) async -> Answer? {
         guard let service, let sessions else {
             state.notice = BriefingNotice(.problem, "This build doesn't connect to Servers yet.")
             return nil
@@ -545,16 +567,23 @@ public final class BriefingModel {
         state.activity = activity
         defer { if started == generation { state.activity = nil } }
         let partition = self.partition
+        let proceed: @Sendable () async throws(BotAPIError) -> Void = { [weak self] () async throws(BotAPIError) in
+            guard await self?.isCurrent(started) == true else { throw .cancelled }
+        }
         do throws(BotAPIError) {
             let token = try await sessions.token(for: partition)
             guard started == generation else { return nil }
-            let answer = try await request(service, token)
+            let answer = try await request(service, token, proceed)
             guard started == generation else { return nil }
             return answer
         } catch {
             if started == generation { handle(error) }
             return nil
         }
+    }
+
+    private func isCurrent(_ started: Int) -> Bool {
+        started == generation && state.lock == .unlocked
     }
 
     private func handle(_ error: BotAPIError) {

@@ -289,6 +289,34 @@ extension FakeSessions: BriefingSessionSource {}
         #expect(!model.state.readOnly)
     }
 
+    static let update = UpdateRequired(
+        serverVersion: ProtocolVersion(major: 1, minor: 1), clientVersion: .current, direction: .clientOlder,
+        route: .updateClient, origin: .response(path: "/api/v1/snapshot"))
+
+    @Test func anOldAppOpensNoSources() async throws {
+        let model = try await withBriefing()
+        await botd.set(link: SourceMessageLink(ref: "src_one", state: .available, link: Briefings.outlook))
+        model.phaseChanged(.frozen(.updateRequired(Self.update)))
+        let citation = try #require(model.state.digest?.citations.first)
+        await botd.clearCalls()
+        #expect(await model.open(citation) == .refused(.disabled("Update the app to change your briefing.")))
+        #expect(await botd.calls.isEmpty)
+        #expect(links.urls.isEmpty)
+    }
+
+    @Test func turningReadOnlyWhileBotdAnswersDropsTheLink() async throws {
+        let model = try await withBriefing()
+        await botd.set(link: SourceMessageLink(ref: "src_one", state: .available, link: Briefings.outlook))
+        await botd.hold(.resolve)
+        let citation = try #require(model.state.digest?.citations.first)
+        let opening = Task { await model.open(citation) }
+        try await eventually { await botd.waiting == 1 }
+        model.phaseChanged(.frozen(.updateRequired(Self.update)))
+        await botd.release(.resolve)
+        #expect(await opening.value == .refused(.disabled("Update the app to change your briefing.")))
+        #expect(links.urls.isEmpty)
+    }
+
     // MARK: Disconnect
 
     @Test func disconnectingForgetsTheInboxAndTheSchedule() async throws {
@@ -304,6 +332,31 @@ extension FakeSessions: BriefingSessionSource {}
         #expect(await botd.routine == nil)
         #expect(model.state.availability(.openSource) == .disabled("Connect your inbox to open originals."))
         #expect(model.state.setupStep == .connectInbox)
+    }
+
+    @Test func lockingMidDisconnectSendsNothingMore() async throws {
+        let model = try await loaded(routine: Briefings.routine())
+        await botd.clearCalls()
+        await botd.hold(.disconnect)
+        let disconnecting = Task { await model.disconnect() }
+        try await eventually { await botd.waiting == 1 }
+        model.lockChanged(.locked)
+        await botd.release(.disconnect)
+        await disconnecting.value
+        #expect(await botd.calls == [.disconnect])
+        #expect(await botd.routine != nil)
+    }
+
+    @Test func lockingMidRefreshSendsNothingMore() async throws {
+        let model = try await loaded(routine: Briefings.routine())
+        await botd.clearCalls()
+        await botd.hold(.sources)
+        let refreshing = Task { await model.refresh() }
+        try await eventually { await botd.waiting == 1 }
+        model.lockChanged(.locked)
+        await botd.release(.sources)
+        await refreshing.value
+        #expect(await botd.calls == [.sources])
     }
 
     @Test func disconnectingWorksWithTheWorkflowOffAndThenHides() async throws {

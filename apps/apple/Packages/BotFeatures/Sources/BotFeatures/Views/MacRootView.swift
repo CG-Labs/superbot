@@ -58,6 +58,7 @@ public struct MacRootView: View {
         } detail: {
             if let briefing, window.showsBriefing(briefingVisible: briefingVisible) {
                 NavigationStack { BriefingView(model: briefing) }
+                    .id(briefing.partition)
             } else {
                 ContentUnavailableView(
                     "No thread selected",

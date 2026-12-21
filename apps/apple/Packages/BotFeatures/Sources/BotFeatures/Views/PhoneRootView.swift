@@ -27,6 +27,7 @@ public struct PhoneRootView: View {
                 .tag(PhoneTab.chats)
             if let briefing, briefingVisible {
                 NavigationStack { BriefingView(model: briefing) }
+                    .id(briefing.partition)
                     .tabItem { Label("Briefing", systemImage: "sun.horizon") }
                     .tag(PhoneTab.briefing)
             }

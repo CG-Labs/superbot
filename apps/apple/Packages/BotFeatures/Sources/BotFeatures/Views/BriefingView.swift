@@ -92,17 +92,21 @@ struct BriefingView: View {
             }
             if order.contains(.time) {
                 Section {
+                    let timeMetadata = state.accessibility(.time, time: pickedTime, timezone: zone)
+                    let zoneMetadata = state.accessibility(.timezone, time: pickedTime, timezone: zone)
                     DatePicker("Briefing time", selection: $time, displayedComponents: .hourAndMinute)
                         .focused($focus, equals: .time)
                         .accessibilityFocused($accessibilityFocus, equals: .time)
-                        .briefingAccessibility(state.accessibility(.time, time: pickedTime, timezone: zone))
+                        .disabled(!timeMetadata.isEnabled)
+                        .briefingAccessibility(timeMetadata)
                     Picker("Time zone", selection: $zone) {
                         ForEach(BriefingForm.zones(including: zone), id: \.self) { name in
                             Text(verbatim: name).tag(name)
                         }
                     }
                     .focused($focus, equals: .timezone)
-                    .briefingAccessibility(state.accessibility(.timezone, time: pickedTime, timezone: zone))
+                    .disabled(!zoneMetadata.isEnabled)
+                    .briefingAccessibility(zoneMetadata)
                     control(.saveSchedule, state, title: state.routine == nil ? "Start Daily Briefing" : "Save schedule",
                         systemImage: "clock") {
                         guard let picked = pickedTime else { return }
