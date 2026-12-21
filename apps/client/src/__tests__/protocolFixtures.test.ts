@@ -1,5 +1,5 @@
 // Replays protocol/v1/fixtures through the typed client, the SSE parser and the stream cursor
-// (ADR 0365). The mirror's entities are W6's; here each window's requests, decoded records and
+// (ADR 0365). The mirror's entities are W6's (protocolMirrorFixtures.test.ts); here each window's requests, decoded records and
 // end position (seq, epoch, stale, updateRequired) must match the trace. protocol/v1/conformance.json
 // (ADR 0368) lists every fixture: each negative trace a window can see is refused with the
 // manifest's text, and the rest must replay clean, so the manifest changes when this client
