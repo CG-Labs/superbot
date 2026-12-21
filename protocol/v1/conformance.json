@@ -1,0 +1,261 @@
+{
+  "$comment": "ADR 0368: every fixture, and what each runtime must do with it. Canonical traces replay in every runtime. A negative trace is either refused, with text the runtime's failure must contain (Rust: the check it names), or \"unseen\": one window can't see that rule broken, so the trace must replay clean there.",
+  "protocolVersion": "1.0",
+  "runtimes": [
+    "rust",
+    "swift",
+    "typescript"
+  ],
+  "canonical": {
+    "m1-history-merge.json": "M1",
+    "m1-stream-mid-join.json": "M1",
+    "m2-draft-sync-conflict.json": "M2",
+    "m3-read-markers-forward-only.json": "M3",
+    "m4-first-decision-wins.json": "M4",
+    "m5-isolation.json": "M5",
+    "q20-cohort-flag.json": "Q20",
+    "q21-version-mismatch.json": "Q21"
+  },
+  "invalid": {
+    "challenge-for-another-revision.json": {
+      "violates": "challenge",
+      "rust": {
+        "refuses": "challenge"
+      },
+      "swift": "unseen",
+      "typescript": "unseen"
+    },
+    "challenge-kept-after-lock.json": {
+      "violates": "challenge",
+      "rust": {
+        "refuses": "challenge"
+      },
+      "swift": "unseen",
+      "typescript": "unseen"
+    },
+    "command-id-leaks.json": {
+      "violates": "isolation",
+      "rust": {
+        "refuses": "isolation"
+      },
+      "swift": "unseen",
+      "typescript": "unseen"
+    },
+    "command-id-reused.json": {
+      "violates": "commands",
+      "rust": {
+        "refuses": "commands"
+      },
+      "swift": "unseen",
+      "typescript": "unseen"
+    },
+    "decision-before-replay-ends.json": {
+      "violates": "live_actions",
+      "rust": {
+        "refuses": "live_actions"
+      },
+      "swift": "unseen",
+      "typescript": "unseen"
+    },
+    "delta-contradicts-final.json": {
+      "violates": "delta_consistency",
+      "rust": {
+        "refuses": "delta_consistency"
+      },
+      "swift": "unseen",
+      "typescript": "unseen"
+    },
+    "delta-with-id.json": {
+      "violates": "schema",
+      "rust": {
+        "refuses": "schema"
+      },
+      "swift": {
+        "refuses": "malformedStream(\"delta records carry no id"
+      },
+      "typescript": {
+        "refuses": "malformed record: delta: only commit records carry an id"
+      }
+    },
+    "foreign-cursor-accepted.json": {
+      "violates": "isolation",
+      "rust": {
+        "refuses": "isolation"
+      },
+      "swift": {
+        "refuses": "a live window resumes exactly where it applied"
+      },
+      "typescript": {
+        "refuses": "resumed at cur_alice_11, but the cursor says cur_bob_31"
+      }
+    },
+    "forged-challenge-accepted.json": {
+      "violates": "challenge",
+      "rust": {
+        "refuses": "challenge"
+      },
+      "swift": "unseen",
+      "typescript": "unseen"
+    },
+    "forked-log.json": {
+      "violates": "one_log",
+      "rust": {
+        "refuses": "one_log"
+      },
+      "swift": "unseen",
+      "typescript": "unseen"
+    },
+    "gap-in-log.json": {
+      "violates": "one_log",
+      "rust": {
+        "refuses": "one_log"
+      },
+      "swift": {
+        "refuses": "malformedStream(\"commit 44 does not follow 42\")"
+      },
+      "typescript": {
+        "refuses": "malformed record: commit: commit.seq doesn't follow commit.prev"
+      }
+    },
+    "history-past-its-cut.json": {
+      "violates": "history",
+      "rust": {
+        "refuses": "history"
+      },
+      "swift": "unseen",
+      "typescript": "unseen"
+    },
+    "mirror-mismatch.json": {
+      "violates": "mirror",
+      "rust": {
+        "refuses": "mirror"
+      },
+      "swift": "unseen",
+      "typescript": "unseen"
+    },
+    "mismatch-served.json": {
+      "violates": "version_gate",
+      "rust": {
+        "refuses": "version_gate"
+      },
+      "swift": {
+        "refuses": "Origin.response(path: \"/api/v1/snapshot\")"
+      },
+      "typescript": {
+        "refuses": "200 read as update_required"
+      }
+    },
+    "pending-receipt-without-commit.json": {
+      "violates": "receipt_without_commit",
+      "rust": {
+        "refuses": "receipt_without_commit"
+      },
+      "swift": "unseen",
+      "typescript": "unseen"
+    },
+    "read-marker-backwards.json": {
+      "violates": "read_forward_only",
+      "rust": {
+        "refuses": "read_forward_only"
+      },
+      "swift": "unseen",
+      "typescript": "unseen"
+    },
+    "read-noop-moves-marker.json": {
+      "violates": "read_forward_only",
+      "rust": {
+        "refuses": "read_forward_only"
+      },
+      "swift": "unseen",
+      "typescript": "unseen"
+    },
+    "receipt-without-commit.json": {
+      "violates": "receipt_without_commit",
+      "rust": {
+        "refuses": "receipt_without_commit"
+      },
+      "swift": "unseen",
+      "typescript": "unseen"
+    },
+    "record-after-foreign-cursor.json": {
+      "violates": "stream",
+      "rust": {
+        "refuses": "stream"
+      },
+      "swift": {
+        "refuses": "records arrive on no open stream"
+      },
+      "typescript": {
+        "refuses": "records for a window without an open stream"
+      }
+    },
+    "second-decision-commits.json": {
+      "violates": "first_decision_wins",
+      "rust": {
+        "refuses": "first_decision_wins"
+      },
+      "swift": "unseen",
+      "typescript": "unseen"
+    },
+    "send-keeps-draft.json": {
+      "violates": "send_consumes_draft",
+      "rust": {
+        "refuses": "send_consumes_draft"
+      },
+      "swift": "unseen",
+      "typescript": "unseen"
+    },
+    "seq-as-number.json": {
+      "violates": "schema",
+      "rust": {
+        "refuses": "schema"
+      },
+      "swift": {
+        "refuses": "malformedStream(\"caught_up record: typeMismatch"
+      },
+      "typescript": {
+        "refuses": "malformed record: caught_up: caught_up.seq is not a string"
+      }
+    },
+    "stale-draft-save-accepted.json": {
+      "violates": "draft_revisions",
+      "rust": {
+        "refuses": "draft_revisions"
+      },
+      "swift": "unseen",
+      "typescript": "unseen"
+    },
+    "unknown-change-kind.json": {
+      "violates": "schema",
+      "rust": {
+        "refuses": "schema"
+      },
+      "swift": {
+        "refuses": "malformedStream(\"commit record: keyNotFound"
+      },
+      "typescript": {
+        "refuses": "malformed record: commit: commit.changes[0].kind is not one of"
+      }
+    },
+    "wrong-digest.json": {
+      "violates": "card_digest",
+      "rust": {
+        "refuses": "card_digest"
+      },
+      "swift": "unseen",
+      "typescript": "unseen"
+    },
+    "wrong-update-action.json": {
+      "violates": "version_gate",
+      "rust": {
+        "refuses": "version_gate"
+      },
+      "swift": {
+        "refuses": "malformedResponse(\"compatibility.action doesn"
+      },
+      "typescript": {
+        "refuses": "200 read as invalid_response (compatibility.action doesn't fit client_newer)"
+      }
+    }
+  }
+}

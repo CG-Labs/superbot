@@ -251,6 +251,8 @@ Locked by the owner on 20 Dec 2026 ([product decisions](product-decisions.md)): 
 
 **A3 Sign-in done** ([ADR 0371](adr/0371-apple-sign-in-keychain-and-app-lock.md)): the Apple apps' `BotAuth` signs in through `ASWebAuthenticationSession` and R4's exchange with PKCE `S256`, a per-attempt state and a strictly checked callback, keeps sessions in the Keychain per Server and Account (this device only, never synced), locks without signing out, binds each window's client to one partition, and signs out by revoking on botd and purging every local trace. Tested on Linux against a fake botd and an in-memory Keychain; the screens wire it in A4.
 
+**C2 Contracts done** ([ADR 0368](adr/0368-protocol-contract-gate.md)): the `protocol` workflow and `protocol/v1/check.sh` fail on drift between `openapi.yaml` and the pinned Swift and TypeScript bindings, replay every canonical and negative fixture through Rust, Swift and TypeScript, and check that each runtime covered every fixture listed in `protocol/v1/conformance.json` with the outcome it names.
+
 ---
 
 ## Deployment & hosting
