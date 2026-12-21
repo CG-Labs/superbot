@@ -8,7 +8,7 @@ import fs from "fs";
 import path from "path";
 import { CardReview, cardDigest } from "../protocol/review";
 import type { Card } from "../protocol/schema";
-import { makeRig, MODES, settle, type Mode, type Req, type Rig } from "../testing/mirrorRigs";
+import { makeRig, MODES, settle, type Req, type Rig } from "../testing/mirrorRigs";
 
 const FIXTURES = path.resolve(__dirname, "../../../../protocol/v1/fixtures");
 
@@ -150,7 +150,8 @@ for (const mode of MODES) {
               const before = w.rig.requests.length;
               expect(await w.review.decide(body.cardId, body.optionId)).toBe("refused");
               expect(w.rig.requests.length).toBe(before);
-              const { protocolVersion: _, ...unversioned } = body;
+              const unversioned: Json = { ...body };
+              delete unversioned.protocolVersion;
               const res = await w.rig.client()!.command(unversioned as never);
               expect([where, res.kind, res.status]).toEqual([where, "rejected", 409]);
               seen.push(`${w.name} refused ${body.cardId}`);

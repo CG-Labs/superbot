@@ -348,6 +348,31 @@ for (const mode of MODES) {
         expect(new Set(decides(w.rig).map((r) => (r.body as Record<string, string>).commandId))).toEqual(new Set(["cmd_web_0001"]));
       });
 
+      it("learns the win was its own when the stream closes the card before a lost answer is found", async () => {
+        const w = await windowOn(botd, "web", mode);
+        await w.review.unlock("card_rpt");
+        botd.fault("web", (r) => r.path === "/api/v1/commands", "lose");
+        botd.fault("web", (r) => r.path.startsWith("/api/v1/commands/"), "lose");
+        expect(await w.review.decide("card_rpt", "approve")).toBe("unknown");
+        await settle();
+        expect(cardOf(w)).toMatchObject({ status: "approved", phase: "done", decidedHere: null, canUnlock: false, canDecide: false });
+        expect(await w.review.recover("card_rpt")).toBe("committed");
+        expect(cardOf(w)).toMatchObject({ status: "approved", decidedHere: true });
+        expect(decides(w.rig)).toHaveLength(1);
+      });
+
+      for (const [status, kind, result] of [
+        [403, "forbidden", "forbidden"],
+        [404, "unavailable", "unavailable"],
+      ] as const) {
+        it(`says why botd refused a review with ${status}`, async () => {
+          const w = await windowOn(botd, "web", mode);
+          botd.override = (_n, req) => (req.path.endsWith("/challenges") ? { status, body: { code: kind, error: "No." } } : undefined);
+          expect(await w.review.unlock("card_rpt")).toBe(result);
+          expect(cardOf(w)).toMatchObject({ phase: "locked", canDecide: false, notice: { kind } });
+        });
+      }
+
       it("shuts the version gate on a 426", async () => {
         const w = await windowOn(botd, "web", mode);
         await w.review.unlock("card_rpt");
