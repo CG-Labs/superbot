@@ -294,7 +294,6 @@ export class DraftComposer {
   reconcile(state: MirrorState): void {
     if (!state.scope) return;
     const before = this.cached;
-    this.deliver(state);
     const server = state.drafts.get(this.threadId) ?? EMPTY_DRAFT(this.threadId);
     if (this.consuming !== null && compareCounters(server.rev, this.consuming) > 0) this.consuming = null;
     if (!this.base) {
@@ -329,6 +328,8 @@ export class DraftComposer {
         this.cancelTimer();
       }
     }
+    // Only now: a send's entry tells its own consumed revision apart from another window's.
+    this.deliver(state);
     this.cached = null;
     this.schedule();
     if (!before || !sameView(before, this.view)) this.emit();
@@ -482,8 +483,13 @@ export class DraftComposer {
         this.save = null;
         this.refused = true;
         break;
+      case "update_required":
+        // Q21: the text stays here, and nothing more is sent until the versions match.
+        this.save = null;
+        this.ctx.sync.commandUpdateRequired(out.body);
+        break;
       default:
-        // pending (the stream shows the outcome), update_required, unauthorized, superseded.
+        // pending (the stream shows the outcome), unauthorized, superseded.
         this.save = null;
     }
     this.reconcile(this.ctx.sync.state);
@@ -540,6 +546,7 @@ export class DraftComposer {
       case "refused":
         return this.failSend(o, "refused");
       case "update_required":
+        this.ctx.sync.commandUpdateRequired(out.body);
         return this.failSend(o, "update_required");
       case "unauthorized":
         return this.failSend(o, "signed_out");

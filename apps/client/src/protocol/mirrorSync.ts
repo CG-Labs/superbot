@@ -227,6 +227,12 @@ export class MirrorSync {
     return this.client();
   }
 
+  /** A command or lookup answered `426`: the same gate (Q21) as any request of the mirror's own. */
+  commandUpdateRequired(body: UpdateRequired | null): void {
+    if (this.disposed || !this.client()) return;
+    this.shutGate(body);
+  }
+
   /** Runs the loop: snapshot, stream, reconnect, resnapshot; restarted on every new session. */
   start(): void {
     if (this.disposed) return;

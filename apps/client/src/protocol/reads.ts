@@ -142,6 +142,7 @@ export class ReadTracker {
       return;
     }
     t.out = undefined;
+    if (res.kind === "update_required") this.ctx.sync.commandUpdateRequired(res.body);
     if (res.kind === "committed" || res.kind === "pending") {
       if (t.acked === undefined || compareCounters(out.seq, t.acked) > 0) t.acked = out.seq;
     }
