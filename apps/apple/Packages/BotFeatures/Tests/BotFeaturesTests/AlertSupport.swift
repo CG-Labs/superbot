@@ -2,6 +2,7 @@ import BotAPI
 import BotAuth
 @testable import BotFeatures
 import Foundation
+import Testing
 
 /// A botd that keeps ADR 0370's registration rules: one Apple device per session; a new token
 /// on the same session is a rotation; the same token from another session moves there; ending
@@ -22,6 +23,9 @@ final class FakePushBotd: APNsRegistrationService, SessionService, @unchecked Se
     private var unreachable = false
     private var apnsOff = false
     private var hangRemovals = false
+    private var holdPuts = false
+    private var holdDiscovery = false
+    private var waiting = 0
 
     init(origin: String, serverID: String) {
         endpoint = try! ServerEndpoint(origin)
@@ -45,6 +49,24 @@ final class FakePushBotd: APNsRegistrationService, SessionService, @unchecked Se
     func setAPNsOff(_ value: Bool) { lock.withLock { apnsOff = value } }
     func setHangRemovals(_ value: Bool) { lock.withLock { hangRemovals = value } }
     func clearCalls() { lock.withLock { log.removeAll() } }
+    /// Registrations and discoveries wait, after taking their session token, until released.
+    func setHoldPuts(_ value: Bool) { lock.withLock { holdPuts = value } }
+    func setHoldDiscovery(_ value: Bool) { lock.withLock { holdDiscovery = value } }
+    /// Requests waiting on a hold right now.
+    var waitingRequests: Int { lock.withLock { waiting } }
+
+    /// The protocol's Server ID, as discovery returns it.
+    func discover() async -> String {
+        await wait { self.holdDiscovery }
+        return serverID
+    }
+
+    private func wait(while held: @escaping () -> Bool) async {
+        guard lock.withLock({ held() }) else { return }
+        lock.withLock { waiting += 1 }
+        while lock.withLock({ held() }) { await Task.yield() }
+        lock.withLock { waiting -= 1 }
+    }
 
     // MARK: APNs registration
 
@@ -58,7 +80,8 @@ final class FakePushBotd: APNsRegistrationService, SessionService, @unchecked Se
     func register(
         _ device: APNsDeviceToken, platform: APNsPlatform, approvals: Bool?, routines: Bool?, token: String
     ) async throws(BotAPIError) -> APNsStatus {
-        try locked { () throws(BotAPIError) -> APNsStatus in
+        await wait { self.holdPuts }
+        return try locked { () throws(BotAPIError) -> APNsStatus in
             try check(token)
             guard !apnsOff else { throw .invalidRequest(message: "APNs is off on this server.") }
             log.append(.put(session: token, device: device.hex))
@@ -182,7 +205,9 @@ struct AlertWorld {
         center = AlertCenter(
             sessions: sessions, store: store, platform: .ios,
             services: { $0.id == acme.endpoint.id ? acme : lab },
-            identify: { endpoint throws(BotAPIError) in endpoint.id == acme.endpoint.id ? acme.serverID : lab.serverID },
+            identify: { endpoint throws(BotAPIError) in
+                endpoint.id == acme.endpoint.id ? await acme.discover() : await lab.discover()
+            },
             holdLimit: holdLimit, removalTimeout: .milliseconds(100), now: { clock.now },
             clearDelivered: { await cleared.record($0) })
     }
@@ -207,4 +232,13 @@ struct AlertWorld {
     {
         AlertPayload(id: "n_1", kind: kind, server: server, thread: thread, action: action)
     }
+}
+
+/// Waits up to two seconds for `condition`.
+func eventually(_ condition: @Sendable () async -> Bool) async throws {
+    for _ in 0..<2000 {
+        if await condition() { return }
+        try await Task.sleep(for: .milliseconds(1))
+    }
+    Issue.record("timed out")
 }

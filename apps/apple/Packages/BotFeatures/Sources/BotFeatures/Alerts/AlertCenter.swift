@@ -83,8 +83,8 @@ public actor AlertCenter {
     private var lockState: LockState = .locked
     /// The latest tap, with the Account its Server mapped to when it was tapped.
     private var pending: (payload: AlertPayload, at: Date, partition: Partition)?
-    /// Bumped whenever an Account is switched away from or signed out, so a registration that
-    /// was in flight then isn't recorded.
+    /// Bumped whenever an Account is opened, switched away from or signed out, so a registration
+    /// that was in flight then isn't recorded.
     private var generations: [Partition: Int] = [:]
     private var reconciling = false
     private var again = false
@@ -156,8 +156,11 @@ public actor AlertCenter {
     public func activate(_ partition: Partition) async {
         await ensureLoaded()
         for other in active where other != partition && other.server == partition.server {
-            generations[other, default: 0] += 1
+            leave(other)
         }
+        // Its session may have been replaced: a registration still in flight was sent with the
+        // old one and mustn't count for the new one.
+        generations[partition, default: 0] += 1
         active.removeAll { $0.server == partition.server }
         active.append(partition)
         sent[partition] = nil
@@ -167,7 +170,7 @@ public actor AlertCenter {
     /// No window shows `partition` any more: it stops getting alerts here.
     public func deactivate(_ partition: Partition) async {
         await ensureLoaded()
-        generations[partition, default: 0] += 1
+        leave(partition)
         active.removeAll { $0 == partition }
         await reconcile()
     }
@@ -176,10 +179,17 @@ public actor AlertCenter {
     public func switchAccount(from old: Partition?, to new: Partition) async {
         await ensureLoaded()
         if let old, old != new {
-            generations[old, default: 0] += 1
+            leave(old)
             active.removeAll { $0 == old }
         }
         await activate(new)
+    }
+
+    /// `partition` stops being open: a registration in flight for it isn't recorded, and a tap
+    /// held for it is dropped, so reopening it before the unlock can't bring the tap back.
+    private func leave(_ partition: Partition) {
+        generations[partition, default: 0] += 1
+        if pending?.partition == partition { pending = nil }
     }
 
     /// What botd has been told, as this device last recorded it.
@@ -405,6 +415,13 @@ public actor AlertCenter {
                         throw BotAPIError.malformedResponse("discovery named an unusable Server ID")
                     }
                     serverID = valid
+                }
+                // Discovery waited on the network: the app may have locked, or the Account
+                // changed, meanwhile.
+                guard lockState == .unlocked, deviceToken == device else { return }
+                guard generation == generations[partition, default: 0], active.contains(partition) else {
+                    again = true
+                    continue
                 }
                 _ = try await services(endpoint).register(
                     device, platform: platform, approvals: nil, routines: nil, token: token)

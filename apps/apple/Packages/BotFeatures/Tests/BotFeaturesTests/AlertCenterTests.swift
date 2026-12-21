@@ -54,6 +54,52 @@ import Testing
         #expect(world.acme.device(of: "sbs_ada") == nil)
     }
 
+    @Test func aLateResponseForAReplacedSessionDoesntStopTheNewOneRegistering() async throws {
+        let world = AlertWorld()
+        await world.signInAll()
+        await world.center.lockChanged(.unlocked)
+        await world.center.activate(world.ada)
+        world.acme.setHoldPuts(true)
+        let center = world.center
+        let sending = Task { await center.deviceTokenChanged(AlertWorld.first) }
+        try await eventually { world.acme.waitingRequests == 1 }
+
+        world.acme.open("sbs_ada2", for: "acct_1")
+        await world.sessions.set("sbs_ada2", for: world.ada)
+        await center.activate(world.ada)
+        world.acme.setHoldPuts(false)
+        await sending.value
+
+        #expect(world.acme.calls == [
+            .put(session: "sbs_ada", device: AlertWorld.first.hex),
+            .put(session: "sbs_ada2", device: AlertWorld.first.hex),
+        ])
+        #expect(world.acme.device(of: "sbs_ada2") == AlertWorld.first.hex)
+        #expect(world.acme.device(of: "sbs_ada") == nil)
+        #expect(await center.registrations() == [AlertRegistration(partition: world.ada, serverID: "srv_acme")])
+    }
+
+    @Test func lockingDuringDiscoverySendsNothingUntilTheUnlock() async throws {
+        let world = AlertWorld()
+        await world.signInAll()
+        await world.center.lockChanged(.unlocked)
+        await world.center.activate(world.ada)
+        world.acme.setHoldDiscovery(true)
+        let center = world.center
+        let sending = Task { await center.deviceTokenChanged(AlertWorld.first) }
+        try await eventually { world.acme.waitingRequests == 1 }
+
+        await center.lockChanged(.locked)
+        world.acme.setHoldDiscovery(false)
+        await sending.value
+        #expect(world.acme.calls.isEmpty)
+        #expect(await center.registrations().isEmpty)
+
+        await center.lockChanged(.unlocked)
+        #expect(world.acme.calls == [.put(session: "sbs_ada", device: AlertWorld.first.hex)])
+        #expect(await center.registrations() == [AlertRegistration(partition: world.ada, serverID: "srv_acme")])
+    }
+
     @Test func aServerWithAPNsOffRecordsNothingAndIsTriedAgainLater() async throws {
         let world = AlertWorld()
         world.acme.setAPNsOff(true)
@@ -354,14 +400,6 @@ import Testing
         try await manager.unlock(reason: "Unlock")
         #expect(await routes.next()?.partition == world.ada)
     }
-
-    private func eventually(_ condition: @Sendable () async -> Bool) async throws {
-        for _ in 0..<2000 {
-            if await condition() { return }
-            try await Task.sleep(for: .milliseconds(1))
-        }
-        Issue.record("timed out")
-    }
 }
 
 @Suite struct AlertTapTests {
@@ -420,6 +458,25 @@ import Testing
         }
         #expect(route.partition == world.bob)
         #expect(await routes.next()?.partition == world.bob)
+    }
+
+    @Test func switchingAwayAndBackBeforeTheUnlockDropsTheHeldTap() async throws {
+        let world = AlertWorld()
+        await world.ready([world.ada])
+        await world.center.lockChanged(.locked)
+        #expect(await world.center.tapped(world.payload("srv_acme")) == .held)
+        await world.center.switchAccount(from: world.ada, to: world.bob)
+        await world.center.switchAccount(from: world.bob, to: world.ada)
+        #expect(await world.center.lockChanged(.unlocked) == nil)
+    }
+
+    @Test func reopeningTheSameAccountKeepsItsHeldTap() async throws {
+        let world = AlertWorld()
+        await world.ready([world.ada])
+        await world.center.lockChanged(.locked)
+        #expect(await world.center.tapped(world.payload("srv_acme")) == .held)
+        await world.center.activate(world.ada)
+        #expect(await world.center.lockChanged(.unlocked)?.partition == world.ada)
     }
 
     @Test func aTapForAnAccountNoLongerOpenIsDiscarded() async throws {
