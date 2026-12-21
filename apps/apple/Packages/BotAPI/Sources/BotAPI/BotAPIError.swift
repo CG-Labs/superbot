@@ -21,6 +21,24 @@ public enum ResnapshotReason: String, Equatable, Sendable, CaseIterable {
     }
 }
 
+/// Why botd couldn't use the reader's Daily Briefing source (ADR 0374): its `code`.
+public enum SourceProblem: String, Equatable, Sendable, CaseIterable {
+    /// `404`: no inbox is connected.
+    case notConnected = "source_not_connected"
+    /// `409`: Microsoft withdrew the grant; botd deleted the tokens.
+    case revoked = "source_revoked"
+    /// `409`: botd can't open the saved connection.
+    case unreadable = "source_unreadable"
+    /// `409`: the inbox was connected again during the read.
+    case changed = "source_changed"
+    /// `503`: Microsoft is busy.
+    case busy = "source_busy"
+    /// `503`: this Server has no Microsoft 365 source set up.
+    case unconfigured = "source_unavailable"
+    /// `502`: Microsoft answered unexpectedly.
+    case upstream = "source_error"
+}
+
 /// Every way a protocol v1 request can fail. Messages are the Server's own, for display and
 /// logs only: branch on the case. Command rejections (`409`) are answers, not errors; see
 /// ``CommandOutcome``.
@@ -45,6 +63,8 @@ public enum BotAPIError: Error, Equatable, Sendable {
     case invalidTarget(message: String)
     /// `429`: too many failed sign-ins from here. Wait, then sign in again.
     case rateLimited(retryAfterSeconds: Int?, message: String)
+    /// The Daily Briefing's source couldn't be used. Nothing about the inbox is in the message.
+    case source(SourceProblem, retryAfterSeconds: Int?, message: String)
     /// The app is locked, so nothing was sent. Unlock, then retry.
     case locked
     /// A status the contract doesn't list for this request.
