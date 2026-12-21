@@ -10,6 +10,10 @@ describe("pushLink", () => {
     expect(pushLink({ type: "routine", botId: "b1", url: "/home?bot=b1" })).toEqual({ pathname: "/home", params: { bot: "b1" } });
   });
 
+  it("opens home for a ready Daily Briefing, whatever its url says", () => {
+    expect(pushLink({ type: "briefing", url: "https://example.com/phish" })).toEqual({ pathname: "/home" });
+  });
+
   it("opens Team for a request for a team role, whatever its url says", () => {
     expect(pushLink({ type: "role_request", url: "/team" })).toEqual({ pathname: "/team" });
     expect(pushLink({ type: "role_request", url: "https://example.com/phish" })).toEqual({ pathname: "/team" });
