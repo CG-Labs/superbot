@@ -111,6 +111,9 @@ public actor ReviewDesk {
     private let now: @Sendable () -> Date
     private let commandID: @Sendable () -> String
     private var decisions: [String: Decision] = [:]
+    /// Cards a call is deciding right now, held from its first check so two windows tapping at
+    /// once can't both pass the checks while the other is suspended.
+    private var reviewing: Set<String> = []
     private var watchers: [UUID: AsyncStream<[String: Decision]>.Continuation] = [:]
 
     public init(
@@ -153,6 +156,8 @@ public actor ReviewDesk {
     /// this build can't decide it.
     @discardableResult
     public func decide(_ optionID: String, on shown: ReviewCard) async throws(ReviewRefusal) -> Decision {
+        guard reviewing.insert(shown.id).inserted else { throw .inProgress }
+        defer { reviewing.remove(shown.id) }
         if let held = decisions[shown.id] {
             if held.isInFlight { throw .inProgress }
             switch held {

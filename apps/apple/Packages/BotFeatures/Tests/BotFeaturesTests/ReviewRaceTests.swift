@@ -163,6 +163,25 @@ import Testing
         }
     }
 
+    /// Two windows on one device tapping at the same moment send one decision.
+    @Test func simultaneousTapsOnOneDeviceSendOneDecision() async throws {
+        let botd = try FakeBotd(cards: [try ReviewFixtures.approval()])
+        let mac = try await ReviewDevice("mac", botd: botd)
+        try await mac.openWindow()
+        let card = try await mac.review("card_test")
+        let desk = mac.desk
+        @Sendable func tap(_ option: String) async -> ReviewRefusal? {
+            do { _ = try await desk.decide(option, on: card); return nil } catch { return error }
+        }
+        async let left = tap("approve")
+        async let right = tap("deny")
+        let refusals = await [left, right].compactMap(\.self)
+        #expect(refusals.count == 1)
+        #expect(refusals.allSatisfy { [ReviewRefusal.inProgress, .closed].contains($0) })
+        #expect(botd.challenges(from: "mac").count == 1)
+        #expect(botd.decides(from: "mac").count == 1)
+    }
+
     /// Two windows on one device share its desk: a decision in one turns the other's buttons
     /// off before the stream says anything, and both settle on the stream's close.
     @MainActor @Test func windowsOnOneDeviceConvergeAtOnce() async throws {
