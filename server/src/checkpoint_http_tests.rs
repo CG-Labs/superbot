@@ -928,8 +928,16 @@ fn the_manifest_holds_together_and_every_suite_names_what_it_proves() {
             assert!(suite.contains(&format!("\"{i}\"")), "{surface}: {} never records {i}", s["suite"]);
         }
     }
+    let script = std::fs::read_to_string(root.join("protocol/checkpoints/entra.sh")).unwrap();
+    for needle in ["checkpoint_http_tests::harness", "checkpoint_http_tests::every_surface_proved_every_invariant"] {
+        assert!(script.contains(needle), "entra.sh runs {needle}");
+    }
+    for s in surfaces.values() {
+        let stem = std::path::Path::new(s["suite"].as_str().unwrap()).file_stem().unwrap().to_str().unwrap();
+        assert!(script.contains(stem), "entra.sh runs {}", s["suite"]);
+    }
     let workflow = std::fs::read_to_string(root.join(".github/workflows/entra-checkpoint.yml")).unwrap();
-    for needle in ["checkpoint_http_tests::harness", "checkpoint_http_tests::every_surface_proved_every_invariant", "protocol/checkpoints/entra.sh"] {
-        assert!(workflow.contains(needle), "the workflow runs {needle}");
+    for command in ["server", "windows", "web", "apple", "report"] {
+        assert!(workflow.lines().any(|l| l.contains("protocol/checkpoints/entra.sh") && l.trim_end().ends_with(&format!(" {command}"))), "the workflow runs entra.sh {command}");
     }
 }
