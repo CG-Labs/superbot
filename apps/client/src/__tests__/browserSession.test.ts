@@ -256,6 +256,27 @@ describe("BrowserSession: expiry", () => {
     expect(ended).toEqual(["expired"]);
   });
 
+  test("an expiry check botd can't answer is tried again until it can", async () => {
+    jest.useFakeTimers({ doNotFake: ["queueMicrotask", "nextTick", "setImmediate"] });
+    const now = 1_800_000_000_000;
+    jest.setSystemTime(now);
+    const server = new FakeServer();
+    server.endsAt = now + 60_000;
+    server.signIn("ana");
+    const { session, ended, sent } = track(tab(server, "a"));
+    await session.refresh();
+    server.expire();
+    server.intercept = (s) => (s.path === "/api/auth/session" ? respond(503, { code: "unavailable" }) : undefined);
+    await jest.advanceTimersByTimeAsync(61_000);
+    await jest.advanceTimersByTimeAsync(15_000);
+    expect(session.state.status).toBe("signed_in");
+    expect(sent().filter((s) => s.path === "/api/auth/session")).toHaveLength(3);
+    server.intercept = null;
+    await jest.advanceTimersByTimeAsync(30_000);
+    expect(session.state).toEqual({ status: "signed_out", reason: "expired" });
+    expect(ended).toEqual(["expired"]);
+  });
+
   test("a tab that never held a session doesn't tell the others it expired", async () => {
     const server = new FakeServer();
     const hub = new ChannelHub();
@@ -424,6 +445,66 @@ describe("BrowserSession: across tabs", () => {
     expect(ended).toEqual(["switched"]);
   });
 
+  test("a write waiting for its first token isn't sent once that session ends", async () => {
+    const server = new FakeServer();
+    const hub = new ChannelHub();
+    const scope: TabScope = { BroadcastChannel: hub.ctor() };
+    server.signIn("ana");
+    const { session, ended, sent } = track(tab(server, "a", scope));
+    const other = new TabSync(scope, "other");
+    let release: () => void = () => {};
+    server.intercept = (s) => (s.path === "/api/auth/session" && s.init.method === "GET" && !s.init.signal?.aborted ? new Promise((r) => (release = () => r(undefined))) : undefined);
+    const write = session.signOut();
+    await flush();
+    server.intercept = null;
+    server.signIn("bob");
+    other.post("switched");
+    await flush();
+    release();
+    expect(await write).toBe(false);
+    await flush();
+    expect(sent().filter((s) => s.init.method === "DELETE")).toEqual([]);
+    expect(server.cookie).not.toBeNull();
+    expect(session.state).toMatchObject({ status: "signed_in", user: { id: "bob" } });
+    expect(ended).toEqual(["switched"]);
+    other.close();
+  });
+
+  test("an old request's 401 or 404 can't undo a new session of the same account", async () => {
+    const server = new FakeServer();
+    const hub = new ChannelHub();
+    const scope: TabScope = { BroadcastChannel: hub.ctor() };
+    server.signIn("ana");
+    const { session, ended } = track(tab(server, "a", scope));
+    const b = track(tab(server, "b", scope));
+    await Promise.all([session.refresh(), b.session.refresh()]);
+    const stream = await session.events({ cursor: "cur_1_30" });
+    const late: (() => void)[] = [];
+    server.intercept = (s) =>
+      s.path === "/api/v1/capabilities"
+        ? new Promise((r) => late.push(() => r(respond(401, { code: "unauthorized" }))))
+        : s.path === "/api/auth/session" && s.init.method === "GET"
+          ? new Promise((r) => late.push(() => r(respond(404, { code: "not_found" }))))
+          : undefined;
+    const oldRead = session.client.capabilities();
+    const oldRefresh = session.refresh();
+    await flush();
+    server.intercept = null;
+    server.expire();
+    const res = await session.exchange({ code: "sbh_ana", codeVerifier: "v".repeat(43), redirectUri: `${ORIGIN}/app/auth`, state: "s".repeat(22) });
+    expect(res.kind).toBe("ok");
+    late.forEach((f) => f());
+    expect((await oldRead).kind).toBe("unauthorized");
+    await oldRefresh;
+    await flush();
+    expect(session.state).toMatchObject({ status: "signed_in", user: { id: "ana" } });
+    expect((session as unknown as { csrf: string }).csrf).toBe(server.csrfFor(server.cookie!));
+    expect(ended).toEqual([]);
+    expect(stream.kind === "ok" && stream.body.isClosed).toBe(false);
+    expect(b.ended).toEqual(["switched"]);
+    expect(hub.posted.map((m) => (m as { kind: string }).kind)).toEqual(["switched"]);
+  });
+
   test("sign-out still clears this tab when botd can't be reached", async () => {
     const server = new FakeServer();
     server.signIn("ana");
@@ -451,6 +532,22 @@ describe("BrowserSession: across tabs", () => {
     await flush();
     expect(b.ended).toEqual([]);
     await expect(b.session.client.capabilities()).rejects.toThrow(/closed/);
+  });
+});
+
+describe("BrowserSession: its own TabSync", () => {
+  test("closes the TabSync it made, and leaves one it was given open", () => {
+    const made = new BrowserSession({ baseUrl: ORIGIN, pageOrigin: ORIGIN, fetch: async () => respond(404, {}) });
+    const own = (made as unknown as { sync: TabSync }).sync;
+    const close = jest.spyOn(own, "close");
+    made.close();
+    expect(close).toHaveBeenCalled();
+
+    const given = new TabSync({ BroadcastChannel: new ChannelHub().ctor() }, "given");
+    const spy = jest.spyOn(given, "close");
+    new BrowserSession({ baseUrl: ORIGIN, pageOrigin: ORIGIN, fetch: async () => respond(404, {}), sync: given }).close();
+    expect(spy).not.toHaveBeenCalled();
+    given.close();
   });
 });
 

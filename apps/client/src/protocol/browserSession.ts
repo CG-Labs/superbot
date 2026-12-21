@@ -18,6 +18,9 @@ const SESSION_PATH = "/api/auth/session";
 const EXCHANGE_PATH = "/api/auth/session/exchange";
 /** `setTimeout` can't wait longer than this; a longer session is checked again then. */
 const MAX_TIMER_MS = 2_147_483_647;
+/** How soon, and at most how often, an expiry check botd couldn't answer is tried again. */
+const EXPIRY_RETRY_MIN_MS = 15_000;
+const EXPIRY_RETRY_MAX_MS = 300_000;
 
 export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
@@ -68,6 +71,14 @@ export interface SessionReply {
 }
 
 export class SessionError extends Error {}
+
+/** The answer for a request that was never sent because its session ended while it waited. */
+const STALE = new WeakSet<ResponseLike>();
+function stale(): ResponseLike {
+  const res: ResponseLike = { status: 401, body: null, json: async () => ({ code: "unauthorized", error: "The session ended before this request was sent." }) };
+  STALE.add(res);
+  return res;
+}
 
 function id(v: unknown): string | null {
   if (typeof v === "string" && v.length > 0 && v.length <= 256) return v;
@@ -181,12 +192,16 @@ export class BrowserSession {
   readonly origin: string;
   private readonly fetchImpl: BrowserFetch;
   private readonly sync: TabSync | null;
+  private readonly ownsSync: boolean;
   private readonly unsubscribeSync: () => void;
   private readonly now: () => number;
   private st: SessionState = { status: "unknown" };
   /** In memory only: never in `localStorage`, `sessionStorage` or a readable cookie. */
   private csrf: string | null = null;
-  /** Bumped whenever the session ends, so answers to older requests can't touch the new one. */
+  /**
+   * Bumped whenever the session ends or another replaces it, so answers to requests sent for
+   * an older session can't touch the current one.
+   */
   private generation = 0;
   private controller = new AbortController();
   private readonly streams = new Set<EventStream>();
@@ -194,6 +209,7 @@ export class BrowserSession {
   private readonly endListeners = new Set<(reason: SessionEnd) => void>();
   private refreshing: Promise<SessionState> | null = null;
   private expiryTimer: ReturnType<typeof setTimeout> | null = null;
+  private expiryRetryMs = EXPIRY_RETRY_MIN_MS;
   private closed = false;
 
   constructor(opts: BrowserSessionOptions) {
@@ -206,7 +222,8 @@ export class BrowserSession {
     this.fetchImpl = opts.fetch ?? ((url, init) => fetch(url, init) as unknown as Promise<ResponseLike>);
     const fetchLike: FetchLike = (url, init) => this.send(url, init);
     this.client = new ProtocolClient({ baseUrl: origin, fetch: fetchLike, clientBuild: opts.clientBuild, protocolVersion: opts.protocolVersion });
-    this.sync = opts.sync === undefined ? new TabSync() : opts.sync;
+    this.ownsSync = opts.sync === undefined;
+    this.sync = this.ownsSync ? new TabSync() : (opts.sync ?? null);
     this.unsubscribeSync = this.sync?.subscribe((kind) => this.heard(kind)) ?? (() => {});
   }
 
@@ -273,7 +290,7 @@ export class BrowserSession {
     let confirmed = false;
     try {
       const res = await this.send(this.url(SESSION_PATH), { method: "DELETE", headers: { Accept: "application/json" } });
-      confirmed = (res.status >= 200 && res.status < 300) || res.status === 401 || res.status === 404;
+      confirmed = !STALE.has(res) && ((res.status >= 200 && res.status < 300) || res.status === 401 || res.status === 404);
     } catch {
       confirmed = false;
     }
@@ -303,6 +320,7 @@ export class BrowserSession {
     if (this.closed) return;
     this.closed = true;
     this.unsubscribeSync();
+    if (this.ownsSync) this.sync?.close();
     this.clearTimer();
     this.controller.abort();
     for (const s of this.streams) s.close();
@@ -333,21 +351,31 @@ export class BrowserSession {
     this.checkOrigin(url);
     const gen = this.generation;
     const mutating = MUTATING.has(init.method);
-    let token = mutating ? (this.csrf ?? (await this.tokenAfterRefresh())) : null;
+    let token = mutating ? this.csrf : null;
+    if (mutating && !token) {
+      token = await this.tokenAfterRefresh();
+      // The session it was going to write for ended while it waited: don't send it for another.
+      if (gen !== this.generation) return stale();
+    }
+    let sentFor = this.generation;
+    const account = this.st.status === "signed_in" ? this.st.user.id : null;
     let res = await this.raw(url, init, token);
-    if (mutating && res.status === 403 && gen === this.generation) {
+    if (mutating && res.status === 403 && sentFor === this.generation) {
       const settled = await settle(res);
       res = settled.res;
       if (settled.code === "forbidden") {
         const fresh = await this.tokenAfterRefresh(true);
-        if (fresh && fresh !== token && gen === this.generation) {
+        // A newer session of the same account: botd refused the old token before the handler.
+        const same = this.st.status === "signed_in" && this.st.user.id === account;
+        if (fresh && fresh !== token && same) {
           token = fresh;
+          sentFor = this.generation;
           res = await this.raw(url, init, token);
         }
       }
     }
     // Only a tab that held the session tells the others, so a stray old request can't end a newer one.
-    if (res.status === 401 && gen === this.generation && this.guarded(url)) this.end("expired", this.st.status === "signed_in");
+    if (res.status === 401 && sentFor === this.generation && this.guarded(url)) this.end("expired", this.st.status === "signed_in");
     return res;
   }
 
@@ -413,8 +441,16 @@ export class BrowserSession {
   /** A reply for this cookie: the same account keeps its streams; another account is a switch. */
   private take(reply: SessionReply, announce: boolean): Extract<SessionState, { status: "signed_in" }> {
     const prev = this.st;
+    const replaced = prev.status === "signed_in" && prev.sessionId !== reply.sessionId;
     if (prev.status === "signed_in" && prev.user.id !== reply.user.id) this.end("switched", true);
-    else if (announce && !(prev.status === "signed_in" && prev.sessionId === reply.sessionId)) this.sync?.post("switched");
+    else {
+      // Same account, new session: its streams go on, but older requests' answers no longer count.
+      if (replaced) {
+        this.generation++;
+        this.refreshing = null;
+      }
+      if (announce && !(prev.status === "signed_in" && prev.sessionId === reply.sessionId)) this.sync?.post("switched");
+    }
     this.csrf = reply.csrfToken;
     const next = { status: "signed_in" as const, user: reply.user, sessionId: reply.sessionId, endsAt: reply.endsAt };
     this.setState(next);
@@ -451,10 +487,21 @@ export class BrowserSession {
   private schedule(endsAt: number | null): void {
     this.clearTimer();
     if (endsAt === null || this.closed) return;
-    const wait = Math.min(Math.max(endsAt - this.now(), 0) + 1000, MAX_TIMER_MS);
+    this.expiryRetryMs = EXPIRY_RETRY_MIN_MS;
+    this.checkExpiryIn(Math.min(Math.max(endsAt - this.now(), 0) + 1000, MAX_TIMER_MS));
+  }
+
+  /** If botd can't answer, asks again later, backing off, until it says either way. */
+  private checkExpiryIn(wait: number): void {
+    const gen = this.generation;
     this.expiryTimer = setTimeout(() => {
       this.expiryTimer = null;
-      void this.refresh().catch(() => {});
+      this.refresh().catch(() => {
+        if (this.closed || gen !== this.generation || this.st.status !== "signed_in" || this.expiryTimer !== null) return;
+        const next = this.expiryRetryMs;
+        this.expiryRetryMs = Math.min(next * 2, EXPIRY_RETRY_MAX_MS);
+        this.checkExpiryIn(next);
+      });
     }, wait);
   }
 
