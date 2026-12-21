@@ -79,7 +79,7 @@ fn error(status: StatusCode, code: &str, message: &str) -> Response {
     no_store((status, Json(json!({ "code": code, "error": message }))).into_response())
 }
 
-fn failed(e: log::Error) -> Response {
+fn failed(e: impl std::fmt::Display) -> Response {
     crate::obs::log::log_warn!("protocol replay: {e}");
     no_store((StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "The Server couldn't read its log. Try again." }))).into_response())
 }
@@ -113,11 +113,6 @@ fn mirror(_conn: &rusqlite::Connection, _scope: &Scope, _head: &log::Head) -> ru
     Ok(m)
 }
 
-/// Workflow flags for this Account's cohort (Q20). Off until slice R3 lands its flags.
-fn capabilities(_app: &AppState, _reader: &Reader) -> Value {
-    json!({ "revision": "0", "workflows": [] })
-}
-
 /// `GET /api/v1/snapshot`.
 pub async fn snapshot(State(app): State<AppState>, Extension(c): Extension<Caller>) -> Response {
     let reader = match Reader::of(&app, &c) {
@@ -130,6 +125,11 @@ pub async fn snapshot(State(app): State<AppState>, Extension(c): Extension<Calle
         Ok(x) => x,
         Err(e) => return failed(e),
     };
+    // Cohort flags carry their own revision (ADR 0366), so they needn't share the log's cut.
+    let capabilities = match super::cohort::capabilities(&app, Some(&reader.user)) {
+        Ok(c) => c,
+        Err(e) => return failed(e),
+    };
     let mut body = json!({
         "protocolVersion": app.protocol.version(),
         "scope": { "serverId": reader.scope.server_id, "accountId": reader.scope.account_id },
@@ -137,7 +137,7 @@ pub async fn snapshot(State(app): State<AppState>, Extension(c): Extension<Calle
         "head": head.seq.to_string(),
         "cursor": head.cursor,
         "generatedAt": at,
-        "capabilities": capabilities(&app, &reader),
+        "capabilities": capabilities,
     });
     body.as_object_mut().expect("an object").extend(sections);
     no_store(Json(body).into_response())

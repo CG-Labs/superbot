@@ -219,6 +219,21 @@ async fn a_snapshot_names_its_cut_and_the_stream_resumes_after_it() {
 }
 
 #[tokio::test]
+async fn a_snapshot_carries_the_same_capabilities_as_its_route() {
+    let (port, app, admin, _) = serve_app().await;
+    let alice = person(port, &app, &admin, "acct_alice").await;
+    for (m, p, b) in [("PUT", "/api/admin/cohorts/coh_pilot/members/acct_alice", json!({})), ("PUT", "/api/admin/cohorts/coh_pilot/workflows/daily_briefing_v1", json!({ "enabled": true, "reason": "pilot" }))] {
+        let (code, body) = call(port, m, p, &admin, &b.to_string()).await;
+        assert_eq!(code, 200, "{p}: {body}");
+    }
+    let (code, _, caps) = call_with(port, "GET", "/api/v1/capabilities", &alice, V1, "").await;
+    assert_eq!(code, 200, "{caps}");
+    let caps = parse(&caps);
+    assert_eq!(caps["workflows"][0]["enabled"], true, "{caps}");
+    assert_eq!(snapshot(port, &alice).await["capabilities"], caps);
+}
+
+#[tokio::test]
 async fn replay_hands_off_to_live_with_no_gap_or_duplicate() {
     let (port, app, admin, _) = serve_app().await;
     let alice = person(port, &app, &admin, "acct_alice").await;

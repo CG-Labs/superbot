@@ -7836,6 +7836,7 @@ impl Db {
         run("DELETE FROM scim_role_group_team_grants WHERE user_id = ?", &[&user_id])?;
         run("DELETE FROM scim_role_group_members WHERE user_id = ?", &[&user_id])?;
         run("DELETE FROM saml_role_grants WHERE user_id = ?", &[&user_id])?;
+        crate::protocol::cohort::erase(&tx, user_id).map_err(db_err)?;
         out.audit_events = Self::pseudonymise_audit(&tx, &scrub, &theirs).map_err(db_err)?;
         tx.commit().map_err(db_err)?;
         Ok(out)

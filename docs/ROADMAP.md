@@ -241,6 +241,8 @@ Locked by the owner on 20 Dec 2026 ([product decisions](product-decisions.md)): 
 
 **R2 Version gate done** ([ADR 0362](adr/0362-protocol-version-gate.md)): botd serves public `GET /api/protocol` and requires an exact `SuperBot-Protocol-Version` on every `/api/v1/` request, answering `426 update_required` otherwise and ending open v1 streams with `update_required` when its version changes; the Q21 trace replays through the real router. The other v1 routes stay off (`501`) until their slices.
 
+**R3 Cohort flag done** ([ADR 0366](adr/0366-cohort-workflow-flags.md)): botd serves `GET /api/v1/capabilities` per cohort, off by default, behind the version gate; `cohort::require` refuses a flagged workflow that's off with `403 workflow_disabled`; admins enable, disable and roll back flags and cohort members under `/api/admin/cohorts`, each change audited in the same transaction with the state before and after and a reason. The Q20 trace's capabilities steps replay through the real router; the snapshot and stream wait for R6.
+
 **R4 Session exchange done** ([ADR 0367](adr/0367-window-client-session-exchange.md)): Window Clients sign in through `GET /api/auth/session/start` with their client type, an exactly allow-listed redirect URI (custom scheme or universal link for iPhone and Mac, custom scheme or any-port loopback for Windows, this Server's own origin for the web), PKCE `S256` and a 128-bit state, and trade the one-use code, bound to all of them, at `POST /api/auth/session/exchange` for a token or, on the web, the HttpOnly `__Host-` cookie and a CSRF token that every cookie-borne `/api/v1/` write must send. Replays, mismatches and expired codes fail cleanly; `DELETE /api/auth/session` signs out.
 
 **W1 Contract done** ([ADR 0365](adr/0365-windows-web-protocol-v1-client.md)): `apps/client/src/protocol/` is the Windows and web client's protocol v1 transport on the generated TypeScript types: the exact version header, a byte-level SSE parser with resume, typed `410` and `426` results, and both Q21 update paths (Reload on the web, the download page through the desktop bridge). Every R1 fixture trace replays through it; W4 to W6 wire it into the app once R2 serves `/api/v1/`.
@@ -250,6 +252,8 @@ Locked by the owner on 20 Dec 2026 ([product decisions](product-decisions.md)): 
 **R6 Replay done** ([ADR 0369](adr/0369-protocol-v1-replay-and-sse-resume.md)): `GET /api/v1/snapshot` returns a person's mirror with its cursor from one cut of the ordered log, and `GET /api/v1/events` resumes by `Last-Event-ID` or `?cursor=`, replays in order, sends `caught_up` and tails the log with no gap or duplicate. Pruned, ended-epoch and foreign cursors get `410 resnapshot_required` (`reset` once open), and a version switch ends open streams with `update_required`. The M5 and Q21 traces replay through the real router; R7 to R10 fill the snapshot's sections.
 
 **A2 Transport done** ([ADR 0364](adr/0364-apple-transport.md)): the Apple apps' `BotAPI` speaks protocol v1 over the generated Swift client, parses and resumes the event stream, replays every fixture on Linux, and shows inline update guidance on a version mismatch.
+
+**C2 Contracts done** ([ADR 0368](adr/0368-protocol-contract-gate.md)): the `protocol` workflow and `protocol/v1/check.sh` fail on drift between `openapi.yaml` and the pinned Swift and TypeScript bindings, replay every canonical and negative fixture through Rust, Swift and TypeScript, and check that each runtime covered every fixture listed in `protocol/v1/conformance.json` with the outcome it names.
 
 ---
 

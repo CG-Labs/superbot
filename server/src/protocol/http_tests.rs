@@ -126,10 +126,10 @@ async fn every_v1_route_needs_the_exact_version() {
         let twice = format!("{}{}", sends("1.0"), sends("1.0"));
         assert_eq!(call_with(port, method, path, &admin, &twice, body).await.0, 426, "{method} {path} with two version headers");
         assert_eq!(call_with(port, method, path, &admin, "X-SuperBot-Protocol: 1.0\r\n", body).await.0, 426, "{method} {path}: only the contract's header counts");
-        // The snapshot and the stream are served (R6, ADR 0369): a stream with no cursor gets
-        // 410. The rest are still off.
+        // Capabilities (R3, ADR 0366), the snapshot and the stream (R6, ADR 0369) are served:
+        // a stream with no cursor gets 410. The rest are still off.
         let past = match path {
-            "/api/v1/snapshot" => 200,
+            "/api/v1/capabilities" | "/api/v1/snapshot" => 200,
             "/api/v1/events" => 410,
             _ => 501,
         };
