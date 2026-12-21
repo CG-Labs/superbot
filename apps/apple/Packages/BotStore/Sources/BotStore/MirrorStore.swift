@@ -34,6 +34,9 @@ public actor MirrorStore {
     /// Partitions rebuilt from a fresh snapshot since an unremoved purge covered them: their
     /// record is the new Account's, not the purged one.
     private var replaced: Set<Partition> = []
+    /// Rebuilt partitions whose record a purge retry deleted and couldn't write back. Until each
+    /// is written, its mirror lives only in memory, so the retries go on.
+    private var unwritten: Set<Partition> = []
     private var watchers: [Partition: [UUID: AsyncStream<SessionMirror?>.Continuation]] = [:]
 
     public init(persistence: any MirrorPersistence) {
@@ -165,16 +168,18 @@ public actor MirrorStore {
         loaded = loaded.filter { !scope.covers($0) }
         stale = stale.filter { !scope.covers($0) }
         replaced = replaced.filter { !scope.covers($0) }
+        unwritten = unwritten.filter { !scope.covers($0) }
         unremoved.append(scope)
         for partition in dropped { notify(partition, nil) }
         try retryPurges()
     }
 
-    /// Whether a purge's records are still on disk.
-    public var hasUnremovedPurges: Bool { !unremoved.isEmpty }
+    /// Whether a purge isn't finished: its records are still on disk, or a partition rebuilt
+    /// since lost its record to the purge and hasn't been written back.
+    public var hasUnremovedPurges: Bool { !unremoved.isEmpty || !unwritten.isEmpty }
 
     /// Deletes the records of every purge that couldn't delete them. A partition rebuilt since
-    /// keeps its new record.
+    /// keeps its new record: it is written back, and kept for the next retry if that fails.
     public func retryPurges() throws(MirrorError) {
         var failure: (any Error)?
         for scope in unremoved {
@@ -186,11 +191,18 @@ public actor MirrorStore {
             }
             unremoved.removeAll { $0 == scope }
             for partition in replaced where scope.covers(partition) {
-                if let mirror = mirrors[partition] { try? persist(mirror) }
+                unwritten.insert(partition)
                 if !unremoved.contains(where: { $0.covers(partition) }) { replaced.remove(partition) }
             }
         }
-        if let failure { throw .persistence("couldn't delete stored mirrors: \(failure)") }
+        for partition in unwritten {
+            guard let mirror = mirrors[partition] else {
+                unwritten.remove(partition)
+                continue
+            }
+            do { try persist(mirror) } catch { failure = failure ?? error }
+        }
+        if let failure { throw .persistence("couldn't finish purging stored mirrors: \(failure)") }
     }
 
     // MARK: Internals
@@ -236,6 +248,7 @@ public actor MirrorStore {
         } catch {
             throw .persistence("couldn't store the mirror: \(error)")
         }
+        unwritten.remove(mirror.partition)
     }
 
     private func publish(_ mirror: SessionMirror, for partition: Partition) {

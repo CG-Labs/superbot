@@ -183,6 +183,31 @@ import Testing
         #expect(await store.mirror(for: bob) == nil)
     }
 
+    /// A retry that deletes a fresh record but can't write it back says so and tries again, so
+    /// the rebuilt mirror isn't left only in memory.
+    @Test func aRewriteThatFailsDuringARetryIsRetried() async throws {
+        let persistence = FlakyPersistence()
+        let store = MirrorStore(persistence: persistence)
+        let partition = try Wire.partition()
+        try await store.rebuild(await store.lease(partition), from: try Wire.snapshot())
+
+        persistence.failRemoves = true
+        await #expect(throws: MirrorError.self) { try await store.purge(.partition(partition)) }
+        try await store.rebuild(await store.lease(partition), from: try Wire.snapshot(head: "20"))
+
+        persistence.failRemoves = false
+        persistence.failWrites = true
+        await #expect(throws: MirrorError.self) { try await store.retryPurges() }
+        #expect(persistence.inner.partitions.isEmpty, "the old record is gone and the fresh one isn't written yet")
+        #expect(await store.hasUnremovedPurges)
+        #expect(await store.mirror(for: partition)?.sequence == 20)
+
+        persistence.failWrites = false
+        try await store.retryPurges()
+        #expect(await !store.hasUnremovedPurges)
+        #expect(await MirrorStore(persistence: persistence.inner).mirror(for: partition)?.sequence == 20)
+    }
+
     /// Taking over a partition revokes every earlier lease on it, so a stopped writer can't
     /// overwrite its replacement.
     @Test func aTakeoverRevokesEarlierLeases() async throws {
