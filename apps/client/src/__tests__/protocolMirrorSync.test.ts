@@ -260,6 +260,47 @@ for (const mode of MODES) {
       expect(fetches(gone)).toBe(1);
     });
 
+    it("drops a reply fetched before a fresh snapshot, so a finished preview doesn't come back", async () => {
+      const rig = await makeRig(mode, { sync: immediately });
+      rigs.push(rig);
+      const replies = [{ id: "rpl_1", runId: "run_1", threadId: "th_1", generation: 1, state: "streaming", text: "You’ve got", nextOffset: 12 }];
+      let release!: () => void;
+      const answered = new Promise<void>((r) => (release = r));
+      const botd = serve(rig, snap(40, { replies }), async (req) => {
+        if (req.path !== "/api/v1/replies/rpl_1") return undefined;
+        // botd read the prefix while the reply streamed; the answer lands after the rebuild.
+        await answered;
+        return { status: 200, body: { ...replies[0], text: "You’ve got two meetings", nextOffset: 25 } };
+      });
+      rig.sync.start();
+      await settle();
+      await push(rig, { event: "delta", data: { replyId: "rpl_1", runId: "run_1", threadId: "th_1", generation: 1, offset: 20, text: "meetings" } });
+      expect(rig.sync.state.previews.get("rpl_1")?.broken).toBe(true);
+      expect(routes(rig)).toContain("GET /api/v1/replies/rpl_1");
+
+      const final = message("msg_41", 41, "You’ve got two meetings and a call.");
+      await push(
+        rig,
+        commit(41, [
+          { kind: "message.created", message: final },
+          { kind: "reply.closed", replyId: "rpl_1", generation: 1, outcome: "final", messageId: "msg_41" },
+        ]),
+      );
+      expect(rig.sync.state.previews.has("rpl_1")).toBe(false);
+
+      // A gap: the fresh snapshot holds the final message, and neither the closed reply nor its fence.
+      botd.snapshot = snap(43, { messages: [final] });
+      await push(rig, created(43, "Out of order."));
+      expect(rig.sync.state).toMatchObject({ seq: "43", stale: false });
+      expect(rig.sync.state.fenced.has("rpl_1")).toBe(false);
+
+      release();
+      await settle();
+      expect(rig.sync.state.previews.has("rpl_1")).toBe(false);
+      expect(texts(rig.sync.state)).toEqual(["You’ve got two meetings and a call."]);
+      expect(rig.sync.view.status).toBe("replaying");
+    });
+
     it("restarts paging from a fresh snapshot when a history token expires", async () => {
       const rig = await makeRig(mode, { sync: immediately });
       rigs.push(rig);

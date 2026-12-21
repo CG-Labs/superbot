@@ -133,6 +133,12 @@ export class MirrorSync {
    * it lands: each run of the loop lives only as long as the value it started with.
    */
   private session = 0;
+  /**
+   * Bumped whenever the mirror is rebuilt from a snapshot or emptied. A reply fetched across a
+   * rebuild may describe a reply the new snapshot already saw closed, and its fence went with
+   * the old mirror, so its answer is dropped.
+   */
+  private rebuilt = 0;
   private phase: Phase = "idle";
   private error: string | null = null;
   private running = false;
@@ -267,6 +273,7 @@ export class MirrorSync {
         }
         this.cursor.snapshot(res.body);
         this.mirror = next;
+        this.rebuilt++;
         this.error = null;
         this.emit();
         return "ok";
@@ -420,9 +427,10 @@ export class MirrorSync {
   private async fetchReply(replyId: string, session: number): Promise<[FetchOutcome, transient: boolean]> {
     const client = this.client();
     if (!client) return ["no_session", false];
+    const rebuilt = this.rebuilt;
     try {
       const res = await client.reply(replyId, this.controller.signal);
-      if (session !== this.session) return ["superseded", false];
+      if (session !== this.session || rebuilt !== this.rebuilt) return ["superseded", false];
       if (res.kind === "update_required") return [this.shutGate(res.body), false];
       if (res.kind === "unauthorized") return ["unauthorized", false];
       if (res.kind !== "ok") {
@@ -616,6 +624,7 @@ export class MirrorSync {
   private clear(): void {
     this.cursor.signOut();
     this.mirror = emptyMirror();
+    this.rebuilt++;
     this.phase = "idle";
     this.error = null;
     this.refetching.clear();
