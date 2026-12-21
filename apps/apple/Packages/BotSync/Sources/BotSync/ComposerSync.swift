@@ -127,20 +127,34 @@ public actor ComposerSync {
         await outbox.updates(for: partition)
     }
 
+    /// The outbox now.
+    public func current() async -> Outbox {
+        await outboxNow()
+    }
+
     // MARK: Composing
 
     /// Starts the thread's composer from the mirror's Draft if there is none yet.
     public func open(_ threadID: String) async {
+        let era = self.era
         let draft = await currentDraft(threadID)
-        await change { outbox in outbox.withComposer(threadID, server: draft) { _ in } }
+        await change(since: era) { outbox in outbox.withComposer(threadID, server: draft) { _ in } }
     }
 
     /// The person typed `text`, having last seen the composer at `seen` (its `textEpoch`).
-    /// Saved once typing pauses for the debounce.
-    public func edit(_ threadID: String, text: String, seen: UInt64) async {
+    /// Saved once typing pauses for the debounce. `false` when the edit couldn't be stored, so
+    /// the caller keeps showing the text: only what is stored is ever sent.
+    @discardableResult
+    public func edit(_ threadID: String, text: String, seen: UInt64) async -> Bool {
+        let era = self.era
         let draft = await currentDraft(threadID)
-        await change { outbox in outbox.withComposer(threadID, server: draft) { $0.edit(text, seen: seen) } }
+        let stored = await change(since: era) { outbox -> Bool in
+            outbox.withComposer(threadID, server: draft) { $0.edit(text, seen: seen) }
+            return true
+        }
+        guard stored == true else { return false }
         debounce(threadID)
+        return true
     }
 
     /// Saves now instead of waiting for the debounce, such as when the window closes.
@@ -171,6 +185,7 @@ public actor ComposerSync {
     /// Sends the composer's text. A save on its way is settled first, so the send consumes the
     /// Draft revision this device holds.
     public func send(_ threadID: String) async -> SendOutcome {
+        let era = self.era
         guard await sync.allowsActions else { return .blocked(.offline) }
         debounces.removeValue(forKey: threadID)?.cancel()
         due.remove(threadID)
@@ -181,7 +196,7 @@ public actor ComposerSync {
         }
         let id = policy.makeID()
         let draft = await currentDraft(threadID)
-        let started = await change { outbox in
+        let started = await change(since: era) { outbox in
             outbox.withComposer(threadID, server: draft) { composer -> Started in
                 if let intent = composer.beginSend(id: id) { return .intent(intent) }
                 return .blocked(composer.sendBlocker ?? .sending)
@@ -201,11 +216,12 @@ public actor ComposerSync {
     /// The person saw the message at `seq`. Marks the thread read through it unless the
     /// marker is already there; never moves it back.
     public func markRead(_ threadID: String, messageID: String, seq: UInt64) async {
+        let era = self.era
         let marker = await mirrors.mirror(for: partition)?.readMarkers[threadID].flatMap {
             ProtocolCounter.value($0.seq)
         }
         let id = policy.makeID()
-        let queued = await change { outbox in
+        let queued = await change(since: era) { outbox in
             outbox.queueRead(threadID: threadID, messageID: messageID, seq: seq, marker: marker, id: id) != nil
         }
         if queued == true { await read(threadID) }
@@ -329,6 +345,15 @@ public actor ComposerSync {
         }
     }
 
+    /// A send settled: what was typed while it was unsettled couldn't be saved then, so it is
+    /// saved now.
+    private func resumeSaving(_ threadID: String) async {
+        guard let composer = await outboxNow().composers[threadID], composer.unsettledSend == nil,
+            composer.hasUnsyncedEdits
+        else { return }
+        debounce(threadID)
+    }
+
     /// Waits for the thread's save on its way, then performs an unanswered one, so a send
     /// doesn't race its own Draft.
     private func settleSave(_ threadID: String) async {
@@ -374,6 +399,7 @@ public actor ComposerSync {
             let messageID = receipt.entity.flatMap { $0.kind == .message ? $0.id : nil }
             await change { $0.withExisting(threadID) { $0.sendAccepted(id, messageID: messageID) } }
             await catchUp()
+            await resumeSaving(threadID)
             return .accepted(messageID: messageID)
         case .success(.pending):
             await change { $0.withExisting(threadID) { $0.sendPending(id) } }
@@ -605,11 +631,16 @@ public actor ComposerSync {
         await outbox.outbox(for: partition)
     }
 
-    /// Changes the outbox under this engine's lease. `nil` once the partition was purged or the
-    /// write failed; nothing changed then.
+    /// Changes the outbox under this engine's lease. `nil` once the partition was purged (since
+    /// `era`, when given: an action that paused before writing) or the write failed; nothing
+    /// changed then.
     @discardableResult
-    private func change<T: Sendable>(_ body: @escaping @Sendable (inout Outbox) -> T) async -> T? {
+    private func change<T: Sendable>(
+        since era: Int? = nil, _ body: @escaping @Sendable (inout Outbox) -> T
+    ) async -> T? {
+        let era = era ?? self.era
         let lease = await currentLease()
+        guard era == self.era else { return nil }
         return try? await outbox.update(lease, body)
     }
 }

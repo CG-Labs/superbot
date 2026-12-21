@@ -1,0 +1,88 @@
+import BotAPI
+import BotStore
+import BotSync
+import Foundation
+import Testing
+
+/// Records that can't be written, as on a full disk.
+private final class UnwritablePersistence: MirrorPersistence, @unchecked Sendable {
+    struct Full: Error {}
+
+    func read(_ partition: Partition) throws -> Data? { nil }
+    func write(_ record: Data, for partition: Partition) throws { throw Full() }
+    func remove(_ scope: MirrorScope) throws {}
+}
+
+/// A mirror record whose first read waits for the test, holding the reader mid-way.
+private final class GatedPersistence: MirrorPersistence, @unchecked Sendable {
+    private let lock = NSLock()
+    private var reading = false
+    private let gate = DispatchSemaphore(value: 0)
+
+    var isReading: Bool { lock.withLock { reading } }
+
+    func open() { gate.signal() }
+
+    func read(_ partition: Partition) throws -> Data? {
+        lock.withLock { reading = true }
+        _ = gate.wait(timeout: .now() + 5)
+        return nil
+    }
+
+    func write(_ record: Data, for partition: Partition) throws {}
+    func remove(_ scope: MirrorScope) throws {}
+}
+
+@Suite("Composer sync: edge cases")
+struct ComposerEdgeTests {
+    @Test("typing while a send is pending is saved once the send is accepted")
+    func editsDuringPendingSendSave() async throws {
+        let botd = FakeBotd()
+        let phone = try Device("iphone", botd: botd)
+        let sync = await phone.open()
+        await phone.edit("First")
+        botd.holdSends(true)
+        #expect(await sync.send("th_2") == .pending)
+
+        await phone.edit("Second thought")
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(botd.commands("iphone", kind: "draft.save").isEmpty, "a save waits for the pending send")
+
+        botd.commitHeldSends()
+        await eventually("the edit typed during the send is saved") { botd.draft()?.text == "Second thought" }
+        #expect(botd.messages().map(\.text) == ["First"])
+        #expect(botd.strings("iphone", kind: "draft.save", "baseRev") == ["1"])
+        await eventually("nothing is left unsynced") { await phone.composer()?.isClean == true }
+    }
+
+    @Test("an edit that can't be stored says so, and nothing is saved")
+    func unstoredEdit() async throws {
+        let botd = FakeBotd()
+        let phone = try Device("iphone", botd: botd, outbox: OutboxStore(persistence: UnwritablePersistence()))
+        let sync = await phone.open()
+        #expect(await sync.edit("th_2", text: "Lost to a full disk?", seen: 0) == false)
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(botd.commands("iphone", kind: "draft.save").isEmpty)
+    }
+
+    @Test("an edit paused across a sign-out doesn't bring the purged draft back")
+    func editPausedAcrossPurge() async throws {
+        let partition = try Fixtures.partition(server: "srv_home", account: "acct_ana")
+        let gated = GatedPersistence()
+        let mirrors = MirrorStore(persistence: gated)
+        let outbox = OutboxStore(persistence: InMemoryMirrorPersistence())
+        let connector: ComposerSync.Connector = { throw BotAPIError.locked }
+        let sync = ComposerSync(
+            partition: partition, mirrors: mirrors, outbox: outbox,
+            sync: MirrorSync(partition: partition, store: mirrors, connector: connector), connector: connector)
+
+        let edit = Task { await sync.edit("th_2", text: "Private words", seen: 0) }
+        await eventually("the edit is reading the mirror") { gated.isReading }
+        await sync.reset()
+        try await outbox.purge(.partition(partition))
+        gated.open()
+
+        #expect(await edit.value == false)
+        #expect(await outbox.outbox(for: partition).isEmpty, "the signed-out draft stays deleted")
+    }
+}

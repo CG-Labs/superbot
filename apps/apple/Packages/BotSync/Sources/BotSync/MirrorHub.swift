@@ -117,6 +117,9 @@ public actor MirrorHub {
     /// deleted, the store hides them and the hub keeps retrying.
     public func purge(_ scope: MirrorScope) async throws(MirrorError) {
         var failure: MirrorError?
+        // Composers forget the Account before its drafts go, so an edit paused mid-way can't
+        // take a fresh lease after the purge and write them back.
+        for (partition, engine) in engines where scope.covers(partition) { await engine.composer.reset() }
         do {
             try await outbox.purge(scope)
         } catch {
