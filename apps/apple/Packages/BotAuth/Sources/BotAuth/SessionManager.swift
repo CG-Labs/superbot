@@ -44,10 +44,12 @@ public struct SignOutReport: Sendable, Equatable {
     public let revocations: [Partition: Revocation]
     /// Empty when every local session item is gone.
     public let vaultFailures: [String]
+    /// Set when the Keychain couldn't list its sessions, so some may not have been revoked on botd.
+    public let listingFailure: String?
 
     /// Whether botd confirmed every session is over.
     public var endedOnServer: Bool {
-        revocations.values.allSatisfy { revocation in
+        listingFailure == nil && revocations.values.allSatisfy { revocation in
             switch revocation {
             case .revoked, .alreadyEnded, .noSession: true
             case .failed, .unreadable: false
@@ -180,28 +182,51 @@ public actor SessionManager {
             }
         }
         signInTask = task
+        defer { signInTask = nil }
         let outcome = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
-        signInTask = nil
         let result = try outcome.get()
 
         let fresh = result.credential
-        guard started == epoch, lockState == .unlocked else {
+        let partition = result.partition
+        guard isCurrent(started) else {
             _ = await end(fresh, on: endpoint)
-            throw .locked
+            throw interruption
         }
-        let previous = try? await vault.credential(for: result.partition)
+        let previous = try? await vault.credential(for: partition)
+        guard isCurrent(started) else {
+            _ = await end(fresh, on: endpoint)
+            throw interruption
+        }
         do {
-            try await vault.store(fresh, for: result.partition)
+            try await vault.store(fresh, for: partition)
         } catch {
             _ = await end(fresh, on: endpoint)
             throw .vault(String(describing: error))
         }
+        guard isCurrent(started) else {
+            // A lock or sign-out ran during the save: take the new session back out and end it,
+            // and the one it replaced, which is no longer in the vault either.
+            if (try? await vault.credential(for: partition)) == fresh {
+                try? await vault.remove(partition)
+            }
+            _ = await end(fresh, on: endpoint)
+            if let previous, previous != fresh { _ = await end(previous, on: endpoint) }
+            throw interruption
+        }
+        cache.removeValue(forKey: partition)?.wipe()
+        cache[partition] = SensitiveBytes(fresh.reveal())
         if let previous, previous != fresh {
             _ = await end(previous, on: endpoint)
         }
-        cache.removeValue(forKey: result.partition)?.wipe()
-        cache[result.partition] = SensitiveBytes(fresh.reveal())
         return result
+    }
+
+    private func isCurrent(_ started: Int) -> Bool {
+        started == epoch && lockState == .unlocked
+    }
+
+    private var interruption: SignInError {
+        lockState == .locked ? .locked : .cancelled
     }
 
     // MARK: Sessions and switching
@@ -268,16 +293,16 @@ public actor SessionManager {
     /// Signs every Account out of one Server.
     @discardableResult
     public func signOut(server: ServerID) async -> SignOutReport {
-        let listed = (try? await vault.partitions()) ?? []
+        let (listed, listingFailure) = await listPartitions()
         let known = Set(listed).union(cache.keys).filter { $0.server == server }
-        return await purge(.server(server), partitions: known)
+        return await purge(.server(server), partitions: known, listingFailure: listingFailure)
     }
 
     /// Signs out of everything and leaves no session behind.
     @discardableResult
     public func signOutEverywhere() async -> SignOutReport {
-        let listed = (try? await vault.partitions()) ?? []
-        return await purge(.everything, partitions: Set(listed).union(cache.keys))
+        let (listed, listingFailure) = await listPartitions()
+        return await purge(.everything, partitions: Set(listed).union(cache.keys), listingFailure: listingFailure)
     }
 
     /// Drops a partition locally without asking botd, such as after a `401`: the session is
@@ -295,7 +320,17 @@ public actor SessionManager {
 
     // MARK: Plumbing
 
-    private func purge(_ scope: PurgeScope, partitions: Set<Partition>) async -> SignOutReport {
+    private func listPartitions() async -> ([Partition], String?) {
+        do {
+            return (try await vault.partitions(), nil)
+        } catch {
+            return ([], String(describing: error))
+        }
+    }
+
+    private func purge(
+        _ scope: PurgeScope, partitions: Set<Partition>, listingFailure: String? = nil
+    ) async -> SignOutReport {
         epoch += 1
         wipeCache(scope.covers)
         var revocations: [Partition: Revocation] = [:]
@@ -315,7 +350,8 @@ public actor SessionManager {
         epoch += 1
         wipeCache(scope.covers)
         await runHooks(scope)
-        return SignOutReport(scope: scope, revocations: revocations, vaultFailures: failures)
+        return SignOutReport(
+            scope: scope, revocations: revocations, vaultFailures: failures, listingFailure: listingFailure)
     }
 
     private func revoke(_ partition: Partition) async -> Revocation {

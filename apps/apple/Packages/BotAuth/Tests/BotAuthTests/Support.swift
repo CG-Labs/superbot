@@ -232,16 +232,25 @@ actor CountingVault: SessionVault {
     let inner: any SessionVault
     private(set) var reads = 0
     var failRemoval = false
+    var failListing = false
+    /// Runs before the next store reaches the inner vault, once.
+    var beforeStore: (@Sendable () async -> Void)?
 
     init(_ inner: any SessionVault = InMemorySessionVault()) { self.inner = inner }
 
     func setFailRemoval(_ value: Bool) { failRemoval = value }
+    func setFailListing(_ value: Bool) { failListing = value }
+    func setBeforeStore(_ hook: @escaping @Sendable () async -> Void) { beforeStore = hook }
 
     func credential(for partition: Partition) async throws -> SessionCredential? {
         reads += 1
         return try await inner.credential(for: partition)
     }
     func store(_ credential: SessionCredential, for partition: Partition) async throws {
+        if let hook = beforeStore {
+            beforeStore = nil
+            await hook()
+        }
         try await inner.store(credential, for: partition)
     }
     func remove(_ partition: Partition) async throws {
@@ -252,7 +261,10 @@ actor CountingVault: SessionVault {
         if failRemoval { throw FakeError("keychain refused") }
         try await inner.removeAll(on: server)
     }
-    func partitions() async throws -> [Partition] { try await inner.partitions() }
+    func partitions() async throws -> [Partition] {
+        if failListing { throw FakeError("keychain won't list") }
+        return try await inner.partitions()
+    }
     func removeEverything() async throws {
         if failRemoval { throw FakeError("keychain refused") }
         try await inner.removeEverything()

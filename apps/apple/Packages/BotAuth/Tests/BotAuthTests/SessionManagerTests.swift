@@ -119,6 +119,15 @@ struct TwoServers {
         #expect(servers.a.revoked.count == 1)
         #expect(try await servers.vault.partitions().isEmpty)
     }
+
+    @Test func lockingWhileTheSessionIsSavedDiscardsIt() async throws {
+        let servers = try TwoServers()
+        let manager = servers.manager
+        await servers.vault.setBeforeStore { await manager.lock() }
+        await #expect(throws: SignInError.locked) { try await manager.signIn(to: servers.a.endpoint) }
+        #expect(servers.a.liveTokens.isEmpty)
+        #expect(try await servers.vault.partitions().isEmpty)
+    }
 }
 
 @Suite struct SwitchTests {
@@ -275,6 +284,38 @@ struct TwoServers {
         #expect(!report.purgedLocally)
         #expect(report.endedOnServer)
         #expect(await servers.purges.scopes == [.partition(signed.partition)])
+    }
+
+    @Test func signingOutWhileASignInIsSavedCannotBeUndone() async throws {
+        let servers = try TwoServers()
+        let manager = servers.manager
+        let first = try await manager.signIn(to: servers.a.endpoint)
+        let signedOut = LockedBox<SignOutReport?>(nil)
+        await servers.vault.setBeforeStore { signedOut.set(await manager.signOutEverywhere()) }
+
+        await #expect(throws: SignInError.cancelled) { try await manager.signIn(to: servers.a.endpoint) }
+        #expect(signedOut.get()?.endedOnServer == true)
+        #expect(servers.a.liveTokens.isEmpty)
+        #expect(servers.a.revoked.contains(first.credential.reveal()))
+        #expect(try await servers.vault.partitions().isEmpty)
+        await #expect(throws: BotAPIError.self) { try await manager.token(for: first.partition) }
+        let retry = try await manager.signIn(to: servers.a.endpoint)
+        #expect(servers.a.liveTokens == [retry.credential.reveal()])
+    }
+
+    @Test func aKeychainThatWontListIsNotReportedAsEndedOnBotd() async throws {
+        let servers = try TwoServers()
+        _ = try await servers.manager.signIn(to: servers.a.endpoint)
+        await servers.manager.lock()
+        await servers.vault.setFailListing(true)
+
+        let everywhere = await servers.manager.signOutEverywhere()
+        #expect(!everywhere.endedOnServer)
+        #expect(everywhere.listingFailure != nil)
+        #expect(everywhere.purgedLocally)
+        let server = await servers.manager.signOut(server: servers.b.endpoint.id)
+        #expect(!server.endedOnServer)
+        #expect(await servers.purges.scopes == [.everything, .server(servers.b.endpoint.id)])
     }
 
     @Test func forgettingDropsLocallyWithoutAskingBotd() async throws {
