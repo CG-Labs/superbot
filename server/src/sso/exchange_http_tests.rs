@@ -108,8 +108,9 @@ async fn a_native_client_trades_its_one_use_code_once_for_a_token() {
     let me: Value = serde_json::from_str(&me).unwrap();
     assert_eq!((status, me["transport"].as_str(), me["session"]["id"].clone()), (200, Some("bearer"), res["session"]["id"].clone()));
     assert!(me["csrfToken"].is_null(), "a token needs no CSRF token");
-    // Writes on a Bearer token need no CSRF token: past the gate, to the slice not built yet.
-    assert_eq!(call_with(port, "POST", "/api/v1/commands", &token, V1, COMMAND).await.0, 501);
+    // Writes on a Bearer token need no CSRF token: past the gate, to the command itself, whose
+    // message doesn't exist.
+    assert_eq!(call_with(port, "POST", "/api/v1/commands", &token, V1, COMMAND).await.0, 422);
 
     // Signing out ends the session.
     let (status, head, _) = call_with(port, "DELETE", "/api/auth/session", &token, "", "").await;
@@ -312,8 +313,8 @@ async fn the_web_app_gets_an_http_only_cookie_and_every_write_needs_its_csrf_tok
         assert_eq!(call_with(port, "POST", "/api/v1/commands", "", &format!("{cookie}{V1}{bad}"), COMMAND).await.0, 403, "{bad}");
     }
     assert_eq!(call_with(port, "POST", "/api/v1/cards/c1/challenges", "", &format!("{cookie}{V1}"), "{}").await.0, 403);
-    assert_eq!(call_with(port, "POST", "/api/v1/commands", "", &format!("{cookie}{V1}{csrf_header}"), COMMAND).await.0, 501, "past the check");
-    assert_eq!(call_with(port, "POST", "/api/v1/commands", "", &format!("{cookie}{V1}{csrf_header}{origin}"), COMMAND).await.0, 501);
+    assert_eq!(call_with(port, "POST", "/api/v1/commands", "", &format!("{cookie}{V1}{csrf_header}"), COMMAND).await.0, 422, "past the check");
+    assert_eq!(call_with(port, "POST", "/api/v1/commands", "", &format!("{cookie}{V1}{csrf_header}{origin}"), COMMAND).await.0, 422);
     // The version gate still answers first.
     assert_eq!(call_with(port, "POST", "/api/v1/commands", "", &cookie, COMMAND).await.0, 426);
     // Cross-site writes stay refused before any of it, token or not.

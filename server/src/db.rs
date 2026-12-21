@@ -5145,6 +5145,8 @@ impl Db {
         // Protocol v1's ordered log, versioned on its own (ADR 0363).
         crate::protocol_log::install(&c)?;
         crate::protocol_chat::install(&c)?;
+        // Read Markers and the message index beside it (ADR 0377).
+        crate::protocol::read::install(&c)?;
         Ok(Db(Mutex::new(c), std::sync::OnceLock::new(), std::sync::atomic::AtomicBool::new(false), crate::obs::Metrics::default(), crate::obs::trace::Tracer::default(), std::sync::OnceLock::new()))
     }
 

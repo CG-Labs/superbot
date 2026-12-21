@@ -492,7 +492,7 @@ async fn bad_or_foreign_sends_are_refused_and_not_kept() {
             "{body}"
         );
     }
-    for kind in ["draft.save", "read.advance", "card.decide", "bots.arrange"] {
+    for kind in ["draft.save", "card.decide", "bots.arrange"] {
         let body =
             json!({ "protocolVersion": "1.0", "commandId": "cmd_ana_kind_0001", "kind": kind });
         assert_eq!(
@@ -853,9 +853,14 @@ async fn another_account_sees_nothing_of_a_thread_it_isnt_in() {
         "only the sender gets its command ID"
     );
     assert_eq!(
-        a["data"]["changes"].as_array().unwrap().len(),
-        1,
-        "and its Draft"
+        a["data"]["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|ch| ch["kind"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["message.created", "unread.updated"],
+        "nor its Draft, and the message is unread for the other member"
     );
     assert_eq!(b["data"]["changes"][1]["kind"], "draft.updated");
     // A reply in the shared thread streams to both.
@@ -994,6 +999,19 @@ async fn m1_replays_on_four_windows() {
             .as_str()
             .unwrap(),
     );
+    // Ana has read it: her marker is at 39, set by that commit.
+    let msg_1 = morning[0].event.changes[0]["message"]["id"]
+        .as_str()
+        .unwrap();
+    let epoch = head(&app, &scope).epoch;
+    app.db
+        .with_conn(|c| {
+            c.execute(
+                "INSERT INTO protocol_read_markers (server_id, account_id, thread_id, seq, message_id, epoch, at_seq) VALUES (?1, ?2, 'th_1', 39, ?3, ?4, 39)",
+                rusqlite::params![server, scope.account_id, msg_1, epoch],
+            )
+        })
+        .unwrap();
     app.db
         .with_conn(|c| chat::put_draft(c, &server, "acct_ana", "th_1", 2, "What’s on today?", AT))
         .unwrap();

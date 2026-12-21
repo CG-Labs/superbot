@@ -39,6 +39,7 @@ const PAGE: usize = 256;
 type Record = Result<SseEvent, Infallible>;
 
 /// Whose mirror a request reads: a signed-in person's, in this Server's partition for them.
+/// Commands are sent from the same partition.
 pub(super) struct Reader {
     pub(super) scope: Scope,
     user: String,
@@ -109,8 +110,8 @@ fn mirror(conn: &rusqlite::Connection, scope: &Scope, _head: &log::Head) -> rusq
         "messages": [],
         "history": [],
         "drafts": [],
-        "readMarkers": [],
-        "unread": { "total": 0, "threads": [], "bots": [] },
+        "readMarkers": super::read::markers(conn, scope)?,
+        "unread": super::read::unread(conn, scope)?,
         "runs": [],
         "steps": [],
         "replies": [],

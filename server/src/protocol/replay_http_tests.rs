@@ -25,7 +25,7 @@ const SNAPSHOT_KEYS: [&str; 19] = [
     "protocolVersion", "scope", "epoch", "head", "cursor", "generatedAt", "capabilities", "bots", "arrangement", "threads", "messages", "history", "drafts", "readMarkers", "unread", "runs", "steps", "replies", "cards",
 ];
 
-fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+pub(super) fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
     head.lines().find_map(|l| l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case(name)).map(|(_, v)| v.trim()))
 }
 
@@ -44,7 +44,7 @@ fn filler() -> Value {
 }
 
 /// Commits `changes` to each scope in one transaction, as a Bot's reply fanned out would.
-fn append(app: &AppState, at: i64, appends: Vec<(Scope, Vec<Value>)>) -> Vec<log::Committed> {
+pub(super) fn append(app: &AppState, at: i64, appends: Vec<(Scope, Vec<Value>)>) -> Vec<log::Committed> {
     let appends = appends.into_iter().map(|(scope, changes)| Append { scope, changes }).collect();
     app.db.with_conn(|c| log::append(c, at, |_| Ok(appends))).unwrap()
 }
@@ -78,7 +78,7 @@ fn resnapshot(reason: &str) -> Value {
     json!({ "code": "resnapshot_required", "error": error, "reason": reason })
 }
 
-fn last_event_id(cursor: &str) -> String {
+pub(super) fn last_event_id(cursor: &str) -> String {
     format!("{V1}Last-Event-ID: {cursor}\r\n")
 }
 
@@ -514,11 +514,10 @@ async fn check_snapshot(w: &Window, names: &mut Names, want: &Value, note: &str)
     assert_eq!(keys(&got), keys(want), "{note}");
 }
 
-/// `v` without its wall-clock times, which the trace fixes and botd takes from its clock,
-/// and without the changes later slices make (`unread.updated` is R9's).
+/// `v` without its wall-clock times, which the trace fixes and botd takes from its clock.
 pub(super) fn untimed(v: &Value) -> Value {
     match v {
-        Value::Array(a) => a.iter().filter(|x| x["kind"] != "unread.updated").map(untimed).collect(),
+        Value::Array(a) => a.iter().map(untimed).collect(),
         Value::Object(o) => o.iter().filter(|(k, _)| !matches!(k.as_str(), "at" | "createdAt" | "updatedAt" | "startedAt" | "endedAt")).map(|(k, x)| (k.clone(), untimed(x))).collect::<serde_json::Map<_, _>>().into(),
         _ => v.clone(),
     }

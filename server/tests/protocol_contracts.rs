@@ -252,6 +252,8 @@ fn every_runtime_speaks_the_contracts_protocol_version() {
     assert_eq!(quoted_after(&read(path), "public let superBotProtocolVersion = ", path), version, "{path}");
     let path = "apps/client/src/protocol/schema.ts";
     assert_eq!(quoted_after(&read(path), "export const PROTOCOL_VERSION = ", path), version, "{path}");
+    let path = "apps/client/electron/transport.mjs";
+    assert_eq!(quoted_after(&read(path), "export const PROTOCOL_VERSION = ", path), version, "{path}");
     let path = "server/tests/protocol_v1.rs";
     assert_eq!(quoted_after(&read(path), "const PROTOCOL_VERSION: &str = ", path), version, "{path}");
     let (major, minor) = version.split_once('.').unwrap();

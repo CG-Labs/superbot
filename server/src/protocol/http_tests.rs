@@ -126,9 +126,10 @@ async fn every_v1_route_needs_the_exact_version() {
         let twice = format!("{}{}", sends("1.0"), sends("1.0"));
         assert_eq!(call_with(port, method, path, &admin, &twice, body).await.0, 426, "{method} {path} with two version headers");
         assert_eq!(call_with(port, method, path, &admin, "X-SuperBot-Protocol: 1.0\r\n", body).await.0, 426, "{method} {path}: only the contract's header counts");
-        // Capabilities (R3, ADR 0366), the snapshot and the stream (R6, ADR 0369) are served:
-        // a stream with no cursor gets 410. Chat (R7, ADR 0376) serves replies and command
-        // lookups, which know neither of these; `draft.save` is R8's. The rest are still off.
+        // Capabilities (R3, ADR 0366), the snapshot and the stream (R6, ADR 0369), command
+        // lookup (ADR 0377) and replies (R7, ADR 0376) are served: a stream with no cursor
+        // gets 410, and a command never sent or a reply that doesn't exist 404. `draft.save`
+        // and the rest are still off.
         let past = match path {
             "/api/v1/capabilities" | "/api/v1/snapshot" => 200,
             "/api/v1/events" => 410,

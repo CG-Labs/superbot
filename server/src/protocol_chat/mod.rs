@@ -19,6 +19,7 @@ pub mod schema;
 #[cfg(test)]
 mod tests;
 
+use crate::protocol::read;
 use crate::protocol_log::{self as log, Abort, Append, Committed, Ctx, Decision, EntityRef, Scope};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Map, Value, json};
@@ -468,7 +469,8 @@ fn appends(
     for account in members {
         let scope = Scope::new(server_id, &account).map_err(|e| fail(e.to_string()))?;
         let (epoch, seq) = log::next_position(c, &scope, at)?;
-        let mut changes = Vec::with_capacity(outs.len());
+        let mut changes = Vec::with_capacity(outs.len() + 1);
+        let mut unread = None;
         for o in outs {
             match o {
                 Out::All(v) => changes.push(v.clone()),
@@ -477,12 +479,18 @@ fn appends(
                         "INSERT INTO protocol_chat_message_seqs (account_id, message_id, epoch, seq, pos) VALUES (?1, ?2, ?3, ?4, ?5)",
                         params![account, m.id, epoch, seq as i64, changes.len() as i64],
                     )?;
-                    changes.push(json!({ "kind": "message.created", "message": m.json(seq) }));
+                    let message = m.json(seq);
+                    if let Some(u) = read::index(c, &scope, &message)? {
+                        unread = Some(u);
+                    }
+                    changes.push(json!({ "kind": "message.created", "message": message }));
                 }
                 Out::Only(who, v) if *who == account => changes.push(v.clone()),
                 Out::Only(..) => {}
             }
         }
+        // The counts after the commit's last message, once.
+        changes.extend(unread);
         if !changes.is_empty() {
             out.push(Append { scope, changes });
         }

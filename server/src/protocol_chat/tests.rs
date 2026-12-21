@@ -13,6 +13,7 @@ fn db() -> Connection {
     let c = Connection::open_in_memory().unwrap();
     c.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
     log::install(&c).unwrap();
+    crate::protocol::read::install(&c).unwrap();
     install(&c).unwrap();
     c
 }
@@ -430,7 +431,15 @@ fn a_shared_thread_posts_to_everyone_without_a_run_and_only_the_sender_sees_its_
             Some("cmd_send_0001".into())
         )
     );
-    assert_eq!(by[1], ("acct_bob".into(), "message.created".into(), None));
+    assert_eq!(
+        by[1],
+        (
+            "acct_bob".into(),
+            "message.created,unread.updated".into(),
+            None
+        ),
+        "Alice's message is unread for Bob"
+    );
     assert!(section(&c, "acct_bob", "drafts").is_empty());
     assert!(section(&c, "acct_alice", "runs").is_empty());
     clean(&c, &["acct_alice", "acct_bob"]);
@@ -709,7 +718,10 @@ fn closing_a_reply_commits_its_text_and_fences_it() {
     )
     .unwrap();
     let changes = &made[0].event.changes;
-    assert_eq!(kinds(changes), ["message.created", "reply.closed"]);
+    assert_eq!(
+        kinds(changes),
+        ["message.created", "reply.closed", "unread.updated"]
+    );
     let m = &changes[0]["message"];
     assert_eq!(
         (

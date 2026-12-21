@@ -4,13 +4,16 @@
 //! (ADR 0366, Q20) are in [`cohort`]. Sign-in for Window Clients
 //! (`/api/auth/session*`, ADR 0367) is mounted here too, outside the gate, and v1 writes on
 //! the session cookie need its CSRF token. Snapshots and the event stream (ADR 0369) are in
-//! [`replay`]; chat commands, receipts and replies (ADR 0376) in [`chat`].
+//! [`replay`]; commands and their lookup in [`commands`], with chat (ADR 0376) in [`chat`]
+//! and Read Markers (ADR 0377) in [`read`].
 
 pub mod apns;
 pub mod chat;
 pub mod cohort;
+pub mod commands;
 pub mod csrf;
 pub mod gate;
+pub mod read;
 pub mod replay;
 
 use crate::AppState;
@@ -187,8 +190,8 @@ pub fn routes(app: AppState) -> Router<AppState> {
         .route("/v1/history", get(off))
         .route("/v1/events", get(replay::events))
         .route("/v1/replies/{reply_id}", get(chat::reply))
-        .route("/v1/commands", post(chat::command))
-        .route("/v1/commands/{command_id}", get(chat::lookup))
+        .route("/v1/commands", post(commands::submit))
+        .route("/v1/commands/{command_id}", get(commands::lookup))
         .route("/v1/cards/{card_id}/challenges", post(off))
         .route("/v1/push/apns", get(apns::get).put(apns::put).delete(apns::delete))
         .route("/v1", any(not_found))
@@ -238,7 +241,7 @@ async fn discovery(State(app): State<AppState>, headers: HeaderMap) -> Response 
     res
 }
 
-async fn off() -> Response {
+pub(crate) async fn off() -> Response {
     (StatusCode::NOT_IMPLEMENTED, Json(json!({ "error": "This Server doesn't serve this yet." }))).into_response()
 }
 
@@ -254,6 +257,8 @@ mod chat_http_tests;
 mod cohort_http_tests;
 #[cfg(test)]
 mod http_tests;
+#[cfg(test)]
+mod read_http_tests;
 #[cfg(test)]
 mod replay_http_tests;
 
