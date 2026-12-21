@@ -110,6 +110,23 @@ struct OutboxStoreTests {
         #expect(await relaunched.outbox(for: home).composers["th_2"]?.text == "unsynced words")
     }
 
+    @Test("a record this build can't decode is kept and never replaced; signing out deletes it")
+    func undecodableRecord() async throws {
+        let persistence = InMemoryMirrorPersistence()
+        let damaged = Data("{\"format\":2,\"outbox\":\"from a newer build\"}".utf8)
+        try persistence.write(damaged, for: home)
+        let store = OutboxStore(persistence: persistence)
+        #expect(await store.outbox(for: home).isEmpty)
+        let lease = await store.takeOver(home)
+        await #expect(throws: MirrorError.self) { try await write("new words", to: store, lease) }
+        #expect(try persistence.read(home) == damaged, "the record is kept as it was")
+
+        try await store.purge(.partition(home))
+        #expect(try persistence.read(home) == nil)
+        try await write("new session's words", to: store, await store.takeOver(home))
+        #expect(await store.outbox(for: home).composers["th_2"]?.text == "new session's words")
+    }
+
     @Test("a purge that can't delete its records still hides them after a relaunch, then deletes them")
     func unremovedPurgeAcrossRelaunch() async throws {
         let persistence = FlakyPersistence()

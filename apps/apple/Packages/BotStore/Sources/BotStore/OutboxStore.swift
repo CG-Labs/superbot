@@ -166,14 +166,19 @@ public actor OutboxStore {
         } catch {
             throw .persistence("couldn't read the stored drafts: \(error)")
         }
-        loaded.insert(partition)
-        guard let data else { return }
+        guard let data else {
+            loaded.insert(partition)
+            return
+        }
+        // Unlike the mirror, unsynced drafts and their command IDs can't be fetched again, so a
+        // record this build can't decode (damaged, or written by a newer one) is kept, and
+        // nothing replaces it. Signing out of the Account deletes it.
         guard let record = try? JSONDecoder().decode(Record.self, from: data),
             record.format == Record.format, record.outbox.partition == partition
         else {
-            try? persistence.remove(.partition(partition))
-            return
+            throw .persistence("couldn't decode the stored drafts")
         }
+        loaded.insert(partition)
         outboxes[partition] = record.outbox
     }
 
