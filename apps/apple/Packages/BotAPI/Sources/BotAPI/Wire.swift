@@ -28,7 +28,12 @@ public typealias UnreadCounts = Components.Schemas.UnreadCounts
 public typealias Run = Components.Schemas.Run
 public typealias Step = Components.Schemas.Step
 public typealias Card = Components.Schemas.Card
+public typealias CardTerm = Components.Schemas.CardTerm
+public typealias CardOption = Components.Schemas.CardOption
 public typealias Resolution = Components.Schemas.Resolution
+public typealias CardDecideCommand = Components.Schemas.CardDecideCommand
+public typealias AlreadyResolved = Components.Schemas.AlreadyResolved
+public typealias StaleReview = Components.Schemas.StaleReview
 
 /// The contract's counters (sequences and revisions) are decimal strings.
 public enum ProtocolCounter {

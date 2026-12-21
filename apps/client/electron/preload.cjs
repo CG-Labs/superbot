@@ -30,8 +30,8 @@ const PUSH = Object.freeze({
   lifecycle: "superbot:protocol-lifecycle",
 });
 
-/** The largest command the page may hand over; the main process checks again. */
-const MAX_COMMAND_BYTES = 256 * 1024;
+/** The largest command the page may hand over (transport.mjs's MAX_BODY_BYTES); the main process checks again. */
+const MAX_COMMAND_BYTES = 1024 * 1024;
 
 /**
  * Earlier desktop builds kept session tokens and passwords in the page's localStorage.

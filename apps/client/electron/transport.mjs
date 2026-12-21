@@ -30,8 +30,12 @@ const SUBSCRIPTION_ID = /^[A-Za-z0-9_-]{8,64}$/;
 export const REQUEST_TIMEOUT_MS = 30_000;
 /** A JSON answer larger than this is refused rather than held in memory. */
 export const MAX_JSON_BYTES = 8 * 1024 * 1024;
-/** A command or challenge body larger than this never leaves the app. */
-export const MAX_BODY_BYTES = 256 * 1024;
+/**
+ * A command or challenge body larger than this never leaves the app. A Draft or message holds
+ * up to 100,000 code points, which JSON escapes to at most 600 KB (six bytes for a control
+ * character), so the largest valid command fits.
+ */
+export const MAX_BODY_BYTES = 1024 * 1024;
 export const MAX_STREAMS_PER_WINDOW = 4;
 
 /** Main to page, never page to main. preload.cjs repeats these; a test checks they match. */

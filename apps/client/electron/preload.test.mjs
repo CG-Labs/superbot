@@ -5,7 +5,7 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import { IPC } from "./security.mjs";
-import { PUSH } from "./transport.mjs";
+import { MAX_BODY_BYTES, PUSH } from "./transport.mjs";
 
 const source = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "preload.cjs"), "utf8");
 
@@ -231,6 +231,11 @@ describe("preload", () => {
     assert.deepEqual(pushed, { ...PUSH });
   });
 
+  it("caps commands where the main process does", () => {
+    const [, expr] = source.match(/const MAX_COMMAND_BYTES = ([^;]+);/);
+    assert.equal(Function(`return ${expr}`)(), MAX_BODY_BYTES);
+  });
+
   it("copies only the named fields of protocol calls and refuses the rest", async () => {
     const { exposed, invoked } = loadPreload();
     const api = exposed.superbotDesktop;
@@ -240,6 +245,12 @@ describe("preload", () => {
     await api.protocolCommand({ generation: 2, command: live });
     assert.equal(invoked.length, 3);
     assert.notEqual(invoked[2][1].command, live, "the command is a copy");
+    // The largest Draft the contract allows crosses, however its characters escape.
+    for (const text of ["\u{1F600}".repeat(100_000), "\u0001".repeat(100_000)]) {
+      await api.protocolCommand({ generation: 2, command: { commandId: "cmd_00000002", kind: "draft.save", threadId: "th_1", baseRev: "0", text } });
+      assert.equal(invoked.at(-1)[1].command.text, text);
+    }
+    invoked.splice(3);
     for (const [fn, bad] of [
       ["protocolGet", { generation: 0, resource: "snapshot" }],
       ["protocolGet", { generation: 1.5, resource: "snapshot" }],
@@ -248,7 +259,7 @@ describe("preload", () => {
       ["protocolGet", { generation: 1, resource: "snapshot", headers: { Authorization: "x" } }],
       ["protocolDiscover", { generation: 1, server: 5 }],
       ["protocolCommand", { generation: 1, command: "message.send" }],
-      ["protocolCommand", { generation: 1, command: { text: "x".repeat(300 * 1024) } }],
+      ["protocolCommand", { generation: 1, command: { text: "x".repeat(1024 * 1024) } }],
       ["protocolChallenge", { generation: 1, cardId: "c1", request: { rev: "1" } }],
       ["protocolChallenge", { generation: 1, cardId: "c1", request: { rev: 1, digest: "d" } }],
       ["protocolSubscribe", { generation: 1, subscriptionId: "s", cursor: 1 }],
