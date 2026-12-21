@@ -74,6 +74,8 @@ export class SessionError extends Error {}
 
 /** The answer for a request that was never sent because its session ended while it waited. */
 const STALE = new WeakSet<ResponseLike>();
+/** The generation each answer's request was finally sent for, after any CSRF retry. */
+const SENT_FOR = new WeakMap<ResponseLike, number>();
 function stale(): ResponseLike {
   const res: ResponseLike = { status: 401, body: null, json: async () => ({ code: "unauthorized", error: "The session ended before this request was sent." }) };
   STALE.add(res);
@@ -286,15 +288,18 @@ export class BrowserSession {
    * ends locally even when botd can't be reached; the result says whether botd confirmed.
    */
   async signOut(): Promise<boolean> {
-    const gen = this.generation;
+    // The session the DELETE was finally sent for: a CSRF retry may have moved it on to a newer
+    // session of the same account, which it then signed out. A newer, unrelated one is kept.
+    let sentFor: number | undefined = this.generation;
     let confirmed = false;
     try {
       const res = await this.send(this.url(SESSION_PATH), { method: "DELETE", headers: { Accept: "application/json" } });
       confirmed = !STALE.has(res) && ((res.status >= 200 && res.status < 300) || res.status === 401 || res.status === 404);
+      sentFor = SENT_FOR.get(res);
     } catch {
       confirmed = false;
     }
-    if (gen === this.generation) this.end("signed_out", true);
+    if (sentFor === this.generation) this.end("signed_out", true);
     return confirmed;
   }
 
@@ -374,6 +379,7 @@ export class BrowserSession {
         }
       }
     }
+    SENT_FOR.set(res, sentFor);
     // Only a tab that held the session tells the others, so a stray old request can't end a newer one.
     if (res.status === 401 && sentFor === this.generation && this.guarded(url)) this.end("expired", this.st.status === "signed_in");
     return res;

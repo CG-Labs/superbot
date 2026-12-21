@@ -189,6 +189,30 @@ describe("BrowserSession: CSRF", () => {
     expect(sent().filter((s) => s.path === "/api/auth/session")).toHaveLength(1);
   });
 
+  test("sign-out retried after a rotated token clears every tab", async () => {
+    const server = new FakeServer();
+    const hub = new ChannelHub();
+    const scope: TabScope = { BroadcastChannel: hub.ctor() };
+    server.signIn("ana");
+    const a = track(tab(server, "a", scope));
+    const b = track(tab(server, "b", scope));
+    await Promise.all([a.session.refresh(), b.session.refresh()]);
+    const sa = await a.session.events({ cursor: "cur_1_30" });
+    const sb = await b.session.events({ cursor: "cur_1_30" });
+    server.rotate();
+    expect(await a.session.signOut()).toBe(true);
+    const deletes = a.sent().filter((s) => s.init.method === "DELETE");
+    expect(deletes).toHaveLength(2);
+    expect(server.cookie).toBeNull();
+    expect(a.session.state).toEqual({ status: "signed_out", reason: "signed_out" });
+    expect(a.ended).toEqual(["signed_out"]);
+    expect(sa.kind === "ok" && sa.body.isClosed).toBe(true);
+    await flush();
+    expect(b.session.state).toEqual({ status: "signed_out", reason: "signed_out" });
+    expect(b.ended).toEqual(["signed_out"]);
+    expect(sb.kind === "ok" && sb.body.isClosed).toBe(true);
+  });
+
   test("sign-out sends the CSRF token, and other origins can't read it from storage", async () => {
     const server = new FakeServer();
     const storage = new SharedStorage();
