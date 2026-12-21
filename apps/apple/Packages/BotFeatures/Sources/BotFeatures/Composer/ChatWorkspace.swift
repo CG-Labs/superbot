@@ -82,13 +82,17 @@ public final class ChatWorkspace {
     // MARK: Composing
 
     /// The thread's composer, shared by every window showing it. `nil` while no window shows
-    /// the partition. A window still switching to it is waited for: its cached threads can
-    /// show, and a thread open, before the switch attaches.
+    /// the partition. With no engine yet, a window still switching to it is waited for: its
+    /// cached threads can show, and a thread open, before the switch attaches.
     public func composer(for threadID: String, on partition: Partition) async -> ComposerModel? {
-        for pending in requests.values.filter({ $0.partition == partition }).map(\.task) {
-            await pending.value
+        var engine = await hub.composer(for: partition)
+        if engine == nil {
+            for pending in requests.values.filter({ $0.partition == partition }).map(\.task) {
+                await pending.value
+            }
+            engine = await hub.composer(for: partition)
         }
-        guard let engine = await hub.composer(for: partition) else { return nil }
+        guard let engine else { return nil }
         let key = ComposerKey(partition: partition, threadID: threadID)
         if let model = composers[key], model.engine === engine { return model }
         composers[key]?.stop()

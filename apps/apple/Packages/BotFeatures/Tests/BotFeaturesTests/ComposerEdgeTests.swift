@@ -71,6 +71,24 @@ private final class Switchboard: @unchecked Sendable {
     }
 }
 
+private actor Gate {
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var opened = false
+
+    var isWaiting: Bool { !waiters.isEmpty }
+
+    func wait() async {
+        guard !opened else { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func open() {
+        opened = true
+        for waiter in waiters { waiter.resume() }
+        waiters = []
+    }
+}
+
 private func hub(outbox: any MirrorPersistence = InMemoryMirrorPersistence(), board: Switchboard = Switchboard()) -> MirrorHub {
     MirrorHub(
         store: MirrorStore(persistence: InMemoryMirrorPersistence()), outbox: OutboxStore(persistence: outbox),
@@ -162,6 +180,43 @@ private func snapshot(for partition: Partition) throws -> Snapshot {
         disk.release()
         await toBob.value
         #expect(await opened.value != nil)
+    }
+
+    /// A window opening a thread on an Account another window already shows doesn't wait for
+    /// a third window's switch to it, which waits on an unrelated slow save.
+    @Test func aShownAccountOpensWithoutWaitingOnAnotherSwitch() async throws {
+        let botd = try FakeBotd(cards: [])
+        let transport = botd.transport(for: "mac")
+        let endpoint = try ServerEndpoint("https://srv-home.example")
+        let slow = botd.partition
+        let shown = Partition(server: endpoint.id, account: "acct_other")
+        let hub = MirrorHub(
+            store: MirrorStore(persistence: InMemoryMirrorPersistence()),
+            policy: RetryPolicy(base: .milliseconds(5), maximum: .milliseconds(20), jitter: 1...1),
+            composerPolicy: .init(debounce: .seconds(3600))
+        ) { partition in
+            guard partition == slow else { try await Task.sleep(for: .seconds(3600)); throw BotAPIError.locked }
+            return BotClient(endpoint: endpoint, transport: transport)
+        }
+        let workspace = ChatWorkspace(hub: hub, connections: ConnectionBoard())
+        let (first, second) = (UUID(), UUID())
+        await workspace.show(shown, in: first)
+        await workspace.show(slow, in: second)
+        await eventually("the window is live") { workspace.allowsActions(on: slow) }
+        let gate = Gate()
+        botd.onNextCommand(from: "mac") { await gate.wait() }
+        try #require(await workspace.composer(for: "th_4", on: slow)).type("Saved slowly")
+
+        let switching = Task { await workspace.show(shown, in: second) }
+        await eventually("the save is on its way") { await gate.isWaiting }
+        var opened: ComposerModel?
+        let opening = Task { opened = await workspace.composer(for: "th_1", on: shown) }
+        await eventually("the thread opens while the save waits") { opened != nil }
+        #expect(opened != nil)
+        #expect(await gate.isWaiting)
+        await gate.open()
+        await switching.value
+        await opening.value
     }
 
     /// Switching away drops the Account's cached mirror with its follower, so a later sign-out
