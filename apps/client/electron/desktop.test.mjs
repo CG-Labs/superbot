@@ -6,6 +6,7 @@ import { describe, it } from "node:test";
 import { startDesktop } from "./desktop.mjs";
 import { fakeSafeStorage, standInBotd, standInBrowser } from "./testing.mjs";
 import { APP_ENTRY, APP_SCHEME, IPC, SECURE_WEB_PREFERENCES } from "./security.mjs";
+import { PROTOCOL_VERSION, PUSH } from "./transport.mjs";
 
 /** Just enough of Electron to watch what the app asks of it. */
 function fakeElectron({ fetch = async () => assert.fail("no network"), openExternal, primary = true } = {}) {
@@ -22,7 +23,15 @@ function fakeElectron({ fetch = async () => assert.fail("no network"), openExter
     constructor(options) {
       this.options = options;
       this.listeners = {};
-      this.webContents = { id: nextId++ };
+      this.webContents = {
+        id: nextId++,
+        sent: [],
+        send(channel, payload) {
+          this.sent.push([channel, payload]);
+        },
+        isDestroyed: () => false,
+        once: () => {},
+      };
       windows.push(this);
     }
     on(name, fn) {
@@ -278,5 +287,163 @@ describe("main-process sign-in (ADR 0372)", () => {
     }
     assert.throws(() => call(IPC.signIn), /invalid arguments/);
     assert.equal(fake.calls.filter((c) => c[0] === "openExternal").length, 0);
+  });
+});
+
+describe("main-process protocol transport (ADR 0375)", () => {
+  async function until(check, what) {
+    for (let i = 0; i < 300; i++) {
+      if (await check()) return;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.fail(`timed out waiting for ${what}`);
+  }
+
+  /** Two Servers, each with its own Account, signed in through the real wiring. */
+  async function twoServers() {
+    const home = await standInBotd();
+    const work = await standInBotd({ user: { id: "u_bob", email: "bob@example.com", name: "Bob" } });
+    const browser = standInBrowser();
+    const fake = await start("win32", { fetch: (url, init) => fetch(url, init), openExternal: (url) => browser.open(url) });
+    const contents = fake.windows[0].webContents;
+    const event = { sender: contents, senderFrame: topFrame };
+    const answers = [];
+    const call = async (channel, ...args) => {
+      const out = await fake.handlers.get(channel)(event, ...args);
+      answers.push(out);
+      return out;
+    };
+    const homeStatus = await call(IPC.signIn, { server: home.url, provider: "microsoft" });
+    await browser.done();
+    const workStatus = await call(IPC.signIn, { server: work.url, provider: "microsoft" });
+    await browser.done();
+    const homeAccount = homeStatus.active;
+    const workAccount = workStatus.active;
+    const pushed = (channel) => contents.sent.filter(([c]) => c === channel).map(([, p]) => p);
+    const state = () => call(IPC.protocolState);
+    const close = async () => {
+      await home.close();
+      await work.close();
+    };
+    return { home, work, fake, contents, call, answers, pushed, state, homeAccount, workAccount, close };
+  }
+
+  it("runs requests and the event stream with the active session, and the page never sees a token", async () => {
+    const t = await twoServers();
+    try {
+      const s = await t.state();
+      assert.equal(s.active.server, t.work.url, "the newest sign-in is active");
+      assert.equal(s.locked, false);
+      const snap = await t.call(IPC.protocolGet, { generation: s.generation, resource: "snapshot" });
+      assert.equal(snap.status, 200);
+      assert.equal(snap.body.accountId, "u_bob");
+      const req = t.work.seen.requests.at(-1);
+      assert.equal(req.headers.authorization, `Bearer ${t.work.seen.issued[0]}`);
+      assert.equal(req.headers["superbot-protocol-version"], PROTOCOL_VERSION);
+      assert.equal(req.headers["superbot-client-build"], "windows/1.2.3");
+
+      const receipt = await t.call(IPC.protocolCommand, { generation: s.generation, command: { commandId: "cmd_00000001", kind: "message.send", threadId: "t1", text: "hi" } });
+      assert.equal(receipt.status, 200);
+      assert.equal(t.work.seen.requests.at(-1).body.protocolVersion, PROTOCOL_VERSION);
+
+      const open = await t.call(IPC.protocolSubscribe, { generation: s.generation, subscriptionId: "sub_00000001", cursor: "cur_1" });
+      assert.equal(open.kind, "stream");
+      const [stream] = t.work.seen.streams;
+      assert.equal(stream.lastEventId, "cur_1");
+      stream.write("event: commit\nid: cur_2\ndata: {}\n\n");
+      await until(() => t.pushed(PUSH.event).some((e) => e.type === "data"), "the bytes");
+
+      const everything = JSON.stringify([t.answers, t.contents.sent.map(([c, p]) => [c, { ...p, chunk: p.chunk ? Buffer.from(p.chunk).toString() : undefined }])]);
+      for (const token of [...t.home.seen.issued, ...t.work.seen.issued]) assert.ok(!everything.includes(token), "no token crosses IPC");
+    } finally {
+      await t.close();
+    }
+  });
+
+  it("closes streams and refuses the old session's answers on lock, and resumes after unlock", async () => {
+    const t = await twoServers();
+    try {
+      const g1 = (await t.state()).generation;
+      await t.call(IPC.protocolSubscribe, { generation: g1, subscriptionId: "sub_00000001", cursor: "cur_1" });
+      const [stream] = t.work.seen.streams;
+      let release;
+      t.work.protocol.hold = new Promise((r) => (release = r));
+      const pending = t.call(IPC.protocolGet, { generation: g1, resource: "snapshot" });
+      await until(() => t.work.seen.requests.some((r) => r.path === "/api/v1/snapshot"), "the request in flight");
+
+      const locked = await t.call(IPC.lockSession);
+      assert.equal(locked.locked, true);
+      assert.equal((await pending).code, "session_changed", "the in-flight answer never reaches the page");
+      await until(() => stream.isClosed, "botd to see the stream closed");
+      assert.equal(t.pushed(PUSH.event).at(-1).type, "closed");
+      stream.write("event: commit\nid: cur_9\ndata: {}\n\n");
+      release();
+      t.work.protocol.hold = null;
+
+      const after = await t.state();
+      assert.ok(after.generation > g1);
+      assert.equal(after.locked, true);
+      await until(() => t.pushed(PUSH.lifecycle).some((l) => l.locked && l.generation === after.generation), "the locked lifecycle");
+      assert.equal((await t.call(IPC.protocolGet, { generation: g1, resource: "snapshot" })).code, "session_changed");
+      assert.equal((await t.call(IPC.protocolGet, { generation: after.generation, resource: "snapshot" })).code, "locked");
+      assert.equal((await t.call(IPC.protocolSubscribe, { generation: after.generation, subscriptionId: "sub_00000002", cursor: "cur_1" })).code, "locked");
+      assert.equal(t.pushed(PUSH.event).filter((e) => e.type === "data").length, 0);
+
+      await t.call(IPC.unlockSession);
+      const unlocked = await t.state();
+      assert.ok(unlocked.generation > after.generation);
+      assert.equal((await t.call(IPC.protocolGet, { generation: unlocked.generation, resource: "snapshot" })).status, 200);
+    } finally {
+      await t.close();
+    }
+  });
+
+  it("switching accounts and Servers ends the other's stream and sends the new one's token", async () => {
+    const t = await twoServers();
+    try {
+      const g1 = (await t.state()).generation;
+      await t.call(IPC.protocolSubscribe, { generation: g1, subscriptionId: "sub_00000001", cursor: "cur_1" });
+      const [workStream] = t.work.seen.streams;
+
+      await t.call(IPC.switchAccount, t.homeAccount);
+      await until(() => workStream.isClosed, "the work stream to close");
+      const s = await t.state();
+      assert.equal(s.active.server, t.home.url);
+      assert.equal(s.active.accountId, "u_alice");
+      assert.equal((await t.call(IPC.protocolGet, { generation: g1, resource: "snapshot" })).code, "session_changed");
+      const snap = await t.call(IPC.protocolGet, { generation: s.generation, resource: "snapshot" });
+      assert.equal(snap.body.accountId, "u_alice");
+      assert.equal(t.home.seen.requests.at(-1).headers.authorization, `Bearer ${t.home.seen.issued[0]}`);
+      assert.ok(t.work.seen.requests.every((r) => r.headers.authorization !== `Bearer ${t.home.seen.issued[0]}`), "one Server never sees another's token");
+      await until(() => t.pushed(PUSH.lifecycle).some((l) => l.generation === s.generation && l.active.server === t.home.url), "the switch lifecycle");
+    } finally {
+      await t.close();
+    }
+  });
+
+  it("signing out or purging closes everything and leaves no session to use", async () => {
+    const t = await twoServers();
+    try {
+      const g1 = (await t.state()).generation;
+      await t.call(IPC.protocolSubscribe, { generation: g1, subscriptionId: "sub_00000001", cursor: "cur_1" });
+      const [stream] = t.work.seen.streams;
+      await t.call(IPC.signOut, t.workAccount);
+      await until(() => stream.isClosed, "the stream to close");
+      const s = await t.state();
+      assert.equal(s.active.server, t.home.url, "the other account takes over");
+      assert.equal((await t.call(IPC.protocolGet, { generation: g1, resource: "snapshot" })).code, "session_changed");
+
+      await t.call(IPC.purgeSessions);
+      const purged = await t.state();
+      assert.equal(purged.active, null);
+      assert.equal((await t.call(IPC.protocolGet, { generation: purged.generation, resource: "snapshot" })).code, "no_session");
+      assert.equal((await t.call(IPC.protocolDiscover, { generation: purged.generation })).code, "no_session");
+      const pub = await t.call(IPC.protocolDiscover, { generation: purged.generation, server: t.home.url });
+      assert.equal(pub.status, 200, "discovery needs no session");
+      assert.equal(pub.body.protocolVersion, PROTOCOL_VERSION);
+      assert.equal(t.home.seen.requests.at(-1).headers.authorization, undefined);
+    } finally {
+      await t.close();
+    }
   });
 });

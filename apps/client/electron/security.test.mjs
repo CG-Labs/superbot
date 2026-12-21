@@ -175,6 +175,75 @@ describe("IPC", () => {
   });
 });
 
+describe("protocol IPC (ADR 0375)", () => {
+  const trusted = { sender: appContents, senderFrame: topFrame() };
+
+  function setup(overrides = {}) {
+    const calls = [];
+    const record = (name) => async (...args) => {
+      calls.push([name, ...args]);
+      return { kind: "response", generation: 1, status: 200, json: true, body: {} };
+    };
+    const transport = {
+      lifecycle: record("lifecycle"),
+      discover: record("discover"),
+      get: record("get"),
+      command: record("command"),
+      challenge: record("challenge"),
+      subscribe: record("subscribe"),
+      unsubscribe: (...args) => void calls.push(["unsubscribe", ...args]),
+      ...overrides,
+    };
+    const ipc = fakeIpcMain();
+    registerIpc(ipc, ipcHandlers({ appInfo: () => ({}), openExternal: async () => {}, transport }), isApp);
+    const call = (channel, ...args) => ipc.handlers.get(channel)(trusted, ...args);
+    return { ipc, calls, call };
+  }
+
+  it("hands the transport parsed arguments, and the calling window to stream calls", async () => {
+    const { calls, call } = setup();
+    await call(IPC.protocolState);
+    await call(IPC.protocolGet, { generation: 1, resource: "snapshot" });
+    await call(IPC.protocolSubscribe, { generation: 1, subscriptionId: "sub_00000001", cursor: "c1" });
+    await call(IPC.protocolUnsubscribe, { subscriptionId: "sub_00000001" });
+    assert.deepEqual(calls[0][0], "lifecycle");
+    assert.deepEqual(calls[1], ["get", { generation: 1, resource: "snapshot" }]);
+    assert.deepEqual(calls[2], ["subscribe", 1, { generation: 1, subscriptionId: "sub_00000001", cursor: "c1" }, appContents]);
+    assert.deepEqual(calls[3], ["unsubscribe", { subscriptionId: "sub_00000001" }, appContents]);
+  });
+
+  it("refuses untrusted senders and malformed calls before the transport runs", () => {
+    const { ipc, calls, call } = setup();
+    const iframe = { sender: appContents, senderFrame: { url: "app://superbot/", parent: topFrame() } };
+    const foreign = { sender: foreignContents, senderFrame: topFrame() };
+    for (const channel of [IPC.protocolState, IPC.protocolGet, IPC.protocolCommand, IPC.protocolSubscribe]) {
+      for (const event of [iframe, foreign]) assert.throws(() => ipc.handlers.get(channel)(event, { generation: 1, resource: "snapshot" }), /sender refused/);
+    }
+    for (const [channel, args] of [
+      [IPC.protocolState, ["extra"]],
+      [IPC.protocolGet, [{ generation: 1, resource: "snapshot", path: "/api/admin" }]],
+      [IPC.protocolGet, [{ generation: 1, resource: "reply", id: "../x" }]],
+      [IPC.protocolCommand, [{ generation: 1, command: { kind: "message.send" } }]],
+      [IPC.protocolDiscover, [{ generation: 1, server: "javascript:alert(1)" }]],
+      [IPC.protocolSubscribe, [{ generation: 1, subscriptionId: "sub_00000001", cursor: "a\nb" }]],
+      [IPC.protocolUnsubscribe, [{}]],
+    ]) {
+      assert.throws(() => call(channel, ...args), /invalid arguments/, `${channel} ${JSON.stringify(args)}`);
+    }
+    assert.deepEqual(calls, []);
+  });
+
+  it("answers an unexpected failure with a fixed error, never its message", async () => {
+    const boom = async () => {
+      throw new Error(`fetch failed https://bots.example.test Bearer sbs_${"1".repeat(64)}`);
+    };
+    const { call } = setup({ get: boom, subscribe: boom });
+    for (const answer of [await call(IPC.protocolGet, { generation: 1, resource: "snapshot" }), await call(IPC.protocolSubscribe, { generation: 1, subscriptionId: "sub_00000001", cursor: "c" })]) {
+      assert.deepEqual(answer, { kind: "error", generation: 0, code: "network", message: "Couldn't reach the Server." });
+    }
+  });
+});
+
 function fakeContents() {
   const listeners = {};
   return {

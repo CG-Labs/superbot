@@ -3,6 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { parseAccount, parseSignIn } from "./sessions.mjs";
+import { parseChallenge, parseCommand, parseDiscover, parseGet, parseSubscribe, parseUnsubscribe } from "./transport.mjs";
 
 /** The app is served from this privileged scheme rather than file://, so it has one origin. */
 export const APP_SCHEME = "app";
@@ -54,6 +55,13 @@ export const IPC = Object.freeze({
   unlockSession: "superbot:session-unlock",
   signOut: "superbot:session-sign-out",
   purgeSessions: "superbot:session-purge",
+  protocolState: "superbot:protocol-state",
+  protocolDiscover: "superbot:protocol-discover",
+  protocolGet: "superbot:protocol-get",
+  protocolCommand: "superbot:protocol-command",
+  protocolChallenge: "superbot:protocol-challenge",
+  protocolSubscribe: "superbot:protocol-subscribe",
+  protocolUnsubscribe: "superbot:protocol-unsubscribe",
 });
 
 export const MAX_URL_LENGTH = 2048;
@@ -99,12 +107,30 @@ const oneArg = (check) => (args) => {
   return v ? [v] : null;
 };
 
+/** A transport call that throws unexpectedly answers with a fixed error, never its message. */
+const settled = (fn) => async (...args) => {
+  try {
+    return await fn(...args);
+  } catch {
+    return { kind: "error", generation: 0, code: "network", message: "Couldn't reach the Server." };
+  }
+};
+
 /**
  * Each channel parses its arguments; anything else is refused before it runs. The session
- * calls (ADR 0372) answer with status views only; no channel returns a token.
+ * calls (ADR 0372) answer with status views only; the protocol calls (ADR 0375) with a
+ * status and JSON body, or stream bytes pushed to the calling window. No channel returns a
+ * token. `run` gets the parsed arguments, then the calling web contents.
  */
-export function ipcHandlers({ appInfo, openExternal, session }) {
+export function ipcHandlers({ appInfo, openExternal, session, transport }) {
   return {
+    [IPC.protocolState]: { parse: noArgs, run: () => transport.lifecycle() },
+    [IPC.protocolDiscover]: { parse: oneArg(parseDiscover), run: settled((r) => transport.discover(r)) },
+    [IPC.protocolGet]: { parse: oneArg(parseGet), run: settled((r) => transport.get(r)) },
+    [IPC.protocolCommand]: { parse: oneArg(parseCommand), run: settled((r) => transport.command(r)) },
+    [IPC.protocolChallenge]: { parse: oneArg(parseChallenge), run: settled((r) => transport.challenge(r)) },
+    [IPC.protocolSubscribe]: { parse: oneArg(parseSubscribe), run: settled((r, sender) => transport.subscribe(r.generation, r, sender)) },
+    [IPC.protocolUnsubscribe]: { parse: oneArg(parseUnsubscribe), run: (r, sender) => transport.unsubscribe(r, sender) },
     [IPC.sessionStatus]: { parse: noArgs, run: () => session.status() },
     [IPC.signIn]: { parse: oneArg(parseSignIn), run: (request) => session.signIn(request) },
     [IPC.cancelSignIn]: { parse: noArgs, run: () => session.cancelSignIn() },
@@ -136,7 +162,7 @@ export function registerIpc(ipcMain, handlers, isAppContents) {
       if (!isTrustedSender(event, isAppContents)) throw new Error(`${channel}: sender refused`);
       const parsed = parseArgs(args);
       if (!parsed) throw new Error(`${channel}: invalid arguments`);
-      return run(...parsed);
+      return run(...parsed, event.sender);
     });
   }
 }
