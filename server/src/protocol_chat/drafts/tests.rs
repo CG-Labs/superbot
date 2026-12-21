@@ -79,9 +79,9 @@ fn head(c: &Connection, account: &str) -> log::Head {
     log::head(c, &scope(account), AT).unwrap()
 }
 
-fn clean(c: &Connection, accounts: &[&str]) {
-    for a in accounts {
-        assert_eq!(log::verify(c, &scope(a)).unwrap(), Vec::<String>::new(), "{a}");
+fn clean(c: &Connection, partitions: &[&str]) {
+    for (i, p) in partitions.iter().enumerate() {
+        assert_eq!(log::verify(c, &scope(p)).unwrap(), Vec::<String>::new(), "partition {i}");
     }
 }
 
