@@ -1,6 +1,9 @@
 // Replays protocol/v1/fixtures through the typed client, the SSE parser and the stream cursor
 // (ADR 0365). The mirror's entities are W6's; here each window's requests, decoded records and
-// end position (seq, epoch, stale, updateRequired) must match the trace.
+// end position (seq, epoch, stale, updateRequired) must match the trace. protocol/v1/conformance.json
+// (ADR 0368) lists every fixture: each negative trace a window can see is refused with the
+// manifest's text, and the rest must replay clean, so the manifest changes when this client
+// starts catching one.
 import fs from "fs";
 import path from "path";
 import { isDeepStrictEqual } from "util";
@@ -9,6 +12,14 @@ import { LAST_EVENT_ID_HEADER, PROTOCOL_VERSION, VERSION_HEADER, type SseRecord 
 import { follow, StreamCursor, type BodyReader, type EventStream, type StreamEnd } from "../protocol/stream";
 
 const FIXTURES = path.resolve(__dirname, "../../../../protocol/v1/fixtures");
+const MANIFEST = path.resolve(FIXTURES, "../conformance.json");
+
+type Verdict = { refuses: string } | "unseen";
+interface Manifest {
+  protocolVersion: string;
+  canonical: Record<string, string>;
+  invalid: Record<string, { violates: string; typescript: Verdict }>;
+}
 
 type Json = Record<string, unknown>;
 interface FxWindow {
@@ -41,12 +52,25 @@ interface Fixture {
   violates?: string;
 }
 
-function load(dir: string): Fixture[] {
+function files(dir: string): string[] {
   return fs
     .readdirSync(dir)
     .filter((f) => f.endsWith(".json") && f !== "fixture.schema.json")
-    .sort()
-    .map((f) => JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")) as Fixture);
+    .sort();
+}
+
+function load(dir: string): (Fixture & { file: string })[] {
+  return files(dir).map((file) => ({ ...(JSON.parse(fs.readFileSync(path.join(dir, file), "utf8")) as Fixture), file }));
+}
+
+/** Notes that this runtime covered a fixture, for the cross-runtime parity check. Only when
+ *  `SUPERBOT_CONFORMANCE_DIR` is set, as `protocol/v1/check.sh` and CI do. */
+function report(kind: "canonical" | "invalid", file: string, outcome: "replayed" | "refused" | "unseen") {
+  const root = process.env.SUPERBOT_CONFORMANCE_DIR;
+  if (!root) return;
+  const dir = path.join(root, "typescript", kind);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, file), outcome);
 }
 
 /** A response body the test writes into as the trace's SSE steps arrive. */
@@ -285,39 +309,49 @@ async function replay(fx: Fixture, wire: Wire): Promise<string[]> {
   return problems;
 }
 
+const manifest = JSON.parse(fs.readFileSync(MANIFEST, "utf8")) as Manifest;
 const canonical = load(FIXTURES);
 const invalid = load(path.join(FIXTURES, "invalid"));
+
+describe("conformance.json", () => {
+  it("lists every fixture on disk, and no others", () => {
+    expect(Object.keys(manifest.canonical).sort()).toEqual(canonical.map((f) => f.file));
+    expect(Object.keys(manifest.invalid).sort()).toEqual(invalid.map((f) => f.file));
+    expect(manifest.protocolVersion).toBe(PROTOCOL_VERSION);
+  });
+});
 
 describe("canonical fixtures", () => {
   it("covers every scenario", () => {
     expect(canonical.map((f) => f.scenario).sort()).toEqual(["M1", "M1", "M2", "M3", "M4", "M5", "Q20", "Q21"]);
-    for (const f of canonical) expect(f.protocolVersion).toBe(PROTOCOL_VERSION);
+    for (const f of canonical) {
+      expect(f.protocolVersion).toBe(PROTOCOL_VERSION);
+      expect(manifest.canonical[f.file]).toBe(f.scenario);
+    }
   });
 
   for (const fx of canonical) {
     describe(fx.id, () => {
       it.each(WIRES.map((w) => [w.name, w] as const))("replays with %s", async (_name, wire) => {
         expect(await replay(fx, wire)).toEqual([]);
+        report("canonical", fx.file, "replayed");
       });
     });
   }
 });
 
-/** Traces whose broken rule a single window can see; the rest need botd's or every window's view. */
-const SEEN_BY_A_WINDOW: Record<string, RegExp> = {
-  "delta-with-id": /malformed record: delta: only commit records carry an id/,
-  "seq-as-number": /malformed record: caught_up: caught_up\.seq is not a string/,
-  "unknown-change-kind": /malformed record: commit: commit\.changes\[0\]\.kind is not one of/,
-  "gap-in-log": /malformed record: commit: commit\.seq doesn't follow commit\.prev/,
-  "mismatch-served": /200 read as update_required/,
-  "wrong-update-action": /200 read as invalid_response \(compatibility\.action doesn't fit client_newer\)/,
-};
-
-describe("invalid fixtures a window can catch", () => {
-  it.each(Object.entries(SEEN_BY_A_WINDOW))("%s is refused", async (id, why) => {
-    const fx = invalid.find((f) => f.id === id);
-    expect(fx).toBeDefined();
-    const problems = await replay(fx!, WIRES[0]);
-    expect(problems.join("\n")).toMatch(why);
+describe("invalid fixtures", () => {
+  it.each(invalid.map((fx) => [fx.file, fx] as const))("%s gets the manifest's verdict", async (file, fx) => {
+    const entry = manifest.invalid[file];
+    expect(entry?.violates).toBe(fx.violates);
+    const verdict = entry.typescript;
+    const problems = (await replay(fx, WIRES[0])).join("\n");
+    if (verdict === "unseen") {
+      expect(problems).toBe("");
+      report("invalid", file, "unseen");
+    } else {
+      expect(problems).toContain(verdict.refuses);
+      report("invalid", file, "refused");
+    }
   });
 });

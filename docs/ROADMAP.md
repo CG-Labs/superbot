@@ -251,6 +251,8 @@ Locked by the owner on 20 Dec 2026 ([product decisions](product-decisions.md)): 
 
 **A2 Transport done** ([ADR 0364](adr/0364-apple-transport.md)): the Apple apps' `BotAPI` speaks protocol v1 over the generated Swift client, parses and resumes the event stream, replays every fixture on Linux, and shows inline update guidance on a version mismatch.
 
+**C2 Contracts done** ([ADR 0368](adr/0368-protocol-contract-gate.md)): the `protocol` workflow and `protocol/v1/check.sh` fail on drift between `openapi.yaml` and the pinned Swift and TypeScript bindings, replay every canonical and negative fixture through Rust, Swift and TypeScript, and check that each runtime covered every fixture listed in `protocol/v1/conformance.json` with the outcome it names.
+
 ---
 
 ## Deployment & hosting
