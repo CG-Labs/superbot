@@ -80,8 +80,7 @@ impl IntoResponse for UpdateRequired {
 
 /// `records` for as long as the Server speaks `client`'s version. When it switches, the
 /// stream sends `update_required` and ends, as the contract's `UpdateRequiredRecord` says.
-/// `GET /api/v1/events` (R6) wraps its records in this.
-#[cfg_attr(not(test), allow(dead_code))]
+/// `GET /api/v1/events` (ADR 0369) wraps its records in this.
 pub fn until_switched<S>(gate: &Gate, client: Version, records: S) -> impl Stream<Item = Result<Event, Infallible>> + Send + use<S>
 where
     S: Stream<Item = Result<Event, Infallible>> + Send + 'static,

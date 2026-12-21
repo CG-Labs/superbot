@@ -1,5 +1,6 @@
 //! The version gate (ADR 0362) on the real router: discovery open to every client, an exact
-//! match on everything under `/api/v1/`, the Q21 trace replayed, and legacy routes untouched.
+//! match on everything under `/api/v1/`, and legacy routes untouched. The Q21 trace replays
+//! on the real stream in `replay_http_tests`.
 
 use super::gate::{self, until_switched};
 use super::{Claim, VERSION, Version};
@@ -18,7 +19,6 @@ use std::convert::Infallible;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-const Q21: &str = include_str!("../../../protocol/v1/fixtures/q21-version-mismatch.json");
 const BUILD: &str = concat!("botd ", env!("CARGO_PKG_VERSION"));
 
 /// Every route of the contract under `/api/v1/`, with a body where it takes one.
@@ -126,8 +126,13 @@ async fn every_v1_route_needs_the_exact_version() {
         let twice = format!("{}{}", sends("1.0"), sends("1.0"));
         assert_eq!(call_with(port, method, path, &admin, &twice, body).await.0, 426, "{method} {path} with two version headers");
         assert_eq!(call_with(port, method, path, &admin, "X-SuperBot-Protocol: 1.0\r\n", body).await.0, 426, "{method} {path}: only the contract's header counts");
-        // Capabilities are served (R3, ADR 0366); the rest are still off.
-        let past = if path == "/api/v1/capabilities" { 200 } else { 501 };
+        // Capabilities (R3, ADR 0366), the snapshot and the stream (R6, ADR 0369) are served:
+        // a stream with no cursor gets 410. The rest are still off.
+        let past = match path {
+            "/api/v1/capabilities" | "/api/v1/snapshot" => 200,
+            "/api/v1/events" => 410,
+            _ => 501,
+        };
         let (code, _, res) = call_with(port, method, path, &admin, &sends("1.0"), body).await;
         assert_eq!(code, past, "{method} {path}: past the gate: {res}");
         assert_eq!(call_with(port, method, path, &admin, "superbot-protocol-version: 1.0\r\n", body).await.0, past, "header names are case-insensitive");
@@ -157,7 +162,7 @@ async fn credentials_and_roles_come_before_the_gate() {
     let (_, member) = user_with(port, &admin, "m@example.com", "member").await;
     let (_, reader) = user_with(port, &admin, "r@example.com", "readonly").await;
     for (who, auth) in [("member", &member), ("readonly", &reader)] {
-        assert_eq!(call_with(port, "GET", "/api/v1/snapshot", auth, &sends("1.0"), "").await.0, 501, "{who}");
+        assert_eq!(call_with(port, "GET", "/api/v1/snapshot", auth, &sends("1.0"), "").await.0, 200, "{who}");
         let (code, _, res) = call_with(port, "GET", "/api/v1/snapshot", auth, &sends("0.9"), "").await;
         assert_eq!((code, parse(&res)), (426, update_required("1.0", Some("0.9"))), "{who}");
     }
@@ -168,6 +173,7 @@ async fn credentials_and_roles_come_before_the_gate() {
     assert_eq!(call_with(port, "POST", "/api/v1/cards/card_1/challenges", &reader, &sends("1.0"), body).await.0, 403, "nor decide cards");
     let bot = key.auth(&app.db.create_bot("A", "#fff", "waddle", "claude", None, true).id);
     assert_eq!(call_with(port, "GET", "/api/v1/snapshot", &bot, &sends("0.9"), "").await.0, 426, "a Bot is gated like anyone");
+    assert_eq!(call_with(port, "GET", "/api/v1/snapshot", &bot, &sends("1.0"), "").await.0, 403, "and has no mirror");
     assert_eq!(call_with(port, "POST", "/api/v1/cards/card_1/challenges", &bot, &sends("1.0"), body).await.0, 403, "nor can a Bot");
 }
 
@@ -189,14 +195,14 @@ async fn a_switched_server_refuses_its_old_version() {
     app.protocol.switch(Version::parse("1.1").unwrap());
     let (code, _, res) = call_with(port, "GET", "/api/v1/snapshot", &admin, &sends("1.0"), "").await;
     assert_eq!((code, parse(&res)), (426, update_required("1.1", Some("1.0"))));
-    assert_eq!(call_with(port, "GET", "/api/v1/snapshot", &admin, &sends("1.1"), "").await.0, 501);
+    assert_eq!(call_with(port, "GET", "/api/v1/snapshot", &admin, &sends("1.1"), "").await.0, 200);
     assert_eq!(discover(port, &sends("1.1")).await["protocolVersion"], "1.1");
 }
 
 // ---- Streams ----
 
-/// `GET /api/v1/events` is off until R6, so this stands in for it behind the real gate:
-/// no records, until the Server switches version.
+/// A stream with no records, behind the real gate, until the Server switches version.
+/// The real `GET /api/v1/events` (ADR 0369) is tested in `replay_http_tests`.
 async fn serve_stand_in_stream(app: AppState) -> u16 {
     async fn events(State(app): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
         let client = Claim::of(&headers).version().expect("the gate let it through");
@@ -316,55 +322,4 @@ async fn a_stream_outlives_its_gate() {
     drop(tx);
     let got: Vec<_> = (&mut s).collect().await;
     assert_eq!(wire(got).await, "data: still here\n\n");
-}
-
-// ---- The Q21 trace ----
-
-/// Replays `protocol/v1/fixtures/q21-version-mismatch.json` against the real router. Routes
-/// still off answer 501 where the trace has 200, which shows the gate let them through;
-/// the trace's open stream is the stand-in behind the same gate and the same App.
-#[tokio::test]
-async fn q21_replays() {
-    let (port, app, admin, _) = serve_app().await;
-    app.db.set_setting("protocol_server_id", "srv_home");
-    let stream_port = serve_stand_in_stream(app.clone()).await;
-    let trace: Value = serde_json::from_str(Q21).unwrap();
-    assert_eq!(trace["protocolVersion"], VERSION.to_string());
-    let mut open = None;
-    let mut checked = 0;
-    for step in trace["steps"].as_array().unwrap() {
-        let note = step["note"].as_str().unwrap_or_default();
-        if let Some(sse) = step.get("sse") {
-            let to = sse[0]["data"]["serverVersion"].as_str().unwrap();
-            app.protocol.switch(Version::parse(to).unwrap());
-            let (s, rest) = open.take().expect("an open stream");
-            assert_eq!(&Value::from(records(s, rest).await), sse, "{note}");
-            checked += 1;
-            continue;
-        }
-        let req = &step["request"];
-        let (method, path) = (req["method"].as_str().unwrap(), req["path"].as_str().unwrap());
-        let extra: String = req["headers"].as_object().into_iter().flatten().map(|(k, v)| format!("{k}: {}\r\n", v.as_str().unwrap())).collect();
-        let body = req.get("body").map(Value::to_string).unwrap_or_default();
-        let want = &step["response"];
-        let status = want["status"].as_u64().unwrap() as u16;
-        let auth = if path.starts_with("/api/v1/") { admin.as_str() } else { "" };
-        let (code, _, got) = call_with(port, method, path, auth, &extra, &body).await;
-        if path.starts_with("/api/v1/") && status == 200 {
-            assert_eq!(code, 501, "{note}: past the gate, to a route that's still off: {got}");
-            if path == "/api/v1/events" {
-                open = Some(open_stream(stream_port, &extra).await);
-            }
-        } else {
-            let mut want = want["body"].clone();
-            if path == "/api/protocol" {
-                assert_eq!(want["server"]["build"], "botd 0.1.0");
-                want["server"]["build"] = json!(BUILD);
-            }
-            assert_eq!((code, parse(&got)), (status, want), "{note}");
-        }
-        checked += 1;
-    }
-    assert_eq!(checked, trace["steps"].as_array().unwrap().len());
-    assert!(open.is_none(), "the stream ended");
 }
