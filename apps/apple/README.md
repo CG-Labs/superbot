@@ -16,12 +16,12 @@ apps/apple/
 
 | Package | Holds | Builds on Linux |
 |---|---|---|
-| `BotAPI` | Identifiers, Server origins, the partition key (one Account on one Server), the protocol v1 client (exact version matching, typed requests over the generated [`SuperBotProtocol`](../../protocol/v1/codegen/swift) package, the event stream parser and resume cursor), botd's session routes (start URL, one-use code exchange, sign-out) and APNs registration (`/api/v1/push/apns`) | Yes |
+| `BotAPI` | Identifiers, Server origins, the partition key (one Account on one Server), the protocol v1 client (exact version matching, typed requests over the generated [`SuperBotProtocol`](../../protocol/v1/codegen/swift) package, the event stream parser and resume cursor), botd's session routes (start URL, one-use code exchange, sign-out), APNs registration (`/api/v1/push/apns`) and the Daily Briefing's source and Routine routes (`/api/sources`, `/api/briefing/routine`) | Yes |
 | `BotAuth` | Sign-in (`ASWebAuthenticationSession`, PKCE `S256`, state and callback checks), the Keychain session vault per partition, the app lock, per-window session binding, and sign-out that revokes on botd and purges everything local; credentials never print | Yes, with an in-memory Keychain and scripted sheet; the Apple adapters compile out |
 | `BotStore` | The Session Mirror per partition: protocol v1's projection rules, and one atomic record of projection and cursor per Server and Account on disk (hashed file names, no backups, purged on sign-out); botd stays the authority | Yes |
 | `BotSync` | The gate (actions only once caught up on a gap-free stream), the sync engine (resume from the stored cursor, rebuild from a snapshot on a gap or reset, refetch a streaming reply after a hole, back off and retry) and one shared stream per partition across windows | Yes |
 | `BotDesign` | Design tokens matching `apps/client/src/tokens.json`, shared SwiftUI pieces such as the inline update banner | Tokens only |
-| `BotFeatures` | Account list, per-window state, update guidance, alerts (APNs registration, rotation, removal and tap routing), approval cards (exact terms, digest check, blocked unknowns, decisions only unlocked and live), iPhone and Mac scenes | Model only; the notification delegate and views compile out |
+| `BotFeatures` | Account list, per-window state, update guidance, alerts (APNs registration, rotation, removal and tap routing), approval cards (exact terms, digest check, blocked unknowns, decisions only unlocked and live), the Daily Briefing (flag, setup, coverage, pause, disconnect, safe source links, accessibility metadata), iPhone and Mac scenes | Model only; the notification delegate and views compile out |
 
 Dependencies point one way: `SuperBotProtocol` ← `BotAPI` ← `BotAuth`, `BotStore` ← `BotSync` ← `BotFeatures`; `BotDesign` stands alone. `BotAuth`, `BotStore` and `BotFeatures` also use [`swift-crypto`](https://github.com/apple/swift-crypto) for SHA-256 (CryptoKit on Apple platforms). The apps depend only on `BotFeatures`. Keep server and harness logic out of the client: it presents what botd says.
 
@@ -40,6 +40,10 @@ Each window keeps its own presentation (which Account, which tab). Debug builds 
 ## Review
 
 `ReviewDesk` ([ADR 0389](../../docs/adr/0389-apple-review-cards.md)) decides approval cards for one Account, shared by every window on it. A card shows its title and every term exactly as botd signed them, checked against its digest; anything the app can't show safely (an unknown kind or effect, or characters that could hide text) is still shown, with hidden characters drawn as code points, but blocks the decision with an update prompt. Cards with fields the contract doesn't define fail to decode and never reach review. Approve and Deny work only while unlocked on a live, caught-up stream, are never queued, and use a fresh challenge that any lock discards. `ReviewModel` redraws a window whenever the mirror, the desk, the stream or the lock changes, so a win on another device or in another window turns its buttons off at once.
+
+## Daily Briefing
+
+`BriefingBoard` ([ADR 0391](../../docs/adr/0391-apple-daily-briefing.md)) keeps one `BriefingModel` per Account, fed by that Account's mirror, sync phase and the app lock, and forgets it on sign-out. The briefing shows only while `daily_briefing_v1` is on in the mirror's capabilities (newest revision wins), or while an inbox or schedule is left to stop; then only pause and disconnect work, as on botd. The screen walks through connecting the Microsoft 365 inbox, choosing a time and zone, and shows the schedule, next and last run in the Routine's zone, and the latest briefing's coverage and partial-read notices. Citation labels show verbatim; opening one asks botd for the exact message link and opens it only if it's `https` Outlook on the web, never while locked. Each control's VoiceOver label, hint, traits and focus order come from `BriefingState`, so the Linux tests check them. Until the scenes have sessions, the apps pass a `BriefingBoard()` that never loads; connect it with `attach(to:)` and `follow(_:store:sync:)`.
 
 ## Build on a Mac
 
@@ -105,4 +109,4 @@ apps/apple/scripts/test-packages.sh
 
 ## Next
 
-Putting the mirror, sign-in, alerts and approval cards on screen, and drafts (A5), follow as separate pull requests. Until then the scenes say they aren't connected and keep actions off.
+Putting the mirror, sign-in, alerts, approval cards and the Daily Briefing's live data on screen, and drafts (A5), follow as separate pull requests. Until then the scenes say they aren't connected and keep actions off.

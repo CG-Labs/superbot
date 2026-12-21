@@ -405,7 +405,7 @@ public actor ReviewDesk {
         case .notFound, .invalidTarget: .gone
         case .invalidRequest(message: let message): .refused(message)
         case .transport, .cancelled, .resnapshotRequired, .historyExpired, .rateLimited, .unexpectedStatus,
-            .malformedResponse, .malformedStream, .invalidArgument:
+            .malformedResponse, .malformedStream, .invalidArgument, .source:
             .offline
         }
     }

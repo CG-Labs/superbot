@@ -39,6 +39,35 @@ import Testing
         #expect(window.selectedTab == .bots)
     }
 
+    @Test func aHiddenBriefingIsNeverTheTabShown() {
+        let window = WindowState()
+        window.reconcile(with: directory.entries)
+        window.selectedTab = .briefing
+        window.presentation.showsBriefing = true
+        #expect(window.visibleTab(briefingVisible: true) == .briefing)
+        #expect(window.visibleTab(briefingVisible: false) == .chats)
+        #expect(window.showsBriefing(briefingVisible: true))
+        #expect(!window.showsBriefing(briefingVisible: false))
+
+        window.briefingVisibility(true, for: acme1)
+        #expect(window.selectedTab == .briefing)
+        window.briefingVisibility(false, for: acme1)
+        #expect(window.selectedTab == .chats, "the window moves off the briefing when it goes away")
+        #expect(!window.presentation.showsBriefing)
+    }
+
+    @Test func anotherAccountsBriefingGoingAwayMovesOnlyItsPresentation() {
+        let window = WindowState()
+        window.reconcile(with: directory.entries)
+        window.selectedTab = .briefing
+        window.select(acme2)
+        window.selectedTab = .briefing
+        window.briefingVisibility(false, for: acme1)
+        #expect(window.selectedTab == .briefing)
+        window.select(acme1)
+        #expect(window.selectedTab == .chats)
+    }
+
     @Test func twoWindowsAreIndependent() {
         let first = WindowState()
         let second = WindowState()
