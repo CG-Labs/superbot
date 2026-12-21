@@ -4,6 +4,7 @@
 //! (`/api/auth/session*`, ADR 0367) is mounted here too, outside the gate, and v1 writes on
 //! the session cookie need its CSRF token.
 
+pub mod apns;
 pub mod csrf;
 pub mod gate;
 
@@ -183,6 +184,7 @@ pub fn routes(app: AppState) -> Router<AppState> {
         .route("/v1/commands", post(off))
         .route("/v1/commands/{command_id}", get(off))
         .route("/v1/cards/{card_id}/challenges", post(off))
+        .route("/v1/push/apns", get(apns::get).put(apns::put).delete(apns::delete))
         .route("/v1", any(not_found))
         .route("/v1/", any(not_found))
         .route("/v1/{*rest}", any(not_found))
@@ -233,6 +235,8 @@ async fn not_found() -> Response {
     (StatusCode::NOT_FOUND, Json(json!({ "code": "not_found", "error": "Not found." }))).into_response()
 }
 
+#[cfg(test)]
+mod apns_http_tests;
 #[cfg(test)]
 mod http_tests;
 
