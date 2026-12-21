@@ -1,6 +1,6 @@
 # SuperBot for iPhone, iPad and Mac
 
-Native SwiftUI apps, in Swift 6 with complete concurrency checking ([ADR 0359](../../docs/adr/0359-native-apple-apps-scaffold.md); the decision to go native is [ADR 0355](../../docs/adr/0355-apple-native-swiftui-and-windows-web-clients.md)). Both apps launch and show their scenes. `BotAPI` speaks protocol v1 ([ADR 0364](../../docs/adr/0364-apple-transport.md)) and `BotAuth` signs in ([ADR 0371](../../docs/adr/0371-apple-sign-in-keychain-and-app-lock.md)), but the scenes don't connect to a Server until the mirror (A4) wires them up.
+Native SwiftUI apps, in Swift 6 with complete concurrency checking ([ADR 0359](../../docs/adr/0359-native-apple-apps-scaffold.md); the decision to go native is [ADR 0355](../../docs/adr/0355-apple-native-swiftui-and-windows-web-clients.md)). Both apps launch and show their scenes. `BotAPI` speaks protocol v1 ([ADR 0364](../../docs/adr/0364-apple-transport.md)) and `BotAuth` signs in ([ADR 0371](../../docs/adr/0371-apple-sign-in-keychain-and-app-lock.md)), and `BotStore` with `BotSync` keep each Account's Session Mirror in step with botd ([ADR 0382](../../docs/adr/0382-apple-mirror-store-and-sync.md)), but the scenes don't connect to a Server yet.
 
 ## Layout
 
@@ -18,12 +18,12 @@ apps/apple/
 |---|---|---|
 | `BotAPI` | Identifiers, Server origins, the partition key (one Account on one Server), the protocol v1 client (exact version matching, typed requests over the generated [`SuperBotProtocol`](../../protocol/v1/codegen/swift) package, the event stream parser and resume cursor), botd's session routes (start URL, one-use code exchange, sign-out) and APNs registration (`/api/v1/push/apns`) | Yes |
 | `BotAuth` | Sign-in (`ASWebAuthenticationSession`, PKCE `S256`, state and callback checks), the Keychain session vault per partition, the app lock, per-window session binding, and sign-out that revokes on botd and purges everything local; credentials never print | Yes, with an in-memory Keychain and scripted sheet; the Apple adapters compile out |
-| `BotStore` | A cache kept apart per partition; botd stays the authority | Yes |
-| `BotSync` | The gate: actions only on a live, gap-free stream | Yes |
+| `BotStore` | The Session Mirror per partition: protocol v1's projection rules, and one atomic record of projection and cursor per Server and Account on disk (hashed file names, no backups, purged on sign-out); botd stays the authority | Yes |
+| `BotSync` | The gate (actions only once caught up on a gap-free stream), the sync engine (resume from the stored cursor, rebuild from a snapshot on a gap or reset, refetch a streaming reply after a hole, back off and retry) and one shared stream per partition across windows | Yes |
 | `BotDesign` | Design tokens matching `apps/client/src/tokens.json`, shared SwiftUI pieces such as the inline update banner | Tokens only |
 | `BotFeatures` | Account list, per-window state, update guidance, alerts (APNs registration, rotation, removal and tap routing), iPhone and Mac scenes | Model only; the notification delegate compiles out |
 
-Dependencies point one way: `SuperBotProtocol` ← `BotAPI` ← `BotAuth`, `BotStore`, `BotSync` ← `BotFeatures`; `BotDesign` stands alone. `BotAuth` also uses [`swift-crypto`](https://github.com/apple/swift-crypto) for SHA-256 (CryptoKit on Apple platforms). The apps depend only on `BotFeatures`. Keep server and harness logic out of the client: it presents what botd says.
+Dependencies point one way: `SuperBotProtocol` ← `BotAPI` ← `BotAuth`, `BotStore` ← `BotSync` ← `BotFeatures`; `BotDesign` stands alone. `BotAuth` and `BotStore` also use [`swift-crypto`](https://github.com/apple/swift-crypto) for SHA-256 (CryptoKit on Apple platforms). The apps depend only on `BotFeatures`. Keep server and harness logic out of the client: it presents what botd says.
 
 When a Server speaks another Protocol Version, its screens show an inline "Update required" banner naming both versions and who must act. The update link comes from the app, never the Server: set it with `.environment(\.updateChannel, .appStore(url))` once the app has a store listing. Until then the banner offers no link.
 
@@ -97,8 +97,8 @@ The portable packages build and test with the [Swift 6.2 toolchain](https://www.
 apps/apple/scripts/test-packages.sh
 ```
 
-`BotAPI`'s tests replay every fixture in [`protocol/v1/fixtures`](../../protocol/v1/fixtures) through the client, with the event stream cut into chunks as small as one byte.
+`BotAPI`'s tests replay every fixture in [`protocol/v1/fixtures`](../../protocol/v1/fixtures) through the client, with the event stream cut into chunks as small as one byte. `BotStore`'s replay every fixture through the mirror and check each window's projection against the fixture's `expect`; `BotSync`'s drive the M1 mid-stream join end to end on iPhone, Mac and web against a scripted botd.
 
 ## Next
 
-The mirrored thread store and sync (which also put sign-in and alerts on screen), drafts and approvals follow as separate pull requests. Until then the scenes say they aren't connected and keep actions off.
+Putting the mirror, sign-in and alerts on screen, drafts (A5) and approvals (A6) follow as separate pull requests. Until then the scenes say they aren't connected and keep actions off.
