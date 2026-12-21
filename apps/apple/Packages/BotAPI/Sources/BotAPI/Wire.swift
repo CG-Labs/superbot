@@ -16,6 +16,33 @@ public typealias CardRejection = Components.Schemas.CardRejection
 public typealias Envelope = Components.Schemas.Envelope
 public typealias ReplyDelta = Components.Schemas.ReplyDelta
 public typealias CaughtUp = Components.Schemas.CaughtUp
+public typealias Change = Components.Schemas.Change
+public typealias BotSummary = Components.Schemas.BotSummary
+public typealias BotArrangement = Components.Schemas.BotArrangement
+/// Named so it never shadows Foundation's `Thread`.
+public typealias ChatThread = Components.Schemas.Thread
+public typealias Message = Components.Schemas.Message
+public typealias Draft = Components.Schemas.Draft
+public typealias ReadMarker = Components.Schemas.ReadMarker
+public typealias UnreadCounts = Components.Schemas.UnreadCounts
+public typealias Run = Components.Schemas.Run
+public typealias Step = Components.Schemas.Step
+public typealias Card = Components.Schemas.Card
+public typealias Resolution = Components.Schemas.Resolution
+
+/// The contract's counters (sequences and revisions) are decimal strings.
+public enum ProtocolCounter {
+    /// The counter's value, or `nil` when it isn't a non-negative decimal integer of at most 19
+    /// digits with no leading zeros.
+    public static func value(_ text: String) -> UInt64? {
+        WireFormat.counter(text)
+    }
+
+    /// Whether `text` is a cursor this client would send back as `Last-Event-ID`.
+    public static func isCursor(_ text: String) -> Bool {
+        WireFormat.isCursor(text)
+    }
+}
 
 /// The contract's string patterns for values a client sends back to botd. Checked before
 /// sending, so nothing from a Server can smuggle a header or path through this client.
