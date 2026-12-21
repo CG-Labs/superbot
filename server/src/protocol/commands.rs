@@ -1,13 +1,14 @@
 //! `POST /api/v1/commands` and `GET /api/v1/commands/{commandId}` (ADR 0377). Each command
 //! runs once per (Server, Account, command ID) through the ordered log (ADR 0363), which
 //! keeps its receipt with its commit. The Account is the signed-in person's, never one the
-//! body names. `read.advance` (R9) and `card.decide` (R10, in [`super::decisions`]) are
-//! served; the other kinds answer `501` until their slice lands.
+//! body names. `message.send` (R7, ADR 0376), `read.advance` (R9) and `card.decide` (R10, in
+//! [`super::decisions`]) are served; the other kinds answer `501` until their slice lands.
 
 use super::read;
 use super::replay::{Reader, no_store};
-use crate::protocol_log::{self as log, Answer};
 use crate::audit::Who;
+use crate::protocol_chat as chat;
+use crate::protocol_log::{self as log, Answer};
 use crate::users::Caller;
 use crate::{AppState, db};
 use axum::extract::rejection::JsonRejection;
@@ -53,8 +54,21 @@ pub async fn submit(State(app): State<AppState>, Extension(c): Extension<Caller>
             let at = db::now();
             answer(app.db.with_conn(|conn| log::submit(conn, &reader.scope, &body, at, |ctx| read::advance(ctx, &cmd))))
         }
+        Some("message.send") => {
+            let version = app.protocol.version().to_string();
+            answer(app.db.with_conn(|conn| log::submit(conn, &reader.scope, &body, db::now(), |ctx| chat::send(ctx, &version, &body))))
+        }
         Some("card.decide") => super::decisions::command(&app, &c, &by, &body).await,
-        Some("draft.save" | "message.send" | "bots.arrange") => no_store(super::off().await),
+        // Unless its command ID already has a receipt: then `submit` answers it as any reuse,
+        // with the stored answer or `command_id_reused`.
+        Some("draft.save" | "bots.arrange") => {
+            let id = body.get("commandId").and_then(Value::as_str).unwrap_or_default();
+            match app.db.with_conn(|conn| log::lookup(conn, &reader.scope, id)) {
+                Ok(Some(_)) => answer(app.db.with_conn(|conn| log::submit(conn, &reader.scope, &body, db::now(), |_| Err(log::Abort::Failed("not served yet".into()))))),
+                Ok(None) => no_store(super::off().await),
+                Err(e) => failed(e),
+            }
+        }
         _ => invalid_request("Unknown command kind."),
     }
 }
