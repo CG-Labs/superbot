@@ -402,6 +402,11 @@ pub fn classify(method: &Method, path: &str) -> Perm {
         ("GET", ["sources"]) | ("DELETE", ["sources", "m365"]) => Account,
         ("POST", ["sources", "m365", "connect"]) => Write,
         ("GET", ["sources", "m365", "messages"] | ["sources", "m365", "messages", _]) => Read,
+        // The Daily Briefing Routine (ADR 0384): your own only. Handlers refuse Bots, service
+        // accounts and API keys, and check the cohort flag to set or resume; seeing, pausing and
+        // removing only narrow.
+        ("GET" | "DELETE", ["briefing", "routine"]) | ("POST", ["briefing", "routine", "pause"]) => Account,
+        ("PUT", ["briefing", "routine"]) | ("POST", ["briefing", "routine", "resume"]) => Write,
 
         // The Window Client protocol (ADR 0360, ADR 0362), behind its version gate. Handlers
         // recheck each command, and a challenge only leads to a decision.

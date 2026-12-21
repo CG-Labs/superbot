@@ -57,6 +57,7 @@ mod interface_http_tests;
 mod command_analysis_http_tests;
 mod chromium;
 mod cron;
+mod daily_routine;
 mod handover;
 #[cfg(test)]
 mod handover_http_tests;
@@ -1104,6 +1105,7 @@ async fn main() {
 
     app.recover();
     cron::start(app.clone());
+    daily_routine::start(app.clone());
     billing::start_metering(app.clone());
     billing_mail::start(app.clone());
     team_billing::start(app.clone());
@@ -1452,6 +1454,8 @@ fn router(app: AppState, auth_state: Arc<Auth>) -> Router {
         .merge(protocol::routes(app.clone()))
         // Daily Briefing sources (ADR 0374): consent, disconnect and reads of the caller's own inbox.
         .merge(source::routes())
+        // The Daily Briefing Routine (ADR 0384): the caller's own schedule, pause and history.
+        .merge(daily_routine::routes())
         .route_layer(middleware::from_fn(obs::note_route));
     // SCIM has its own bearer tokens and error format, so its own guard, not `auth` (ADR 0023).
     let scim_routes = Router::new()

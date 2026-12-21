@@ -74,6 +74,7 @@ tar = { version = "0.4", default-features = false }
 flate2 = "1"
 p12-keystore = "0.4"
 pkcs8 = { version = "0.11", features = ["encryption", "std"] }
+chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["test-util"] }

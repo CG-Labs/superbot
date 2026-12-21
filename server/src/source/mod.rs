@@ -158,6 +158,14 @@ pub fn erase(c: &Connection, user: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Whether the person has a Microsoft 365 inbox connected, read on `c` so a Routine can check
+/// it in its own transaction (ADR 0384). Says nothing about the tokens: a read still refreshes
+/// or revokes them.
+pub fn connected_in(app: &App, c: &Connection, user: &str) -> rusqlite::Result<bool> {
+    app.sources.install(c)?;
+    c.query_row("SELECT EXISTS (SELECT 1 FROM source_accounts WHERE provider = ? AND user_id = ?)", [PROVIDER, user], |r| r.get(0))
+}
+
 /// Sealed values in the source tables, for the master key's rotation and recovery
 /// (`secrets::sealed`): each with the statement that replaces it, its rowid and context.
 pub fn sealed_rows(c: &Connection) -> rusqlite::Result<Vec<(&'static str, i64, String, String)>> {
