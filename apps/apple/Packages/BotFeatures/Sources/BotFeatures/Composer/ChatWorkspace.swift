@@ -173,10 +173,12 @@ public final class ChatWorkspace {
     }
 
     /// No window shows the partition, so the hub dropped its engine: stop following it, so the
-    /// next window to show it follows the new engine.
+    /// next window to show it follows the new engine. Its cached mirror goes too: without a
+    /// follower, a sign-out's purge couldn't clear it.
     private func forgetIfHidden(_ partition: Partition) {
         guard !windows.values.contains(partition) else { return }
         for task in followers.removeValue(forKey: partition) ?? [] { task.cancel() }
+        mirrors[partition] = nil
         for (key, model) in composers where key.partition == partition {
             model.stop()
             composers[key] = nil
@@ -189,7 +191,10 @@ public final class ChatWorkspace {
         let phases = await sync.phases()
         followers[partition] = [
             Task { [weak self] in
-                for await mirror in mirrorUpdates { self?.mirrors[partition] = mirror }
+                for await mirror in mirrorUpdates {
+                    guard !Task.isCancelled else { return }
+                    self?.mirrors[partition] = mirror
+                }
             },
             Task { [weak self] in
                 for await phase in phases { self?.connections.show(phase, for: partition) }

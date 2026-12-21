@@ -82,6 +82,22 @@ private func decode<T: Decodable>(_ type: T.Type, _ json: [String: Any]) throws 
     try JSONDecoder().decode(T.self, from: JSONSerialization.data(withJSONObject: json))
 }
 
+private func snapshot(for partition: Partition) throws -> Snapshot {
+    try decode(
+        Snapshot.self,
+        [
+            "protocolVersion": "1.0", "scope": ["serverId": "srv_acme", "accountId": partition.account.rawValue],
+            "epoch": "ep_1", "head": "42", "cursor": "cur_1_42", "generatedAt": 1,
+            "capabilities": ["revision": "1", "workflows": []],
+            "bots": [["id": "bot_1", "name": "Scout", "rev": "1"]],
+            "arrangement": ["rev": "1", "order": ["bot_1"], "pins": []],
+            "threads": [["id": "th_1", "botId": "bot_1", "title": "Today", "rev": "1", "shared": false, "createdAt": 1]],
+            "messages": [], "history": [], "drafts": [], "readMarkers": [],
+            "unread": ["total": 0, "threads": [], "bots": []],
+            "runs": [], "steps": [], "replies": [], "cards": [],
+        ])
+}
+
 /// Edge cases of the composer and thread views (ADR 0388).
 @MainActor
 @Suite struct ComposerEdgeTests {
@@ -146,6 +162,31 @@ private func decode<T: Decodable>(_ type: T.Type, _ json: [String: Any]) throws 
         disk.release()
         await toBob.value
         #expect(await opened.value != nil)
+    }
+
+    /// Switching away drops the Account's cached mirror with its follower, so a later sign-out
+    /// can't leave its conversations on screen.
+    @Test func anAccountSwitchedAwayFromLeavesNothingCached() async throws {
+        let world = AlertWorld()
+        let hub = hub()
+        let workspace = ChatWorkspace(hub: hub, connections: ConnectionBoard())
+        let window = UUID()
+        await workspace.show(world.ada, in: window)
+        let lease = await hub.store.takeOver(world.ada)
+        try await hub.store.rebuild(lease, from: try snapshot(for: world.ada))
+        await eventually("the threads show") { !workspace.threads(on: world.ada).isEmpty }
+
+        await workspace.show(world.bob, in: window)
+        #expect(workspace.threads(on: world.ada).isEmpty)
+        #expect(workspace.mirrors[world.ada] == nil)
+        try await hub.purge(.partition(world.ada))
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(workspace.threads(on: world.ada).isEmpty, "nothing of the signed-out Account comes back")
+
+        let other = UUID()
+        try await hub.store.rebuild(await hub.store.takeOver(world.ada), from: try snapshot(for: world.ada))
+        await workspace.show(world.ada, in: other)
+        await eventually("showing it again follows the mirror") { !workspace.threads(on: world.ada).isEmpty }
     }
 
     /// Backgrounding doesn't make the view disappear, so the scene going inactive saves the
