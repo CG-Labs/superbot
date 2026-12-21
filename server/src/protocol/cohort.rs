@@ -182,14 +182,10 @@ impl IntoResponse for WorkflowDisabled {
 /// Every handler and job that starts a flagged workflow calls this (or [`check`]) first:
 /// capabilities only describe, they never grant (ADR 0366).
 pub fn require(app: &App, account: Option<&str>, workflow: &str) -> Result<(), WorkflowDisabled> {
-    let known = WORKFLOWS.contains(&workflow);
     let got = with(app, |c| {
         let revision = revision(c)?;
-        let on = match account.filter(|_| known) {
-            Some(a) => match cohort_of(c, a)? {
-                Some(cohort) => flag(c, workflow, &cohort)?.0,
-                None => false,
-            },
+        let on = match account {
+            Some(a) => on(c, a, workflow)?,
             None => false,
         };
         Ok((on, revision))
@@ -202,6 +198,22 @@ pub fn require(app: &App, account: Option<&str>, workflow: &str) -> Result<(), W
             Err(WorkflowDisabled::new(workflow, 0))
         }
     }
+}
+
+fn on(c: &Connection, account: &str, workflow: &str) -> rusqlite::Result<bool> {
+    if !WORKFLOWS.contains(&workflow) {
+        return Ok(false);
+    }
+    Ok(match cohort_of(c, account)? {
+        Some(cohort) => flag(c, workflow, &cohort)?.0,
+        None => false,
+    })
+}
+
+/// [`require`]'s answer read on `c`, so a write can check the flag in its own transaction.
+pub fn enabled_in(app: &App, c: &Connection, account: &str, workflow: &str) -> rusqlite::Result<bool> {
+    app.protocol.cohorts.install(c)?;
+    on(c, account, workflow)
 }
 
 /// Middleware for the routes of one workflow, after sign-in and the version gate:
