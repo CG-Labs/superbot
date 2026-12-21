@@ -113,6 +113,23 @@ struct ComposerDraftTests {
         await eventually("the mirror has revision 2") { await phone.draftInMirror()?.rev == "2" }
     }
 
+    @Test("concurrent first writes share one lease, so none is lost")
+    func concurrentFirstWrites() async throws {
+        for _ in 0..<20 {
+            let phone = try Device("iphone", botd: FakeBotd(threads: (1...8).map { "th_\($0)" }))
+            await phone.hub.attach(phone.window, to: phone.partition)
+            let sync = try #require(await phone.hub.composer(for: phone.partition))
+            await withTaskGroup(of: Void.self) { group in
+                for thread in 1...8 {
+                    group.addTask { await sync.edit("th_\(thread)", text: "Note \(thread)", seen: 0) }
+                }
+            }
+            let composers = await phone.hub.outbox.outbox(for: phone.partition).composers
+            #expect(composers.count == 8)
+            await phone.hub.detach(phone.window)
+        }
+    }
+
     @Test("a save lost in transit is retried with the same command ID and text")
     func retriedSaveKeepsItsID() async throws {
         let botd = FakeBotd()
@@ -388,6 +405,43 @@ struct ComposerSendTests {
         #expect(botd.messages().map(\.text) == ["Did it go?"])
         let ids = botd.strings("iphone", kind: "message.send", "commandId")
         #expect(ids.count == 2 && ids[0] != ids[1], "a fresh Send is a new intent")
+    }
+
+    @Test(
+        "a send stored when the app quit before its answer is looked up after relaunch",
+        arguments: [true, false])
+    func quitMidSend(reachedBotd: Bool) async throws {
+        let botd = FakeBotd()
+        let disk = InMemoryMirrorPersistence()
+        let outbox = OutboxStore(persistence: disk)
+        let partition = try Fixtures.partition(server: "srv_home", account: "acct_ana")
+        let lease = await outbox.takeOver(partition)
+        let intent = try #require(
+            try await outbox.update(lease) { outbox in
+                outbox.withComposer("th_2", server: nil) { composer -> SendIntent? in
+                    composer.edit("Sent as the app quit", seen: 0)
+                    return composer.beginSend(id: "cmd_quit_00000001")
+                }
+            })
+        #expect(intent.phase == .sending)
+        if reachedBotd {
+            _ = try await botd.client(for: "iphone", partition: partition).send(intent.command)
+        }
+
+        let relaunched = try Device("iphone", botd: botd, outbox: OutboxStore(persistence: disk))
+        _ = await relaunched.open()
+        await eventually("the send is settled") { await relaunched.composer()?.unsettledSend == nil }
+        #expect(botd.lookups("iphone").contains(intent.commandID))
+        if reachedBotd {
+            await eventually("it lands once") { await relaunched.composer()?.sends.isEmpty == true }
+            #expect(botd.messages().map(\.text) == ["Sent as the app quit"])
+            #expect(await relaunched.composer()?.text == "")
+        } else {
+            #expect(botd.messages().isEmpty)
+            #expect(await relaunched.composer()?.notice == .notSent)
+            #expect(await relaunched.composer()?.text == "Sent as the app quit")
+        }
+        #expect(botd.commands("iphone", kind: "message.send").count == (reachedBotd ? 1 : 0))
     }
 
     @Test("a pending send shows as pending until botd commits it, then reconciles with the mirror")

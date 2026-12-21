@@ -55,9 +55,12 @@ public actor ComposerSync {
     private let connector: Connector
     private let policy: Policy
     private var lease: OutboxStore.Lease?
+    private var leasing: Task<OutboxStore.Lease, Never>?
     private var live = false
     private var observers: [Task<Void, Never>] = []
     private var debounces: [String: Task<Void, Never>] = [:]
+    /// Sends whose request is on its way.
+    private var sending: Set<String> = []
     /// Threads whose save is due: typing paused, or the app relaunched with unsaved text.
     private var due: Set<String> = []
     /// Requests on their way, by key, so each goes once at a time.
@@ -113,6 +116,7 @@ public actor ComposerSync {
         cancelTimers()
         era += 1
         lease = nil
+        leasing = nil
         due = []
         failures = [:]
         for key in busy { release(key) }
@@ -245,8 +249,12 @@ public actor ComposerSync {
     }
 
     private func markStoredDue() async {
-        for composer in await outboxNow().composers.values where composer.hasUnsyncedEdits {
-            due.insert(composer.threadID)
+        for composer in await outboxNow().composers.values {
+            if composer.hasUnsyncedEdits { due.insert(composer.threadID) }
+            // Stored as sending, but no request is on its way: the app quit before the answer.
+            if let send = composer.unsettledSend, send.phase == .sending, !sending.contains(send.commandID) {
+                await change { $0.withExisting(composer.threadID) { $0.sendLost(send.commandID) } }
+            }
         }
         if live { await flushAll() }
     }
@@ -346,7 +354,9 @@ public actor ComposerSync {
 
     private func perform(_ intent: SendIntent) async -> SendOutcome {
         let era = self.era
+        sending.insert(intent.commandID)
         let outcome = await send(intent.command)
+        sending.remove(intent.commandID)
         guard era == self.era else { return .refused(.cancelled) }
         let result = await settle(intent, outcome)
         switch result {
@@ -569,11 +579,21 @@ public actor ComposerSync {
         retrying = [:]
     }
 
+    /// One takeover at a time: two would revoke each other, and the engine could keep the
+    /// revoked lease.
     private func currentLease() async -> OutboxStore.Lease {
         if let lease { return lease }
-        let taken = await outbox.takeOver(partition)
-        if let lease { return lease }
-        lease = taken
+        if let leasing { return await leasing.value }
+        let era = self.era
+        let outbox = self.outbox
+        let partition = self.partition
+        let task = Task { await outbox.takeOver(partition) }
+        leasing = task
+        let taken = await task.value
+        if era == self.era {
+            lease = taken
+            leasing = nil
+        }
         return taken
     }
 
