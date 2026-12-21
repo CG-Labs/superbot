@@ -18,7 +18,7 @@ use crate::audit::{Outcome as AuditOutcome, Who};
 use crate::protocol::cohort::{self, DAILY_BRIEFING};
 use crate::runner::App;
 use crate::users::Caller;
-use axum::body::Bytes;
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{Extension, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -732,10 +732,10 @@ fn skip_waiting(c: &Connection, user: &str, reason: &str, now: i64) -> rusqlite:
 /// audited `briefing.routine_set`. Needs `daily_briefing_v1`. A changed time takes effect from
 /// now: a time already past today waits for tomorrow, and a date that has had its occurrence
 /// never gets a second.
-async fn set(State(app): State<AppState>, Extension(caller): Extension<Caller>, Extension(by): Extension<Who>, body: Bytes) -> Out {
+async fn set(State(app): State<AppState>, Extension(caller): Extension<Caller>, Extension(by): Extension<Who>, body: Result<Json<Value>, JsonRejection>) -> Out {
     let user = person(&caller)?;
     flag_on(&app, &user.id)?;
-    let v: Value = serde_json::from_slice(&body).map_err(|_| Refusal::Invalid("send a JSON object".into()))?;
+    let Json(v) = body.map_err(|_| Refusal::Invalid("send a JSON object".into()))?;
     let time = v.get("time").and_then(Value::as_str).filter(|t| zoned::time(t).is_some());
     let time = time.ok_or_else(|| Refusal::Invalid("time must be HH:MM, 24-hour".into()))?.to_string();
     let timezone = v.get("timezone").and_then(Value::as_str).filter(|z| zoned::zone(z).is_some());
