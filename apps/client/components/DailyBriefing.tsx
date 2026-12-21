@@ -47,7 +47,7 @@ export function noticeText(n: BriefingNotice): string {
     case "link_expired":
       return "The connection link expired. Start again.";
     case "open_failed":
-      return "Couldn't open your browser. Try again.";
+      return "Couldn't open the page. If pop-ups are blocked, allow them for SuperBot, then try again.";
     case "saved":
       return "Schedule saved.";
     case "paused":
@@ -93,6 +93,7 @@ const CITATION: Record<CitationStatus, string | null> = {
   opened: "Opened in your browser.",
   unavailable: "This message isn't available anymore.",
   blocked: "Not opened: the link isn't Outlook on the web.",
+  no_tab: "Couldn't open a new tab. If pop-ups are blocked, allow them for SuperBot, then try again.",
   failed: "Couldn't open it. Try again.",
 };
 
@@ -349,13 +350,19 @@ export function DailyBriefingPanel({ briefing }: { briefing: DailyBriefing }) {
     );
   }
 
-  if (s.status === "off" || s.status === "unavailable") {
+  if (s.status === "off" || s.status === "unavailable" || s.status === "limited") {
     const leftover = !!(s.source?.connected || s.routine);
     return (
       <View style={styles.root} role="region" aria-label="Daily Briefing" testID="daily-briefing">
         {header}
         <Text style={ui.text} testID="briefing-off">
-          {s.status === "off" ? "The Daily Briefing isn't on for your team." : "This Server isn't set up to read Microsoft 365 inboxes. Ask your administrator."}
+          {s.status === "off"
+            ? "The Daily Briefing isn't on for your team."
+            : s.status === "limited"
+              ? s.view.updateRequired
+                ? "Update SuperBot to set up or change your Daily Briefing."
+                : "SuperBot can't load your Daily Briefing right now, so it can't be set up or changed."
+              : "This Server isn't set up to read Microsoft 365 inboxes. Ask your administrator."}
         </Text>
         {noticeBox}
         {leftover ? (

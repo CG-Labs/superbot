@@ -118,9 +118,50 @@ export interface Rig {
   lifecycle?(next: Partial<ProtocolLifecycle>): void;
   /** The Daily Briefing's calls on this window's session (ADR 0390). */
   readonly briefing: BriefingTransport;
-  /** Every link the window handed outside the app: the system browser on Windows, a new tab on the web. */
-  readonly opened: { url: string; target?: string; features?: string }[];
+  /** Every link that reached the system browser (Windows) or a tab (the web). */
+  readonly opened: { url: string }[];
+  /** The web only: every tab the window took, in order. */
+  readonly tabs: FakeTab[];
+  /** Pop-ups are blocked (the web: `window.open` gives null) or the shell is missing (Windows). */
+  popups: "allowed" | "blocked";
   dispose(): void;
+}
+
+/** A tab `window.open("", "_blank")` gave: it records where it went, and how. */
+export class FakeTab {
+  opener: unknown;
+  closed = false;
+  url = "about:blank";
+  /** The `rel` of the link it followed. */
+  rel: string | null = null;
+  readonly document = {
+    body: { appendChild: (_node: unknown) => undefined } as { appendChild(node: never): unknown } | null,
+    createElement: (_tag: "a") => {
+      const a = {
+        href: "",
+        rel: "",
+        click: () => {
+          if (this.closed) return;
+          this.url = a.href;
+          this.rel = a.rel;
+          this.went(a.href);
+        },
+      };
+      return a;
+    },
+  };
+
+  constructor(
+    readonly target: string | undefined,
+    opener: unknown,
+    private readonly went: (url: string) => void,
+  ) {
+    this.opener = opener;
+  }
+
+  close(): void {
+    this.closed = true;
+  }
 }
 
 export interface RigOptions {
@@ -262,11 +303,15 @@ async function electronRig(opts: RigOptions): Promise<Rig> {
   const sync = new MirrorSync(desktopMirrorTransport(dp), opts.sync);
   const opened: Rig["opened"] = [];
   const shell = { openExternal: async (url: string) => void opened.push({ url }) };
-  return {
+  const transport = desktopBriefingTransport(dp, shell);
+  const bare = desktopBriefingTransport(dp, null);
+  const rig: Rig = {
     mode: "electron",
     sync,
-    briefing: desktopBriefingTransport(dp, shell),
+    briefing: { send: transport.send, reserve: () => (rig.popups === "blocked" ? bare : transport).reserve() },
     opened,
+    tabs: [],
+    popups: "allowed",
     requests,
     lines,
     ipc,
@@ -287,6 +332,7 @@ async function electronRig(opts: RigOptions): Promise<Rig> {
       dp.stop();
     },
   };
+  return rig;
 }
 
 async function browserRig(opts: RigOptions): Promise<Rig> {
@@ -335,7 +381,16 @@ async function browserRig(opts: RigOptions): Promise<Rig> {
   const session = new BrowserSession({ baseUrl: ORIGIN, pageOrigin: ORIGIN, fetch: fetchImpl, sync: opts.tabSync ?? null });
   const sync = new MirrorSync(browserMirrorTransport(session), opts.sync);
   const opened: Rig["opened"] = [];
-  const win = { open: (url: string, target?: string, features?: string) => void opened.push({ url, target, features }) };
+  const tabs: FakeTab[] = [];
+  const win = {
+    open: (url: string, target?: string) => {
+      if (rig.popups === "blocked") return null;
+      if (url !== "") throw new Error(`opened ${url} directly`);
+      const tab = new FakeTab(target, win, (to) => opened.push({ url: to }));
+      tabs.push(tab);
+      return tab;
+    },
+  };
   const signIn = async () => {
     jar.sessions++;
     jar.signedIn = true;
@@ -345,11 +400,13 @@ async function browserRig(opts: RigOptions): Promise<Rig> {
     if (shared) await session.refresh();
     else await signIn();
   }
-  return {
+  const rig: Rig = {
     mode: "browser",
     sync,
     briefing: browserBriefingTransport(session, win),
     opened,
+    tabs,
+    popups: "allowed",
     requests,
     lines,
     handle: (fn) => (handler = fn),
@@ -370,6 +427,7 @@ async function browserRig(opts: RigOptions): Promise<Rig> {
       session.close();
     },
   };
+  return rig;
 }
 
 /** Lets pushed bytes, answers and timers of zero settle. */

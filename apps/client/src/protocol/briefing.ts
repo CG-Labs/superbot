@@ -36,33 +36,62 @@ export interface BriefingAnswer {
   body: unknown;
 }
 
+/** Where one checked link will open outside the app, taken while the person's click still counts. */
+export interface OpenSlot {
+  /** Opens the link there; false when it couldn't (the tab was closed, the shell refused). */
+  show(url: string): Promise<boolean>;
+  /** Gives the place back unused. */
+  release(): void;
+}
+
 /** What the controller needs from a shell: the person's routes, and a way to open a checked link outside the app. */
 export interface BriefingTransport {
   /** Throws when the call couldn't be sent or answered (no session, a session change, the network). */
   send(request: BriefingRequest): Promise<BriefingAnswer>;
-  /** Opens an https link outside the app; false when it couldn't. */
-  open(url: string): Promise<boolean>;
+  /**
+   * Must run synchronously inside the click, before anything is awaited: a browser only lets a
+   * click open a tab for a moment. Null when nothing can open (a blocked pop-up, no shell).
+   */
+  reserve(): OpenSlot | null;
 }
 
 /** Windows: calls go through the main process (ADR 0375); links open in the system browser through the preload. */
 export function desktopBriefingTransport(dp: DesktopProtocol, shell: { openExternal(url: string): Promise<void> } | null): BriefingTransport {
   return {
     send: (request) => dp.briefing(request),
-    open: async (url) => {
-      if (!shell) return false;
-      try {
-        await shell.openExternal(url);
-        return true;
-      } catch {
-        return false;
-      }
-    },
+    reserve: () =>
+      shell && {
+        show: async (url) => {
+          try {
+            await shell.openExternal(url);
+            return true;
+          } catch {
+            return false;
+          }
+        },
+        release: () => {},
+      },
   };
 }
 
-type Opener = { open(url: string, target?: string, features?: string): unknown };
+/** The parts of a reserved browser tab this file uses. */
+export interface BlankTab {
+  opener: unknown;
+  readonly closed: boolean;
+  readonly document: {
+    readonly body: { appendChild(node: never): unknown } | null;
+    createElement(tag: "a"): { href: string; rel: string; click(): void };
+  };
+  close(): void;
+}
 
-/** The web: calls ride the cookie session (ADR 0373); links open in a new tab that can't reach back to this one. */
+type Opener = { open(url: string, target?: string): unknown };
+
+/**
+ * The web: calls ride the cookie session (ADR 0373). A link opens in a blank tab taken during the
+ * click, cut off from this one at once; it then follows a `noreferrer` link inside that tab, so
+ * the page it opens can neither reach back nor learn where it came from.
+ */
 export function browserBriefingTransport(session: BrowserSession, win: Opener | null = (globalThis as { window?: Opener }).window ?? null): BriefingTransport {
   return {
     send: (request) => {
@@ -72,14 +101,45 @@ export function browserBriefingTransport(session: BrowserSession, win: Opener | 
       const body = request.call === "setRoutine" ? { time: request.time, timezone: request.timezone } : undefined;
       return session.personal(route.method, route.path.replace("{ref}", ref), body);
     },
-    open: async (url) => {
-      if (!win) return false;
+    reserve: () => {
+      let tab: BlankTab | null;
       try {
-        win.open(url, "_blank", "noopener,noreferrer");
-        return true;
+        tab = (win?.open("", "_blank") as BlankTab | null | undefined) ?? null;
       } catch {
-        return false;
+        tab = null;
       }
+      if (!tab) return null;
+      const t = tab;
+      const release = () => {
+        try {
+          t.close();
+        } catch {
+          // Already gone.
+        }
+      };
+      try {
+        t.opener = null;
+      } catch {
+        release();
+        return null;
+      }
+      return {
+        show: async (url) => {
+          try {
+            const body = t.closed ? null : t.document.body;
+            if (!body) return false;
+            const a = t.document.createElement("a");
+            a.href = url;
+            a.rel = "noopener noreferrer";
+            body.appendChild(a as never);
+            a.click();
+            return !t.closed;
+          } catch {
+            return false;
+          }
+        },
+        release,
+      };
     },
   };
 }
@@ -292,7 +352,8 @@ export function briefingBody(text: string): string {
   return text.replace(/\[Open in Outlook\]\([^)\s]{1,2048}\) \[(c\d{1,4})\]/g, "Source [$1]");
 }
 
-export type CitationStatus = "idle" | "opening" | "opened" | "unavailable" | "blocked" | "failed";
+/** `no_tab`: the browser wouldn't open a tab (pop-ups blocked), so botd wasn't asked. */
+export type CitationStatus = "idle" | "opening" | "opened" | "unavailable" | "blocked" | "no_tab" | "failed";
 
 export interface CitationView {
   id: string;
@@ -324,7 +385,8 @@ export function briefingThreadId(state: MirrorState): string | null {
 
 // ---- The controller ----
 
-export type BriefingStatus = "signed_out" | "locked" | "loading" | "error" | "off" | "unavailable" | "ready";
+/** `limited`: the person's routes answered but the mirror has no flag (versions differ, or it can't load), so only stopping works. */
+export type BriefingStatus = "signed_out" | "locked" | "loading" | "error" | "off" | "unavailable" | "limited" | "ready";
 export type BriefingAction = "connect" | "schedule" | "pause" | "resume" | "disconnect" | "remove";
 export type SetupStep = "connect" | "schedule" | "done";
 
@@ -368,7 +430,7 @@ export interface BriefingSnapshot {
   busy: BriefingAction | null;
   /** Connect, schedule and resume: only while live, with the flag on and versions matching. */
   canStart: boolean;
-  /** Pause, disconnect and turning it off: whenever signed in and unlocked, flag on or off. */
+  /** Pause, disconnect and turning it off: whenever signed in and unlocked, flag on, off or unknown. */
   canStop: boolean;
   threadId: string | null;
   /** The briefing thread, newest first. */
@@ -384,9 +446,36 @@ export interface DailyBriefingOptions {
   now?: () => number;
   /** How often to look for the source while a consent link is open. */
   pollMs?: number;
+  /** The longest the source and Routine go unread while signed in, so runs and changes from elsewhere show. */
+  refreshMs?: number;
+  /** The soonest a refresh comes after the last read, however close the next run is. */
+  minRefreshMs?: number;
 }
 
 export const POLL_MS = 3_000;
+export const REFRESH_MS = 5 * 60_000;
+export const MIN_REFRESH_MS = 30_000;
+/** How long after a run is due, or its retry, to look at how it went. */
+export const RUN_SLACK_MS = 5_000;
+
+/**
+ * How long until the source and Routine are read again: `refreshMs` at most; just after the next
+ * run or retry is due when that's sooner; `minRefreshMs` while one is running or overdue. Never
+ * sooner than `minRefreshMs`. A run that fails without posting shows this way too.
+ */
+export function refreshDelay(now: number, routine: RoutineView | null, runs: readonly RunView[], refreshMs = REFRESH_MS, minRefreshMs = MIN_REFRESH_MS): number {
+  const floor = Math.min(minRefreshMs, refreshMs);
+  let delay = refreshMs;
+  const at = (t: number | null) => {
+    if (t !== null) delay = Math.min(delay, Math.max(t - now, floor));
+  };
+  if (routine && !routine.paused) at((routine.next?.dueAt ?? Infinity) + RUN_SLACK_MS);
+  for (const r of runs) {
+    if (r.state === "running" || (r.state === "scheduled" && r.dueAt <= now)) at(now);
+    else if (r.state === "retry_scheduled") at(r.nextAttemptAt === null ? null : r.nextAttemptAt + RUN_SLACK_MS);
+  }
+  return delay;
+}
 
 type Sent = BriefingAnswer | "failed" | "superseded";
 
@@ -396,19 +485,28 @@ export class DailyBriefing {
   private readonly listeners = new Set<(s: BriefingSnapshot) => void>();
   private readonly now: () => number;
   private readonly pollMs: number;
+  private readonly refreshMs: number;
+  private readonly minRefreshMs: number;
   private readonly off: () => void;
   private generation: number;
   private flag: boolean | null = null;
   private source: SourceView | null = null;
   private routine: RoutineView | null = null;
   private runs: RunView[] = [];
+  /** The first read of this session has started. */
+  private started = false;
   private loaded = { sources: false, routine: false };
   private loadFailed = false;
-  /** Bumped when a write to each starts, so a read that started before it can't undo it. */
+  /** Bumped when a write to each starts and again when it ends, so no read that overlapped it can undo it. */
   private writes = { sources: 0, routine: 0 };
+  /** Bumped when a connect in flight may no longer open its consent page (the flag turned off). */
+  private attempt = 0;
+  /** The newest briefing-Bot message seen in the thread; a new one means a run finished. */
+  private lastPost: string | null | undefined = undefined;
   private busy: BriefingAction | null = null;
   private connecting: { expiresAt: number } | null = null;
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
+  private refreshTimer: ReturnType<typeof setTimeout> | null = null;
   private notice: BriefingNotice | null = null;
   private readonly links = new Map<string, CitationStatus>();
   private disposed = false;
@@ -421,6 +519,8 @@ export class DailyBriefing {
   ) {
     this.now = opts.now ?? Date.now;
     this.pollMs = opts.pollMs ?? POLL_MS;
+    this.refreshMs = opts.refreshMs ?? REFRESH_MS;
+    this.minRefreshMs = opts.minRefreshMs ?? MIN_REFRESH_MS;
     this.generation = sync.generation;
     this.snap = this.build();
     this.off = sync.subscribe(() => this.follow());
@@ -453,20 +553,30 @@ export class DailyBriefing {
   async connect(): Promise<ActionResult> {
     const s = this.build();
     if (!s.canStart || !s.source?.available || s.source.connected || s.connecting) return "refused";
+    const slot = this.transport.reserve();
+    if (!slot) return this.done({ kind: "open_failed" }, "failed");
+    const attempt = ++this.attempt;
     const gen = this.begin("connect", "sources");
-    const a = await this.send({ call: "connect" }, gen);
-    if (a === "superseded") return a;
+    const allowed = () => this.current(gen) && attempt === this.attempt && this.flag === true;
+    const a = await this.send({ call: "connect" }, gen, "sources");
+    if (a === "superseded" || !allowed()) {
+      slot.release();
+      return "superseded";
+    }
     this.busy = null;
-    if (a === "failed" || a.status !== 200) return this.fail(a, gen);
-    const o = obj(a.body);
+    const o = a === "failed" || a.status !== 200 ? null : obj(a.body);
     const url = safeConsentLink(o?.authorizeUrl);
     const expiresAt = num(o?.expiresAt);
-    if (!url || expiresAt === null) return this.fail("failed", gen);
-    if (!(await this.transport.open(url))) {
-      if (!this.current(gen)) return "superseded";
+    if (!url || expiresAt === null) {
+      slot.release();
+      return this.fail(o ? "failed" : (a as BriefingAnswer | "failed"), gen);
+    }
+    if (!(await slot.show(url))) {
+      slot.release();
+      if (!allowed()) return "superseded";
       return this.done({ kind: "open_failed" }, "failed");
     }
-    if (!this.current(gen)) return "superseded";
+    if (!allowed()) return "superseded";
     this.connecting = { expiresAt };
     this.notice = { kind: "connect_opened" };
     this.schedulePoll(gen);
@@ -520,7 +630,7 @@ export class DailyBriefing {
     const s = this.build();
     if (!s.canStop || !s.routine) return "refused";
     const gen = this.begin("remove", "routine");
-    const a = await this.send({ call: "removeRoutine" }, gen);
+    const a = await this.send({ call: "removeRoutine" }, gen, "routine");
     if (a === "superseded") return a;
     this.busy = null;
     if (a === "failed" || a.status !== 200) return this.fail(a, gen);
@@ -539,7 +649,7 @@ export class DailyBriefing {
     this.connecting = null;
     this.clearPoll();
     const gen = this.begin("disconnect", "sources");
-    const a = await this.send({ call: "disconnect" }, gen);
+    const a = await this.send({ call: "disconnect" }, gen, "sources");
     if (a === "superseded") return a;
     this.busy = null;
     if (a === "failed" || a.status !== 200) return this.fail(a, gen);
@@ -563,22 +673,32 @@ export class DailyBriefing {
     const key = `${messageId}\n${citationId}`;
     if (s.status !== "ready" || !cited || this.links.get(key) === "opening") return "refused";
     if (cited.state !== "available") return this.linked(key, "unavailable");
+    const slot = this.transport.reserve();
+    if (!slot) return this.linked(key, "no_tab");
     const gen = this.generation;
+    // Turning the flag off, disconnecting or a new session forgets the links, and with them this one.
+    const allowed = () => this.current(gen) && this.links.get(key) === "opening" && this.build().status === "ready";
     this.links.set(key, "opening");
     this.emit();
     const a = await this.send({ call: "message", ref: cited.ref }, gen);
-    if (a === "superseded") return a;
+    if (a === "superseded" || !allowed()) {
+      slot.release();
+      return "superseded";
+    }
     if (a === "failed" || a.status !== 200) {
+      slot.release();
       this.links.set(key, "failed");
       this.fail(a, gen);
       return "failed";
     }
     const o = obj(a.body);
-    if (o?.ref !== cited.ref) return this.linked(key, "failed");
-    if (o.state !== "available") return this.linked(key, "unavailable");
-    const link = safeSourceLink(o.link);
-    if (!link) return this.linked(key, "blocked");
-    const opened = await this.transport.open(link);
+    const link = o?.ref === cited.ref && o.state === "available" ? safeSourceLink(o.link) : null;
+    if (!link) {
+      slot.release();
+      return this.linked(key, o?.ref !== cited.ref ? "failed" : o.state !== "available" ? "unavailable" : "blocked");
+    }
+    const opened = await slot.show(link);
+    if (!opened) slot.release();
     if (!this.current(gen)) return "superseded";
     return this.linked(key, opened ? "opened" : "failed");
   }
@@ -594,6 +714,7 @@ export class DailyBriefing {
     this.disposed = true;
     this.off();
     this.clearPoll();
+    this.clearRefresh();
     this.listeners.clear();
   }
 
@@ -608,7 +729,11 @@ export class DailyBriefing {
     return !this.disposed && gen === this.generation && this.sync.generation === gen;
   }
 
-  /** Follows the mirror: a new session clears everything; the flag turning on or off reloads. */
+  /**
+   * Follows the mirror: a new session clears everything. The person's own routes are read once
+   * the mirror has a session, whether or not its snapshot loads, so stopping works even when
+   * versions differ. The flag turning on or off, or a new post from the briefing Bot, rereads.
+   */
   private follow(): void {
     if (this.disposed) return;
     if (this.sync.generation !== this.generation) {
@@ -617,11 +742,14 @@ export class DailyBriefing {
       this.source = null;
       this.routine = null;
       this.runs = [];
+      this.started = false;
       this.loaded = { sources: false, routine: false };
       this.loadFailed = false;
+      this.lastPost = undefined;
       this.busy = null;
       this.connecting = null;
       this.clearPoll();
+      this.clearRefresh();
       this.notice = null;
       this.links.clear();
     }
@@ -632,13 +760,29 @@ export class DailyBriefing {
     if (flag !== null) this.flag = flag;
     if (changed && !first && !flag) {
       // Turned off: nothing new may start here. What's connected can still be stopped.
+      this.attempt++;
       this.connecting = null;
       this.clearPoll();
       this.links.clear();
       if (this.busy === "connect" || this.busy === "schedule" || this.busy === "resume") this.busy = null;
     }
+    const post = this.newestPost();
+    const posted = this.lastPost !== undefined && post !== this.lastPost;
+    this.lastPost = post;
     this.emit();
-    if (changed && this.signedIn()) void this.reload();
+    if (!this.signedIn() || this.sync.view.status === "idle") return;
+    if (!this.started || (changed && !first) || (first && this.loadFailed)) {
+      this.started = true;
+      void this.reload();
+    } else if (posted) void this.loadRoutine(this.generation);
+  }
+
+  private newestPost(): string | null {
+    const threadId = briefingThreadId(this.sync.state);
+    if (!threadId) return null;
+    const list = threadMessages(this.sync.state, threadId);
+    for (let i = list.length - 1; i >= 0; i--) if (list[i].role === "bot" && list[i].botId === BRIEFING_BOT) return list[i].id;
+    return null;
   }
 
   private begin(action: BriefingAction, what: "sources" | "routine"): number {
@@ -649,19 +793,22 @@ export class DailyBriefing {
     return this.generation;
   }
 
-  private async send(request: BriefingRequest, gen: number): Promise<Sent> {
+  /** `write` names what a write changes: its end, like its start, voids the reads in flight. */
+  private async send(request: BriefingRequest, gen: number, write?: "sources" | "routine"): Promise<Sent> {
     let a: BriefingAnswer;
     try {
       a = await this.transport.send(request);
     } catch {
       return this.current(gen) ? "failed" : "superseded";
+    } finally {
+      if (write) this.writes[write]++;
     }
     return this.current(gen) ? a : "superseded";
   }
 
   private async routineWrite(action: BriefingAction, request: BriefingRequest, ok: BriefingNotice): Promise<ActionResult> {
     const gen = this.begin(action, "routine");
-    const a = await this.send(request, gen);
+    const a = await this.send(request, gen, "routine");
     if (a === "superseded") return a;
     this.busy = null;
     if (a === "failed" || a.status !== 200) return this.fail(a, gen);
@@ -692,7 +839,10 @@ export class DailyBriefing {
     const a = await this.send({ call: "routine" }, gen);
     if (a === "superseded" || w !== this.writes.routine) return;
     const r = a !== "failed" && a.status === 200 ? decodeRoutine(a.body) : null;
-    if (!r) return this.loadError(a);
+    if (!r) {
+      this.scheduleRefresh();
+      return this.loadError(a);
+    }
     this.takeRoutine(r);
     this.emit();
   }
@@ -701,6 +851,28 @@ export class DailyBriefing {
     this.routine = r.routine;
     this.runs = r.runs;
     this.loaded.routine = true;
+    this.scheduleRefresh();
+  }
+
+  /**
+   * Rereads the source and the Routine before long: at the latest after `refreshMs`, sooner just
+   * after the next run is due or a retry comes, and soon while one is running. A run that fails
+   * without posting shows this way too.
+   */
+  private scheduleRefresh(): void {
+    this.clearRefresh();
+    if (this.disposed || !this.signedIn()) return;
+    const gen = this.generation;
+    const delay = refreshDelay(this.now(), this.routine, this.runs, this.refreshMs, this.minRefreshMs);
+    this.refreshTimer = setTimeout(() => {
+      this.refreshTimer = null;
+      if (this.current(gen) && this.signedIn()) void this.reload();
+    }, delay);
+  }
+
+  private clearRefresh(): void {
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    this.refreshTimer = null;
   }
 
   private loadError(a: BriefingAnswer | "failed"): void {
@@ -806,7 +978,8 @@ export class DailyBriefing {
     else if (view.status === "locked") status = "locked";
     else if (this.flag === false) status = "off";
     else if (this.loadFailed && !(this.loaded.sources && this.loaded.routine)) status = "error";
-    else if (this.flag === null || !this.loaded.sources || !this.loaded.routine) status = "loading";
+    else if (!this.loaded.sources || !this.loaded.routine) status = "loading";
+    else if (this.flag === null) status = view.status === "idle" || view.status === "snapshotting" ? "loading" : "limited";
     else if (!this.source?.available) status = "unavailable";
     else status = "ready";
     const show = status === "ready";
@@ -827,7 +1000,7 @@ export class DailyBriefing {
       connecting: show ? this.connecting : null,
       busy: this.busy,
       canStart: show && view.canAct && !view.updateRequired && this.busy === null,
-      canStop: signedIn && this.busy === null && (status === "ready" || status === "off" || status === "unavailable"),
+      canStop: signedIn && this.busy === null && (status === "ready" || status === "off" || status === "unavailable" || status === "limited"),
       threadId,
       entries,
       coverage: entries.find((e) => e.kind === "briefing")?.coverage ?? null,

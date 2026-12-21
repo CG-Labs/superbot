@@ -85,6 +85,39 @@ for (const mode of MODES) {
       expect(notice("status")).toHaveTextContent("Schedule saved.", { exact: false });
     });
 
+    it("says so when the browser blocks the tab, instead of waiting for a consent that never opened", async () => {
+      const user = userEvent.setup();
+      const { rig } = await windowOn(botd, mode);
+      rig.popups = "blocked";
+      await user.press(button("Connect inbox"));
+      await flush();
+      expect(notice("alert")).toHaveTextContent(/Couldn't open the page\. If pop-ups are blocked, allow them for SuperBot/);
+      expect(screen.queryByTestId("briefing-connecting")).toBeNull();
+      expect(button("Connect inbox")).toBeOnTheScreen();
+      expect(rig.opened).toEqual([]);
+    });
+
+    it("keeps the way to stop when versions differ from the start", async () => {
+      const user = userEvent.setup();
+      botd.consentDone();
+      botd.routine = { time: "07:30", timezone: "Europe/London", pausedAt: null };
+      botd.override = (_w, req) =>
+        req.path.startsWith("/api/v1/")
+          ? { status: 426, body: { code: "update_required", error: "Update SuperBot.", serverVersion: "1.1", clientVersion: "1.0", direction: "client_older", action: "update_client", readOnlyFormats: [] } }
+          : undefined;
+      await windowOn(botd, mode);
+      expect(screen.queryByText("Loading…")).toBeNull();
+      expect(screen.getByTestId("briefing-off")).toHaveTextContent("Update SuperBot to set up or change your Daily Briefing.");
+      noButton("Change time");
+      noButton("Connect inbox");
+      await user.press(button("Pause"));
+      await flush();
+      expect(notice("status")).toHaveTextContent("Paused.", { exact: false });
+      expect(botd.routine?.pausedAt).not.toBeNull();
+      expect(button("Disconnect inbox")).toBeOnTheScreen();
+      expect(button("Turn off")).toBeOnTheScreen();
+    });
+
     it("cancels connecting, and says when the link expired", async () => {
       const user = userEvent.setup();
       await windowOn(botd, mode);
@@ -215,6 +248,13 @@ for (const mode of MODES) {
       await flush();
       expect(rig.opened).toHaveLength(1);
       expect(screen.getByText("Not opened: the link isn't Outlook on the web.")).toBeOnTheScreen();
+
+      rig.popups = "blocked";
+      await user.press(button("Open c1 in Outlook: Quarterly plan"));
+      await flush();
+      expect(rig.opened).toHaveLength(1);
+      expect(screen.queryByText("Opened in your browser.")).toBeNull();
+      expect(screen.getByText("Couldn't open a new tab. If pop-ups are blocked, allow them for SuperBot, then try again.")).toBeOnTheScreen();
     });
 
     it("shows the latest three briefings, and the rest on request", async () => {

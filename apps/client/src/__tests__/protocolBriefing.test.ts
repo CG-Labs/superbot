@@ -9,12 +9,14 @@ import {
   decodeRoutine,
   decodeSources,
   readCoverage,
+  refreshDelay,
   safeConsentLink,
   safeSourceLink,
   validTimeZone,
 } from "../protocol/briefing";
 import { CSRF_HEADER } from "../protocol/browserSession";
 import { BriefingBotd, briefingText, CONSENT, outlook, T0 } from "../testing/briefingBotd";
+import type { RoutineView, RunView } from "../protocol/briefing";
 import { makeRig, MODES, settle, type Answer, type Mode, type Req, type Rig } from "../testing/mirrorRigs";
 
 const immediately = { sleep: async () => {}, random: () => 0.5 };
@@ -26,11 +28,11 @@ afterEach(() => {
   for (const r of rigs.splice(0)) r.dispose();
 });
 
-async function windowOn(botd: BriefingBotd, mode: Mode, opts: { pollMs?: number } = {}) {
+async function windowOn(botd: BriefingBotd, mode: Mode, opts: { pollMs?: number; refreshMs?: number; minRefreshMs?: number } = {}) {
   const rig = await makeRig(mode, { sync: immediately });
   rigs.push(rig);
   botd.attach("w", rig);
-  const b = new DailyBriefing(rig.sync, rig.briefing, { now: () => botd.now, pollMs: opts.pollMs ?? 1e9 });
+  const b = new DailyBriefing(rig.sync, rig.briefing, { now: () => botd.now, pollMs: opts.pollMs ?? 1e9, refreshMs: opts.refreshMs, minRefreshMs: opts.minRefreshMs });
   briefings.push(b);
   rig.sync.start();
   await settle();
@@ -47,6 +49,16 @@ async function until(check: () => boolean, what: string) {
 
 const calls = (rig: Rig, method: string, path: string) => rig.requests.filter((r) => r.method === method && r.path === path);
 const header = (req: Req, name: string) => Object.entries(req.headers ?? {}).find(([k]) => k.toLowerCase() === name.toLowerCase())?.[1];
+
+/** The web: each link went into its own blank tab, cut off from this one, and followed with no referrer. */
+function expectCutOffTabs(rig: Rig, urls: string[]) {
+  if (rig.mode === "electron") return expect(rig.tabs).toEqual([]);
+  expect(rig.tabs.map((t) => ({ url: t.url, target: t.target, opener: t.opener, rel: t.rel, closed: t.closed }))).toEqual(
+    urls.map((url) => ({ url, target: "_blank", opener: null, rel: "noopener noreferrer", closed: false })),
+  );
+}
+
+const UPDATE = { code: "update_required", error: "Update SuperBot.", serverVersion: "1.1", clientVersion: "1.0", direction: "client_older", action: "update_client", readOnlyFormats: [] };
 
 function deferred() {
   let resolve!: (a: Answer) => void;
@@ -112,7 +124,8 @@ for (const mode of MODES) {
       it("opens Microsoft's consent page outside the app and waits until the inbox is connected", async () => {
         const { rig, b } = await windowOn(botd, mode);
         expect(await b.connect()).toBe("ok");
-        expect(rig.opened).toEqual([mode === "electron" ? { url: CONSENT } : { url: CONSENT, target: "_blank", features: "noopener,noreferrer" }]);
+        expect(rig.opened).toEqual([{ url: CONSENT }]);
+        expectCutOffTabs(rig, [CONSENT]);
         expect(b.snapshot).toMatchObject({ connecting: { expiresAt: T0 + 600_000 }, notice: { kind: "connect_opened" }, canStart: true });
         expect(await b.connect()).toBe("refused");
 
@@ -153,7 +166,60 @@ for (const mode of MODES) {
           req.path === "/api/sources/m365/connect" ? { status: 200, body: { authorizeUrl: "https://login.evil.example/organizations/oauth2/v2.0/authorize", expiresAt: T0 + 1000 } } : undefined;
         expect(await b.connect()).toBe("failed");
         expect(rig.opened).toEqual([]);
+        expect(rig.tabs.every((t) => t.closed)).toBe(true);
         expect(b.snapshot).toMatchObject({ connecting: null, notice: { kind: "failed" } });
+      });
+
+      it("takes the tab during the click, and never says it opened when the browser blocks it", async () => {
+        const { rig, b } = await windowOn(botd, mode);
+        const connecting = b.connect();
+        expect(rig.tabs).toHaveLength(mode === "browser" ? 1 : 0);
+        expect(await connecting).toBe("ok");
+
+        botd.now += 600_001;
+        b.checkConnection();
+        await settle();
+        rig.popups = "blocked";
+        expect(await b.connect()).toBe("failed");
+        expect(botd.consents).toBe(1);
+        expect(rig.opened).toEqual([{ url: CONSENT }]);
+        expect(b.snapshot).toMatchObject({ connecting: null, notice: { kind: "open_failed" }, busy: null, canStart: true });
+      });
+
+      if (mode === "browser") {
+        it("says it couldn't open when the person closed the tab before botd answered", async () => {
+          const { rig, b } = await windowOn(botd, mode);
+          const slow = deferred();
+          botd.override = (_w, req) => (req.path === "/api/sources/m365/connect" ? slow.promise : undefined);
+          const connecting = b.connect();
+          await settle();
+          rig.tabs[0].close();
+          slow.resolve({ status: 200, body: { authorizeUrl: CONSENT, expiresAt: T0 + 600_000 } });
+          expect(await connecting).toBe("failed");
+          expect(rig.opened).toEqual([]);
+          expect(b.snapshot).toMatchObject({ connecting: null, notice: { kind: "open_failed" } });
+        });
+      }
+
+      it("drops a consent that comes back after the flag turned off", async () => {
+        const { rig, b } = await windowOn(botd, mode, { pollMs: 5 });
+        const slow = deferred();
+        botd.override = (_w, req) => (req.path === "/api/sources/m365/connect" ? slow.promise : undefined);
+        const connecting = b.connect();
+        await settle();
+        await botd.setFlag(false);
+        await settle();
+        slow.resolve({ status: 200, body: { authorizeUrl: CONSENT, expiresAt: T0 + 600_000 } });
+        expect(await connecting).toBe("superseded");
+        expect(rig.opened).toEqual([]);
+        expect(rig.tabs.every((t) => t.closed)).toBe(true);
+        const reads = calls(rig, "GET", "/api/sources").length;
+        await settle(20);
+        expect(calls(rig, "GET", "/api/sources")).toHaveLength(reads);
+
+        await botd.setFlag(true);
+        await settle();
+        expect(b.snapshot).toMatchObject({ status: "ready", connecting: null, busy: null, canStart: true });
       });
 
       it("sets the time and time zone, after checking them", async () => {
@@ -206,6 +272,26 @@ for (const mode of MODES) {
         expect(await b.removeRoutine()).toBe("ok");
         expect(b.snapshot).toMatchObject({ routine: null, step: "schedule", notice: { kind: "removed" } });
         expect(b.snapshot.entries).toHaveLength(1);
+      });
+
+      it("keeps a read that overlapped a write from undoing it", async () => {
+        const { b } = await windowOn(botd, mode);
+        const before = botd.routineView();
+        const pausing = deferred();
+        const reading = deferred();
+        botd.override = (_w, req) =>
+          req.path === "/api/briefing/routine/pause" ? pausing.promise : req.method === "GET" && req.path === "/api/briefing/routine" ? reading.promise : undefined;
+        const paused = b.pause();
+        await settle();
+        const reloading = b.reload();
+        await settle();
+        botd.routine = { ...botd.routine!, pausedAt: botd.now };
+        pausing.resolve({ status: 200, body: { ...botd.routineView(), changed: true } });
+        expect(await paused).toBe("ok");
+        reading.resolve({ status: 200, body: before });
+        await reloading;
+        await settle();
+        expect(b.snapshot.routine).toMatchObject({ paused: true, next: null });
       });
 
       it("reads the Routine again when botd says there's none", async () => {
@@ -301,8 +387,78 @@ for (const mode of MODES) {
         expect(await b.openSource("msg_1", "c1")).toBe("opened");
         expect(calls(rig, "GET", "/api/sources/m365/messages/ref_1")).toHaveLength(1);
         const url = outlook("AAMkAD%3D%3D");
-        expect(rig.opened).toEqual([mode === "electron" ? { url } : { url, target: "_blank", features: "noopener,noreferrer" }]);
+        expect(rig.opened).toEqual([{ url }]);
+        expectCutOffTabs(rig, [url]);
         expect(b.snapshot.entries[0].citations[0].status).toBe("opened");
+      });
+
+      it("never says a source opened when the browser blocks the tab", async () => {
+        botd.consentDone();
+        const { text, citations } = briefingText({ items: [{ subject: "Quarterly plan", link: outlook("m1") }] });
+        await botd.post("msg_1", text, citations);
+        botd.sources.set("ref_1", { state: "available", link: outlook("m1") });
+        const { rig, b } = await windowOn(botd, mode);
+        rig.popups = "blocked";
+        expect(await b.openSource("msg_1", "c1")).toBe("no_tab");
+        expect(calls(rig, "GET", "/api/sources/m365/messages/ref_1")).toHaveLength(0);
+        expect(rig.opened).toEqual([]);
+        expect(b.snapshot.entries[0].citations[0].status).toBe("no_tab");
+
+        rig.popups = "allowed";
+        expect(await b.openSource("msg_1", "c1")).toBe("opened");
+      });
+
+      it("drops a source link that comes back after the flag turned off or the inbox was disconnected", async () => {
+        botd.consentDone();
+        const { text, citations } = briefingText({ items: [{ subject: "Quarterly plan", link: outlook("m1") }] });
+        await botd.post("msg_1", text, citations);
+        botd.sources.set("ref_1", { state: "available", link: outlook("m1") });
+        const { rig, b } = await windowOn(botd, mode);
+        const answer = { status: 200, body: { ref: "ref_1", state: "available", link: outlook("m1") } };
+        let slow = deferred();
+        botd.override = (_w, req) => (req.path.startsWith("/api/sources/m365/messages/") ? slow.promise : undefined);
+        let opening = b.openSource("msg_1", "c1");
+        await settle();
+        await botd.setFlag(false);
+        await settle();
+        slow.resolve(answer);
+        expect(await opening).toBe("superseded");
+
+        await botd.setFlag(true);
+        await settle();
+        slow = deferred();
+        opening = b.openSource("msg_1", "c1");
+        await settle();
+        expect(await b.disconnect()).toBe("ok");
+        slow.resolve(answer);
+        expect(await opening).toBe("superseded");
+        expect(rig.opened).toEqual([]);
+        expect(rig.tabs.every((t) => t.closed)).toBe(true);
+      });
+
+      it("reads the Routine again when a briefing arrives, so the last run shows", async () => {
+        botd.consentDone();
+        botd.routine = { time: "07:30", timezone: "Europe/London", pausedAt: null };
+        const { rig, b } = await windowOn(botd, mode);
+        expect(b.snapshot.lastRun).toBeNull();
+        const reads = calls(rig, "GET", "/api/briefing/routine").length;
+        botd.occurrences = [{ id: "occ_1", localDate: "2026-12-21", timezone: "Europe/London", dueAt: T0, window: { from: T0 - 86_400_000, to: T0 }, state: "succeeded", attempts: 1, nextAttemptAt: null, reason: null, finishedAt: T0 + 5000 }];
+        const { text, citations } = briefingText({ items: [] });
+        await botd.post("msg_1", text, citations);
+        await settle();
+        expect(calls(rig, "GET", "/api/briefing/routine")).toHaveLength(reads + 1);
+        expect(b.snapshot.lastRun).toMatchObject({ id: "occ_1", state: "succeeded" });
+      });
+
+      it("rereads on its own, so a run that fails without posting, or a change from another window, shows", async () => {
+        botd.consentDone();
+        botd.routine = { time: "07:30", timezone: "Europe/London", pausedAt: null };
+        const { b } = await windowOn(botd, mode, { refreshMs: 10, minRefreshMs: 10 });
+        botd.occurrences = [{ id: "occ_1", localDate: "2026-12-21", timezone: "Europe/London", dueAt: T0, window: { from: T0 - 86_400_000, to: T0 }, state: "failed", attempts: 3, nextAttemptAt: null, reason: "source_unreadable", finishedAt: T0 + 5000 }];
+        botd.routine = { ...botd.routine, pausedAt: T0 };
+        await until(() => b.snapshot.lastRun?.state === "failed", "the failed run to show");
+        await until(() => b.snapshot.routine?.paused === true, "the pause from elsewhere to show");
+        expect(b.snapshot.entries).toEqual([]);
       });
 
       it("never opens anything but an https Outlook link", async () => {
@@ -323,6 +479,7 @@ for (const mode of MODES) {
         const { rig, b } = await windowOn(botd, mode);
         for (let i = 0; i < bad.length; i++) expect(await b.openSource("msg_1", `c${i + 1}`)).toBe("blocked");
         expect(rig.opened).toEqual([]);
+        expect(rig.tabs.every((t) => t.closed)).toBe(true);
       });
 
       it("says when the original is gone, without asking botd when it already said so", async () => {
@@ -371,12 +528,25 @@ for (const mode of MODES) {
         expect(b.snapshot).toMatchObject({ status: "ready", step: "schedule" });
       });
 
+      it("still reads the source and schedule, and lets them be stopped, when versions differ from the start", async () => {
+        botd.consentDone();
+        botd.routine = { time: "07:30", timezone: "Europe/London", pausedAt: null };
+        botd.override = (_w, req) => (req.path.startsWith("/api/v1/") ? { status: 426, body: UPDATE } : undefined);
+        const { rig, b } = await windowOn(botd, mode);
+        expect(rig.sync.view.updateRequired).toBe(true);
+        expect(b.snapshot).toMatchObject({ status: "limited", flag: null, canStop: true, canStart: false, source: { connected: true }, routine: { paused: false }, entries: [] });
+        expect(await b.connect()).toBe("refused");
+        expect(await b.resume()).toBe("refused");
+        expect(await b.pause()).toBe("ok");
+        expect(await b.removeRoutine()).toBe("ok");
+        expect(await b.disconnect()).toBe("ok");
+        expect(b.snapshot).toMatchObject({ status: "limited", source: { connected: false }, routine: null });
+        expect(botd.disconnects).toBe(1);
+      });
+
       it("shuts the version gate on a 426 so nothing new starts", async () => {
         const { b, rig } = await windowOn(botd, mode);
-        botd.override = (_w, req) =>
-          req.path === "/api/sources/m365/connect"
-            ? { status: 426, body: { code: "update_required", error: "Update SuperBot.", serverVersion: "1.1", clientVersion: "1.0", direction: "client_older", action: "update_client", readOnlyFormats: [] } }
-            : undefined;
+        botd.override = (_w, req) => (req.path === "/api/sources/m365/connect" ? { status: 426, body: UPDATE } : undefined);
         expect(await b.connect()).toBe("failed");
         expect(b.snapshot.notice).toEqual({ kind: "update_required" });
         expect(rig.sync.view.updateRequired).toBeTruthy();
@@ -401,6 +571,45 @@ for (const mode of MODES) {
     });
   });
 }
+
+describe("when the Routine is read again", () => {
+  const routine = (dueAt: number | null, paused = false): RoutineView => ({
+    time: "07:30",
+    timezone: "Europe/London",
+    paused,
+    pausedAt: paused ? T0 : null,
+    next: dueAt === null ? null : { localDate: "2026-12-22", dueAt, window: { from: dueAt - 86_400_000, to: dueAt } },
+  });
+  const run = (state: RunView["state"], extra: Partial<RunView> = {}): RunView => ({
+    id: "occ_1",
+    localDate: "2026-12-21",
+    timezone: "Europe/London",
+    dueAt: T0,
+    window: { from: T0 - 86_400_000, to: T0 },
+    state,
+    attempts: 1,
+    nextAttemptAt: null,
+    reason: null,
+    finishedAt: null,
+    ...extra,
+  });
+
+  it("waits at most the bound, and comes just after the next run is due when that's sooner", () => {
+    expect(refreshDelay(T0, null, [], 300_000, 30_000)).toBe(300_000);
+    expect(refreshDelay(T0, routine(T0 + 86_400_000), [], 300_000, 30_000)).toBe(300_000);
+    expect(refreshDelay(T0, routine(T0 + 120_000), [], 300_000, 30_000)).toBe(125_000);
+    expect(refreshDelay(T0, routine(T0 + 120_000, true), [], 300_000, 30_000)).toBe(300_000);
+  });
+
+  it("comes soon while a run is running, overdue or about to retry, but never sooner than the floor", () => {
+    expect(refreshDelay(T0, routine(T0 + 1000), [], 300_000, 30_000)).toBe(30_000);
+    expect(refreshDelay(T0, null, [run("running")], 300_000, 30_000)).toBe(30_000);
+    expect(refreshDelay(T0 + 1, null, [run("scheduled")], 300_000, 30_000)).toBe(30_000);
+    expect(refreshDelay(T0 - 600_000, null, [run("scheduled")], 300_000, 30_000)).toBe(300_000);
+    expect(refreshDelay(T0, null, [run("retry_scheduled", { nextAttemptAt: T0 + 60_000 })], 300_000, 30_000)).toBe(65_000);
+    expect(refreshDelay(T0, null, [run("failed"), run("succeeded"), run("skipped")], 300_000, 30_000)).toBe(300_000);
+  });
+});
 
 describe("what botd says, read defensively", () => {
   it("accepts only Microsoft's consent page and Outlook on the web", () => {

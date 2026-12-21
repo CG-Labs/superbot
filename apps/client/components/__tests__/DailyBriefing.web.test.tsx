@@ -140,6 +140,18 @@ for (const mode of MODES) {
       expect(tabNames()).toEqual(["Dismiss notice", "Change time", "Pause", "Disconnect inbox", "Turn off"]);
     });
 
+    it("says by an alert when the browser blocks the tab, and keeps focus on Connect", async () => {
+      const { rig } = await windowOn(botd, mode);
+      rig.popups = "blocked";
+      await focus("Connect inbox");
+      await key("Enter");
+      expect(notice()?.getAttribute("role")).toBe("alert");
+      expect(notice()?.textContent).toMatch(/If pop-ups are blocked, allow them for SuperBot/);
+      expect(tabNames()).toEqual(["Dismiss notice", "Connect inbox"]);
+      expect(focused()).toBe("Connect inbox");
+      expect(rig.opened).toEqual([]);
+    });
+
     it("goes back to Connect when connecting is cancelled", async () => {
       await windowOn(botd, mode);
       await focus("Connect inbox");
@@ -178,6 +190,20 @@ for (const mode of MODES) {
         await key("Enter");
         expect(focused()).toBe("Turn off");
         expect(botd.routine).not.toBeNull();
+      });
+
+      it("keeps the stop controls in the tab order when versions differ from the start", async () => {
+        botd.override = (_w, req) =>
+          req.path.startsWith("/api/v1/")
+            ? { status: 426, body: { code: "update_required", error: "Update SuperBot.", serverVersion: "1.1", clientVersion: "1.0", direction: "client_older", action: "update_client", readOnlyFormats: [] } }
+            : undefined;
+        await windowOn(botd, mode);
+        expect(document.querySelector('[role="region"]')?.getAttribute("aria-busy")).not.toBe("true");
+        expect(tabNames()).toEqual(["Pause", "Disconnect inbox", "Turn off"]);
+        await focus("Pause");
+        await key("Enter");
+        expect(botd.routine?.pausedAt).not.toBeNull();
+        expect(notice()?.getAttribute("role")).toBe("status");
       });
 
       it("disconnects by keyboard, and focus lands on Connect", async () => {
