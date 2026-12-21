@@ -53,4 +53,14 @@ import Testing
 
         #expect(await store.partitions == [a2])
     }
+
+    @Test func purgingEverythingLeavesNothing() async {
+        let store = PartitionedStore<String>()
+        await store.replace("a", for: Partition(server: serverA, account: "acct_1"))
+        await store.replace("b", for: Partition(server: serverB, account: "acct_1"))
+
+        await store.purgeAll()
+
+        #expect(await store.partitions.isEmpty)
+    }
 }
