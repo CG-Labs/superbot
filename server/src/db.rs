@@ -7929,6 +7929,7 @@ impl Db {
         run("DELETE FROM saml_role_grants WHERE user_id = ?", &[&user_id])?;
         crate::protocol::cohort::erase(&tx, user_id).map_err(db_err)?;
         crate::source::erase(&tx, user_id).map_err(db_err)?;
+        crate::briefing::erase(&tx, user_id).map_err(db_err)?;
         crate::daily_routine::erase(&tx, user_id).map_err(db_err)?;
         crate::protocol_log::erase(&tx, user_id).map_err(db_err)?;
         crate::protocol_chat::drafts::erase(&tx, user_id).map_err(db_err)?;

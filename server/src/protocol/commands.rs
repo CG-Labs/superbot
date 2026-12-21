@@ -57,7 +57,12 @@ pub async fn submit(State(app): State<AppState>, Extension(c): Extension<Caller>
         }
         Some("message.send") => {
             let version = app.protocol.version().to_string();
-            answer(app.db.with_conn(|conn| log::submit(conn, &reader.scope, &body, db::now(), |ctx| chat::send(ctx, &version, &body))))
+            let res = answer(app.db.with_conn(|conn| log::submit(conn, &reader.scope, &body, db::now(), |ctx| chat::send(ctx, &version, &body))));
+            // The briefing thread is botd's own (ADR 0385): it answers there, read-only.
+            if res.status() == StatusCode::OK && body.get("threadId").and_then(Value::as_str) == Some(crate::briefing::thread_id(&reader.scope.account_id).as_str()) {
+                crate::briefing::follow_up(app.clone(), reader.scope.account_id.clone());
+            }
+            res
         }
         Some("draft.save") => {
             let cmd = match chat::drafts::Save::parse(&body, &app.protocol.version().to_string()) {

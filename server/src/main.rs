@@ -55,6 +55,7 @@ mod backup_encryption_http_tests;
 mod interface_http_tests;
 #[cfg(test)]
 mod command_analysis_http_tests;
+mod briefing;
 mod chromium;
 mod cron;
 mod daily_routine;
@@ -1107,6 +1108,8 @@ async fn main() {
 
     app.recover();
     cron::start(app.clone());
+    app.routines.set_briefer(Arc::new(briefing::DailyBriefing));
+    briefing::resume(app.clone());
     daily_routine::start(app.clone());
     billing::start_metering(app.clone());
     billing_mail::start(app.clone());

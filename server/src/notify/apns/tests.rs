@@ -198,7 +198,7 @@ fn ids_that_could_carry_text_are_dropped() {
     assert_opaque(&p);
     assert_eq!(p["sb"], json!({ "v": 1, "id": "id", "kind": "notice" }));
     assert_eq!(p["aps"]["thread-id"], "notice");
-    for (kind, body) in [("routine", "A scheduled routine finished."), ("test", Kind::Test.body()), ("role_request", Kind::RoleRequest.body()), ("role_decision", Kind::RoleDecision.body())] {
+    for (kind, body) in [("routine", "A scheduled routine finished."), ("briefing", "Your Daily Briefing is ready."), ("test", Kind::Test.body()), ("role_request", Kind::RoleRequest.body()), ("role_decision", Kind::RoleDecision.body())] {
         let p = payload(&message(json!({ "type": kind })), "id");
         assert_eq!((p["sb"]["kind"].as_str(), p["aps"]["alert"]["body"].as_str()), (Some(kind), Some(body)));
         assert_opaque(&p);

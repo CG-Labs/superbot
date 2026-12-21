@@ -18,7 +18,7 @@ export function botParam(v: string | string[] | undefined): string | null {
 
 /**
  * Where a push's data sends a tap (ADR 0080): an approval opens the inbox on it, a
- * routine opens its Bot's chat, a request for a team role opens Team (ADR 0302), and
+ * routine opens its Bot's chat, a Daily Briefing opens home (ADR 0385), a request for a team role opens Team (ADR 0302), and
  * your own request being decided opens Settings, where it's listed (ADR 0329).
  * Pushes carry only ids; the app fetches the rest.
  * Anything else opens home, and nothing that isn't SuperBot's opens at all.
@@ -36,6 +36,8 @@ export function pushLink(data: unknown): PushLink | null {
       const bot = botParam(str(d.botId));
       return bot ? { pathname: "/home", params: { bot } } : { pathname: "/home" };
     }
+    case "briefing":
+      return { pathname: "/home" };
     case "role_request":
       return { pathname: "/team" };
     case "role_decision":
