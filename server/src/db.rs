@@ -770,6 +770,22 @@ pub struct NewRule<'a> {
     pub note: &'a str,
 }
 
+/// An audit event ready to write inside a caller's transaction (`Db::audit_row`).
+pub(crate) struct AuditRow {
+    cols: Vec<(&'static str, rusqlite::types::Value)>,
+    action: String,
+    outcome: &'static str,
+    reason: Option<String>,
+}
+
+impl AuditRow {
+    /// Counts the event in `/metrics` and the trace, once it is committed.
+    pub(crate) fn counted(&self, db: &Db) {
+        db.metrics().audited(&self.action, self.outcome, self.reason.as_deref());
+        crate::obs::trace::audited(&self.action, self.outcome, self.reason.as_deref());
+    }
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Approval {
@@ -5935,16 +5951,19 @@ impl Db {
     }
 
     /// Closes a pending approval. False if it was already closed (first decision wins).
+    #[cfg(test)]
     pub fn finish_approval(&self, id: &str, status: &str, by: &str, note: Option<&str>, rule_id: Option<&str>) -> bool {
         self.finish_approval_scoped(id, status, by, note, rule_id, (status == "approved").then_some("once"))
     }
 
     /// Approves a pending approval for the rest of its run (ADR 0051). False if it was
     /// already closed.
+    #[cfg(test)]
     pub fn finish_approval_for_run(&self, id: &str, by: &str, note: Option<&str>) -> bool {
         self.finish_approval_scoped(id, "approved", by, note, None, Some("run"))
     }
 
+    #[cfg(test)]
     fn finish_approval_scoped(&self, id: &str, status: &str, by: &str, note: Option<&str>, rule_id: Option<&str>, scope: Option<&str>) -> bool {
         self.on_places(
             &self.c(),
@@ -5958,6 +5977,7 @@ impl Db {
     /// Closes a pending approval and saves its remembered rule in one transaction,
     /// so a decision that loses the race (to a timeout, a stop, or someone else) saves
     /// no rule. None if the approval was no longer pending.
+    #[cfg(test)]
     pub fn finish_approval_with_rule(&self, id: &str, status: &str, by: &str, note: Option<&str>, rule: &NewRule) -> Option<Rule> {
         let rule_id = crate::short_id();
         let c = self.c();
@@ -5982,6 +6002,43 @@ impl Db {
         tx.commit().ok()?;
         drop(c);
         self.rule(&rule_id)
+    }
+
+    /// The approval, read on `c` inside a transaction the caller holds.
+    pub(crate) fn approval_in(c: &Connection, id: &str) -> rusqlite::Result<Option<Approval>> {
+        c.query_row("SELECT * FROM approvals WHERE id = ?", [id], approval_row).optional()
+    }
+
+    /// Closes a pending approval on `c`, inside the caller's transaction, and saves the rule
+    /// a "remember" decision makes. False if it was no longer pending: nothing is written.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn close_approval_in(
+        &self,
+        c: &Connection,
+        id: &str,
+        status: &str,
+        by: &str,
+        note: Option<&str>,
+        scope: Option<&str>,
+        rule: Option<(&str, &NewRule)>,
+        at: i64,
+    ) -> rusqlite::Result<bool> {
+        let closed = self.on_places(
+            c,
+            "UPDATE {approvals} SET status = ?, decided_by = ?, note = ?, rule_id = ?, scope = ?, decided_at = ? WHERE id = ? AND status = 'pending'",
+            params![status, by, note, rule.map(|r| r.0), scope, at, id],
+        )?;
+        if closed == 0 {
+            return Ok(false);
+        }
+        if let Some((rule_id, r)) = rule {
+            let action = if r.action == Action::Allow { "allow" } else { "deny" };
+            c.execute(
+                "INSERT INTO policy_rules (id, bot_id, action, tool, pattern, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                params![rule_id, r.bot_id, action, r.tool, r.pattern, r.note, at],
+            )?;
+        }
+        Ok(true)
     }
 
     // Users
@@ -9899,6 +9956,15 @@ impl Db {
         at: i64,
         hook: impl FnOnce(&Connection, i64, Option<&crate::audit_chain::Link>) -> rusqlite::Result<Option<serde_json::Value>>,
     ) -> rusqlite::Result<i64> {
+        let row = self.audit_row(e, at);
+        let res = crate::audit_chain::insert_with(&self.c(), &row.cols, hook);
+        row.counted(self);
+        res
+    }
+
+    /// `e` made ready to write with [`Db::record_in`], inside a transaction the caller holds
+    /// the connection for. Reads what redaction needs first, so it must be made before.
+    pub(crate) fn audit_row(&self, e: &audit::Event, at: i64) -> AuditRow {
         let o = |v: &Option<String>, max: usize| v.as_deref().map(|s| audit::clip(s, max));
         let a = &e.actor;
         let bot_actor = matches!(a.kind, audit::ActorKind::Bot).then_some(a.id.as_deref()).flatten();
@@ -9940,11 +10006,15 @@ impl Db {
             ("session_id", v(o(&a.session, 64))),
             ("on_behalf_of", v(o(&a.on_behalf_of, 128))),
         ];
-        let res = crate::audit_chain::insert_with(&self.c(), &cols, hook);
-        let reason = e.details.get("reason").and_then(|r| r.as_str());
-        self.metrics().audited(&e.action, e.outcome.as_str(), reason);
-        crate::obs::trace::audited(&e.action, e.outcome.as_str(), reason);
-        res
+        let reason = e.details.get("reason").and_then(|r| r.as_str()).map(str::to_string);
+        AuditRow { cols: cols.to_vec(), action: e.action.clone(), outcome: e.outcome.as_str(), reason }
+    }
+
+    /// Writes an [`AuditRow`] on `c`, in the transaction the caller holds open, so the
+    /// event commits or rolls back with the change it records. Call
+    /// [`AuditRow::counted`] once the transaction commits.
+    pub(crate) fn record_in(c: &Connection, row: &AuditRow) -> rusqlite::Result<i64> {
+        crate::audit_chain::insert_with(c, &row.cols, |_, _, _| Ok(None))
     }
 
     /// Newest first (or oldest first with `oldest_first`), filtered, at most `limit`.

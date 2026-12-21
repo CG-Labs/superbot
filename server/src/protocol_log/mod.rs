@@ -18,7 +18,7 @@
 //! connection's main database. `/api/v1/snapshot` and `/api/v1/events` read it (slice R6,
 //! ADR 0369); every write that changes it bumps `watch`, so open streams read on at once.
 
-mod canonical;
+pub(crate) mod canonical;
 mod cursor;
 pub mod schema;
 #[cfg(test)]
@@ -806,6 +806,8 @@ pub fn purge(c: &Connection, scope: &Scope) -> Result<()> {
     tx.execute("DELETE FROM protocol_receipts WHERE server_id = ?1 AND account_id = ?2", p)?;
     tx.execute("DELETE FROM protocol_partitions WHERE server_id = ?1 AND account_id = ?2", p)?;
     tx.execute("DELETE FROM protocol_epochs WHERE server_id = ?1 AND account_id = ?2", p)?;
+    tx.execute("DELETE FROM protocol_challenges WHERE server_id = ?1 AND account_id = ?2", p)?;
+    tx.execute("DELETE FROM protocol_cards WHERE server_id = ?1 AND account_id = ?2", p)?;
     tx.commit()?;
     changed();
     Ok(())

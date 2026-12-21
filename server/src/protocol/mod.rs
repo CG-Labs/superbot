@@ -4,10 +4,11 @@
 //! (ADR 0366, Q20) are in [`cohort`]. Sign-in for Window Clients
 //! (`/api/auth/session*`, ADR 0367) is mounted here too, outside the gate, and v1 writes on
 //! the session cookie need its CSRF token. Snapshots and the event stream (ADR 0369) are in
-//! [`replay`].
+//! [`replay`], and cards with Q8's first-decision-wins arbitration (ADR 0378) in [`decisions`].
 
 pub mod cohort;
 pub mod csrf;
+pub mod decisions;
 pub mod gate;
 pub mod replay;
 
@@ -185,9 +186,9 @@ pub fn routes(app: AppState) -> Router<AppState> {
         .route("/v1/history", get(off))
         .route("/v1/events", get(replay::events))
         .route("/v1/replies/{reply_id}", get(off))
-        .route("/v1/commands", post(off))
-        .route("/v1/commands/{command_id}", get(off))
-        .route("/v1/cards/{card_id}/challenges", post(off))
+        .route("/v1/commands", post(decisions::command))
+        .route("/v1/commands/{command_id}", get(decisions::lookup))
+        .route("/v1/cards/{card_id}/challenges", post(decisions::challenge))
         .route("/v1", any(not_found))
         .route("/v1/", any(not_found))
         .route("/v1/{*rest}", any(not_found))
@@ -245,6 +246,8 @@ async fn not_found() -> Response {
 
 #[cfg(test)]
 mod cohort_http_tests;
+#[cfg(test)]
+mod decisions_http_tests;
 #[cfg(test)]
 mod http_tests;
 #[cfg(test)]

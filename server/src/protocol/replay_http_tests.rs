@@ -609,8 +609,8 @@ async fn m5_replays() {
                 assert_eq!((answer.status, names.as_fixture(&answer.body)), (status, want["body"].clone()), "{note}");
             }
             ("GET", p) if p.starts_with("/api/v1/commands/") => {
-                assert_eq!(call_with(w.port, method, path, &w.auth, V1, "").await.0, 501, "{note}: lookup is still off past the gate");
-                assert_eq!(status, 404);
+                let (code, _, got) = call_with(w.port, method, path, &w.auth, V1, "").await;
+                assert_eq!((code, parse(&got)), (status, want["body"].clone()), "{note}");
                 let id = p.rsplit('/').next().unwrap();
                 assert_eq!(w.app.db.with_conn(|c| log::lookup(c, &w.scope, id)).unwrap(), None, "{note}");
             }

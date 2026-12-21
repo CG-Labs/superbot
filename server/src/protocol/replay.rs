@@ -92,8 +92,8 @@ fn gone(why: Resnapshot) -> Response {
 /// The mirrored sections of a snapshot, read inside its cut. Each slice that commits a kind
 /// of change to the log (R7 chat, R8 Drafts, R9 Read Markers, R10 cards) fills its section
 /// here, from the same connection, so the sections and the cursor always agree. Until then
-/// no change reaches the log and every section is empty.
-fn mirror(_conn: &rusqlite::Connection, _scope: &Scope, _head: &log::Head) -> rusqlite::Result<Map<String, Value>> {
+/// no change reaches the log and its section is empty.
+fn mirror(conn: &rusqlite::Connection, scope: &Scope, _head: &log::Head) -> rusqlite::Result<Map<String, Value>> {
     let Value::Object(m) = json!({
         "bots": [],
         "arrangement": { "rev": "0", "order": [], "pins": [] },
@@ -106,7 +106,7 @@ fn mirror(_conn: &rusqlite::Connection, _scope: &Scope, _head: &log::Head) -> ru
         "runs": [],
         "steps": [],
         "replies": [],
-        "cards": [],
+        "cards": super::decisions::open_cards(conn, scope)?,
     }) else {
         unreachable!("an object")
     };
