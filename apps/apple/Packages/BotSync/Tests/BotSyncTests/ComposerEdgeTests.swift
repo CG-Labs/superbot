@@ -33,6 +33,32 @@ private final class GatedPersistence: MirrorPersistence, @unchecked Sendable {
     func remove(_ scope: MirrorScope) throws {}
 }
 
+/// Records that fail to write while `failing`, as when a disk fills up for a moment.
+private final class SwitchablePersistence: MirrorPersistence, @unchecked Sendable {
+    struct Full: Error {}
+
+    private let inner = InMemoryMirrorPersistence()
+    private let lock = NSLock()
+    private var isFailing = false
+
+    var failing: Bool {
+        get { lock.withLock { isFailing } }
+        set { lock.withLock { isFailing = newValue } }
+    }
+
+    func read(_ partition: Partition) throws -> Data? { try inner.read(partition) }
+
+    func write(_ record: Data, for partition: Partition) throws {
+        if failing { throw Full() }
+        try inner.write(record, for: partition)
+    }
+
+    func remove(_ scope: MirrorScope) throws {
+        if failing { throw Full() }
+        try inner.remove(scope)
+    }
+}
+
 private final class Flag: @unchecked Sendable {
     private let lock = NSLock()
     private var value = false
@@ -84,12 +110,31 @@ struct ComposerEdgeTests {
         await eventually("the save lands once botd takes commands again") { botd.draft()?.text == "Hello" }
     }
 
+    @Test("a send botd committed whose answer couldn't be stored is looked up until it is, and the next send goes")
+    func acceptedSendNotStored() async throws {
+        let botd = FakeBotd()
+        let disk = SwitchablePersistence()
+        let phone = try Device("iphone", botd: botd, outbox: OutboxStore(persistence: disk))
+        let sync = await phone.open()
+        await phone.edit("First")
+        botd.onSendCommitted { disk.failing = true }
+        #expect(await sync.send("th_2") == .accepted(messageID: "msg_1"))
+        botd.onSendCommitted(nil)
+        #expect(await phone.composer()?.unsettledSend?.phase == .sending, "the answer couldn't be stored")
+
+        disk.failing = false
+        await eventually("the send settles") { await phone.composer()?.unsettledSend == nil }
+        await phone.edit("Second")
+        #expect(await sync.send("th_2") == .accepted(messageID: "msg_2"))
+        #expect(botd.messages().map(\.text) == ["First", "Second"])
+    }
+
     @Test("an edit that can't be stored says so, and nothing is saved")
     func unstoredEdit() async throws {
         let botd = FakeBotd()
         let phone = try Device("iphone", botd: botd, outbox: OutboxStore(persistence: UnwritablePersistence()))
         let sync = await phone.open()
-        #expect(await sync.edit("th_2", text: "Lost to a full disk?", seen: 0) == false)
+        #expect(await sync.edit("th_2", text: "Lost to a full disk?", seen: 0) == nil)
         try await Task.sleep(for: .milliseconds(80))
         #expect(botd.commands("iphone", kind: "draft.save").isEmpty)
     }
@@ -111,7 +156,7 @@ struct ComposerEdgeTests {
         try await outbox.purge(.partition(partition))
         gated.open()
 
-        #expect(await edit.value == false)
+        #expect(await edit.value == nil)
         #expect(await outbox.outbox(for: partition).isEmpty, "the signed-out draft stays deleted")
     }
 }

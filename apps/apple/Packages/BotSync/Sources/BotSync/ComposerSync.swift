@@ -142,19 +142,23 @@ public actor ComposerSync {
     }
 
     /// The person typed `text`, having last seen the composer at `seen` (its `textEpoch`).
-    /// Saved once typing pauses for the debounce. `false` when the edit couldn't be stored, so
-    /// the caller keeps showing the text: only what is stored is ever sent.
+    /// Saved once typing pauses for the debounce. Returns the composer's `textEpoch` as the
+    /// edit was stored, so the caller can tell which text changes came before it; `nil` when
+    /// the edit couldn't be stored, so the caller keeps showing the text: only what is stored
+    /// is ever sent.
     @discardableResult
-    public func edit(_ threadID: String, text: String, seen: UInt64) async -> Bool {
+    public func edit(_ threadID: String, text: String, seen: UInt64) async -> UInt64? {
         let era = self.era
         let draft = await currentDraft(threadID)
-        let stored = await change(since: era) { outbox -> Bool in
-            outbox.withComposer(threadID, server: draft) { $0.edit(text, seen: seen) }
-            return true
+        let epoch = await change(since: era) { outbox -> UInt64 in
+            outbox.withComposer(threadID, server: draft) { composer -> UInt64 in
+                composer.edit(text, seen: seen)
+                return composer.textEpoch
+            }
         }
-        guard stored == true else { return false }
+        guard let epoch else { return nil }
         debounce(threadID)
-        return true
+        return epoch
     }
 
     /// Saves now instead of waiting for the debounce, such as when the window closes.
@@ -240,7 +244,7 @@ public actor ComposerSync {
         await change { outbox in outbox.reconcile(with: mirror) }
         guard live else { return }
         for composer in await outboxNow().composers.values {
-            guard let send = composer.unsettledSend, send.phase != .sending else { continue }
+            guard let send = composer.unsettledSend, !isInFlight(send) else { continue }
             // The Draft shows the send's revision consumed: this send, or another, committed.
             if let sent = mirror.drafts[composer.threadID]?.sent, ProtocolCounter.value(sent.rev) == send.draftRev {
                 await lookUp(send)
@@ -259,9 +263,15 @@ public actor ComposerSync {
         let current = await outboxNow()
         for composer in current.composers.values {
             if composer.saving != nil || due.contains(composer.threadID) { await save(composer.threadID) }
-            if let send = composer.unsettledSend, send.phase != .sending { await lookUp(send) }
+            if let send = composer.unsettledSend, !isInFlight(send) { await lookUp(send) }
         }
         for read in current.unsentReads { await self.read(read.threadID) }
+    }
+
+    /// A send whose request is on its way now. One stored as sending without a request is one
+    /// whose answer couldn't be stored: it is looked up like a lost one.
+    private func isInFlight(_ send: SendIntent) -> Bool {
+        send.phase == .sending && sending.contains(send.commandID)
     }
 
     private func markStoredDue() async {
@@ -382,9 +392,12 @@ public actor ComposerSync {
         let era = self.era
         sending.insert(intent.commandID)
         let outcome = await send(intent.command)
-        sending.remove(intent.commandID)
-        guard era == self.era else { return .refused(.cancelled) }
+        guard era == self.era else {
+            sending.remove(intent.commandID)
+            return .refused(.cancelled)
+        }
         let result = await settle(intent, outcome)
+        sending.remove(intent.commandID)
         switch result {
         case .pending, .unknown: lookUpLater(intent)
         default: break
@@ -398,29 +411,29 @@ public actor ComposerSync {
         switch outcome {
         case .success(.committed(let receipt)):
             let messageID = receipt.entity.flatMap { $0.kind == .message ? $0.id : nil }
-            await change { $0.withExisting(threadID) { $0.sendAccepted(id, messageID: messageID) } }
+            await settled(intent) { $0.sendAccepted(id, messageID: messageID) }
             await catchUp()
             await resumeSaving(threadID)
             return .accepted(messageID: messageID)
         case .success(.pending):
-            await change { $0.withExisting(threadID) { $0.sendPending(id) } }
+            await settled(intent) { $0.sendPending(id) }
             return .pending
         case .success(.rejected(let rejection)):
             return await rejected(intent, rejection)
         case .failure(let error):
             switch Self.disposition(of: error) {
             case .retry:
-                await change { $0.withExisting(threadID) { $0.sendLost(id) } }
+                await settled(intent) { $0.sendLost(id) }
                 return .unknown
             case .wait where Self.neverRecorded(error):
-                await change { $0.withExisting(threadID) { $0.sendWithdrawn(id, reason: nil) } }
+                await settled(intent) { $0.sendWithdrawn(id, reason: nil) }
                 debounce(threadID)
                 return .refused(error)
             case .wait:
-                await change { $0.withExisting(threadID) { $0.sendLost(id) } }
+                await settled(intent) { $0.sendLost(id) }
                 return .unknown
             case .give(let reason):
-                await change { $0.withExisting(threadID) { $0.sendWithdrawn(id, reason: reason) } }
+                await settled(intent) { $0.sendWithdrawn(id, reason: reason) }
                 debounce(threadID)
                 return .refused(error)
             }
@@ -432,15 +445,26 @@ public actor ComposerSync {
         let threadID = intent.threadID
         if let conflict = rejection.revisionConflict {
             let current = conflict.currentDraft
-            await change { $0.withExisting(threadID) { $0.sendRejected(id, current: current) } }
+            await settled(intent) { $0.sendRejected(id, current: current) }
             debounce(threadID)
             return .conflict
         }
         // The ID named another request, so botd never took this one.
         let reason = "\(rejection)"
-        await change { $0.withExisting(threadID) { $0.sendWithdrawn(id, reason: reason) } }
+        await settled(intent) { $0.sendWithdrawn(id, reason: reason) }
         debounce(threadID)
         return .refused(.invalidRequest(message: reason))
+    }
+
+    /// Stores what became of a send. Until that succeeds, botd is asked again, so a send is
+    /// never left stored as on its way, blocking the next one.
+    private func settled(_ intent: SendIntent, _ body: @escaping @Sendable (inout ThreadComposer) -> Void) async {
+        let threadID = intent.threadID
+        let stored = await change { outbox -> Bool in
+            outbox.withExisting(threadID) { body(&$0) }
+            return true
+        }
+        if stored != true { lookUpLater(intent) }
     }
 
     private func lookUpLater(_ intent: SendIntent) {
@@ -476,12 +500,12 @@ public actor ComposerSync {
                 if let rejection = receipt.rejection {
                     _ = await rejected(intent, rejection)
                 } else {
-                    await change { $0.withExisting(intent.threadID) { $0.sendWithdrawn(id, reason: nil) } }
+                    await settled(intent) { $0.sendWithdrawn(id, reason: nil) }
                 }
             }
         case .failure(.notFound):
             failures[key] = nil
-            await change { $0.withExisting(intent.threadID) { $0.sendNotFound(id) } }
+            await settled(intent) { $0.sendNotFound(id) }
             debounce(intent.threadID)
         case .failure(let error):
             if case .retry = Self.disposition(of: error) { lookUpLater(intent) }

@@ -52,6 +52,7 @@ final class FakeBotd: @unchecked Sendable {
     private var dropping: [String: Int] = [:]
     private var refusing: Set<String> = []
     private var holding = false
+    private var committedSend: (@Sendable () -> Void)?
     private var requests: [(device: String, method: String, path: String, body: [String: Any]?)] = []
     private var nextMessage = 1
 
@@ -94,6 +95,11 @@ final class FakeBotd: @unchecked Sendable {
         lock.withLock {
             if refuse { refusing.insert(device) } else { refusing.remove(device) }
         }
+    }
+
+    /// Runs as botd commits each send, before it answers.
+    func onSendCommitted(_ action: (@Sendable () -> Void)?) {
+        lock.withLock { committedSend = action }
     }
 
     /// Sends are recorded and answered `202` until ``commitHeldSends()``.
@@ -288,6 +294,7 @@ final class FakeBotd: @unchecked Sendable {
             _ = conflict(id, "message.send", threadID, fingerprint)
             return
         }
+        committedSend?()
         let message = addMessage(threadID: threadID, role: "user", text: body["text"] as? String ?? "")
         let draft = StoredDraft(rev: draftRev + 1, text: "", sentRev: draftRev, sentMessage: message.id)
         drafts[threadID] = draft
