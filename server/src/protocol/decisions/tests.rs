@@ -203,3 +203,50 @@ fn a_remembered_decision_that_loses_saves_no_rule() {
     assert_eq!(audit[0].action, "rule.added");
     assert_eq!(audit[1].action, "approval.approved");
 }
+
+#[test]
+fn an_approval_closed_before_its_card_opens_gets_no_card() {
+    let (app, bot, scope) = setup();
+    let a = app.db.add_approval(&bot.id, "claude", "Bash", "shell", "git push", &json!({}), "git_push", "Pushes", db::now() + 60_000);
+    app.settle(&a.id, "cancelled", &Who::system("approvals"), Some("Stopped"));
+    assert!(open(&app, &a, &bot).is_none());
+    assert!(app.db.with_conn(|c| open_cards(c, &scope)).unwrap().is_empty());
+    assert!(changes(&app, &scope).is_empty());
+}
+
+/// An Approval kept in its owner's region (ADR 0228) never copies its text into botd's
+/// main database: no card, and it is decided as before.
+#[test]
+fn a_regional_approval_gets_no_card() {
+    let (app, bot, scope) = setup();
+    let lon = crate::db::temp_path("lon");
+    std::fs::create_dir_all(&lon).unwrap();
+    app.db.attach_chat_stores(&[("gb-lon".to_string(), lon)], &[], None).unwrap();
+    app.db.pin_residency(crate::db::PinOn::User, "acct_ana", "gb-lon", "DPA-1", None).unwrap();
+    let a = app.db.add_approval(&bot.id, "claude", "Bash", "shell", "cat contract.txt", &json!({}), "git_push", "Reads", db::now() + 60_000);
+    assert_eq!(app.db.place_of("approvals", &a.id), Some(Some("gb-lon".into())));
+    assert!(open(&app, &a, &bot).is_none());
+    assert!(changes(&app, &scope).is_empty());
+    let n: i64 = app.db.with_conn(|c| c.query_row("SELECT COUNT(*) FROM protocol_cards", [], |r| r.get(0))).unwrap();
+    assert_eq!(n, 0);
+    assert_eq!(app.decide(&a.id, true, None, None, &user()).unwrap().status, "approved");
+}
+
+#[test]
+fn erasing_a_person_deletes_their_cards_and_log() {
+    let (app, bot, scope) = setup();
+    let (a, _) = ask(&app, &bot);
+    app.decide(&a.id, false, None, None, &user()).unwrap();
+    ask(&app, &bot);
+    app.db.create_user(Some("acct_bo"), Some("bo@example.com"), "Bo", Role::Member).unwrap();
+    let theirs = app.db.create_bot_owned("Bo's", "#fff", "waddle", "claude", None, false, "acct_bo", Visibility::Private);
+    ask(&app, &theirs);
+    let count = |table: &str, account: &str| -> i64 { app.db.with_conn(|c| c.query_row(&format!("SELECT COUNT(*) FROM {table} WHERE account_id = ?1"), [account], |r| r.get(0))).unwrap() };
+    assert_eq!(count("protocol_cards", "acct_ana"), 2);
+    app.db.erase_user("acct_ana", "erased-1", None, std::slice::from_ref(&bot.id)).unwrap_or_else(|e| panic!("{e:?}"));
+    for t in ["protocol_cards", "protocol_events", "protocol_partitions", "protocol_epochs", "protocol_receipts", "protocol_challenges"] {
+        assert_eq!(count(t, "acct_ana"), 0, "{t}");
+    }
+    assert_eq!(count("protocol_cards", "acct_bo"), 1, "nobody else's");
+    let _ = scope;
+}

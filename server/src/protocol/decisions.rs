@@ -297,18 +297,31 @@ fn requester_scope(app: &App, bot: &Bot) -> Option<Scope> {
 /// Mirrors a new Approval as an open card in its Requester's partition, and commits
 /// `card.upserted` so every window shows it. Best effort: without a card the Approval is
 /// still decided through the legacy routes, a timeout or a stop.
+///
+/// An Approval kept in a regional chat store (ADR 0228) gets no card: the card and its log
+/// live in botd's main database, and the Approval's text must stay in its region.
 pub fn open(app: &App, a: &Approval, bot: &Bot) -> Option<Card> {
     let scope = requester_scope(app, bot)?;
+    if app.db.place_of("approvals", &a.id) != Some(None) {
+        return None;
+    }
     let card = Card::for_approval(scope.clone(), a, bot);
     let at = db::now();
+    let mut still_pending = false;
     let made = app.db.with_conn(|c| {
         log::append(c, at, |c| {
+            // A stop or a legacy decision may have closed it since it was asked for.
+            if Db::approval_in(c, &a.id)?.is_none_or(|now| now.status != "pending") {
+                return Ok(Vec::new());
+            }
+            still_pending = true;
             card.insert(c)?;
             Ok(vec![Append { scope: scope.clone(), changes: vec![json!({ "kind": "card.upserted", "card": card.json() })] }])
         })
     });
     match made {
-        Ok(_) => Some(card),
+        Ok(_) if still_pending => Some(card),
+        Ok(_) => None,
         Err(e) => {
             crate::obs::log::log_warn!("decisions: no card for approval {}: {e}", a.id);
             None
