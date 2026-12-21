@@ -413,12 +413,16 @@ impl Provider for Apns {
                 Err(e) => return fail(e),
             };
             crate::secrets::redact::register(&pem);
-            let jwt = match self.signer.bearer(&self.cfg, &pem, (self.now)()) {
-                Ok(j) => j,
-                Err(e) => return fail(e),
-            };
             let mut out = Vec::with_capacity(msgs.len());
             for chunk in msgs.chunks(CONCURRENCY) {
+                // Per chunk, so a token renewed after `ExpiredProviderToken` serves the rest.
+                let jwt = match self.signer.bearer(&self.cfg, &pem, (self.now)()) {
+                    Ok(j) => j,
+                    Err(e) => {
+                        out.extend(chunk.iter().map(|_| Ticket::Failed(e.clone())));
+                        continue;
+                    }
+                };
                 out.extend(futures_util::future::join_all(chunk.iter().map(|m| self.one(m, &pem, &jwt))).await);
             }
             out

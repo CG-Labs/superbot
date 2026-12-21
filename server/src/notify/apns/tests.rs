@@ -355,6 +355,28 @@ async fn an_expired_provider_token_is_renewed_and_retried_once() {
 }
 
 #[tokio::test]
+async fn a_renewed_provider_token_serves_the_later_chunks() {
+    let mock = Mock::start().await;
+    let (pem, _) = p8();
+    let tokens: Vec<String> = (0..CONCURRENCY + 4).map(|i| format!("{i:064x}")).collect();
+    mock.answer(&tokens[0], 403, "ExpiredProviderToken");
+    let a = apns(&mock, Some(pem));
+    let out = a.send(&tokens.iter().map(|t| to(t, "ios")).collect::<Vec<_>>()).await;
+    assert!(out.iter().all(|t| *t == Ticket::Ok), "{out:?}");
+    let seen = mock.seen();
+    assert_eq!((seen.len(), a.signer.signed()), (tokens.len() + 1, 2), "one retry, not one per later device");
+    let retried = &seen.iter().rfind(|s| s.token == tokens[0]).unwrap().headers["authorization"];
+    for t in &tokens[CONCURRENCY..] {
+        assert_eq!(&seen.iter().find(|s| &s.token == t).unwrap().headers["authorization"], retried, "the later chunk uses the new token");
+    }
+}
+
+#[test]
+fn the_key_is_never_a_bots() {
+    assert!(crate::secrets::server_secret(KEY));
+}
+
+#[tokio::test]
 async fn no_key_sends_nothing() {
     let mock = Mock::start().await;
     let out = apns(&mock, None).send(&[to(T1, "ios")]).await;
