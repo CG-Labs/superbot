@@ -21,7 +21,7 @@ export interface Req {
   /** The cursor an events request resumes from, by header or query. */
   cursor?: string;
   via?: "header" | "query";
-  /** A command's JSON body, as botd would parse it. */
+  /** What a POST carried, as botd reads it (the main process adds `protocolVersion` on Windows). */
   body?: unknown;
   /** The web only: every request header, as sent. */
   headers?: Record<string, string>;
@@ -219,9 +219,12 @@ async function electronRig(opts: RigOptions): Promise<Rig> {
     },
     protocolCommand: (raw) => {
       const r = sent("protocolCommand", raw);
-      return answer(r.generation, { method: "POST", path: "/api/v1/commands", body: r.command });
+      return answer(r.generation, { method: "POST", path: "/api/v1/commands", body: { protocolVersion: "1.0", ...r.command } });
     },
-    protocolChallenge: (r) => answer(sent("protocolChallenge", r).generation, { method: "POST", path: `/api/v1/cards/${r.cardId}/challenges` }),
+    protocolChallenge: (raw) => {
+      const r = sent("protocolChallenge", raw);
+      return answer(r.generation, { method: "POST", path: `/api/v1/cards/${r.cardId}/challenges`, body: { protocolVersion: "1.0", ...r.request } });
+    },
     protocolSubscribe: (raw) => {
       const r = sent("protocolSubscribe", raw);
       return answer(r.generation, { method: "GET", path: "/api/v1/events", cursor: r.cursor }, r.subscriptionId);
@@ -299,7 +302,7 @@ async function browserRig(opts: RigOptions): Promise<Rig> {
     req.headers = { ...init.headers };
     req.credentials = init.credentials;
     req.mode = init.mode;
-    if (init.body !== undefined) req.body = JSON.parse(init.body);
+    if (typeof init.body === "string") req.body = JSON.parse(init.body);
     requests.push(req);
     let a: Answer;
     try {
