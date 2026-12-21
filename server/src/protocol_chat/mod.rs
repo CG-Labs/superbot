@@ -474,8 +474,8 @@ fn appends(
                 Out::All(v) => changes.push(v.clone()),
                 Out::Message(m) => {
                     c.execute(
-                        "INSERT INTO protocol_chat_message_seqs (account_id, message_id, epoch, seq) VALUES (?1, ?2, ?3, ?4)",
-                        params![account, m.id, epoch, seq as i64],
+                        "INSERT INTO protocol_chat_message_seqs (account_id, message_id, epoch, seq, pos) VALUES (?1, ?2, ?3, ?4, ?5)",
+                        params![account, m.id, epoch, seq as i64, changes.len() as i64],
                     )?;
                     changes.push(json!({ "kind": "message.created", "message": m.json(seq) }));
                 }
@@ -836,7 +836,7 @@ pub fn sections(c: &Connection, account: &str) -> rusqlite::Result<Map<String, V
              FROM protocol_chat_messages g
              JOIN protocol_chat_message_seqs s ON s.message_id = g.id AND s.account_id = ?1
              JOIN protocol_chat_members m ON m.thread_id = g.thread_id AND m.account_id = ?1
-             ORDER BY s.seq, g.id",
+             ORDER BY s.seq, s.pos",
         )?;
         st.query_map([account], |r| {
             let role: String = r.get(4)?;

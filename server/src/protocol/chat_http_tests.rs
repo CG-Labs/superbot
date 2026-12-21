@@ -367,6 +367,15 @@ async fn a_send_commits_once_and_every_retry_gets_its_receipt() {
         (code, reused["code"].as_str()),
         (409, Some("command_id_reused"))
     );
+    let later_kind = json!({ "protocolVersion": "1.0", "commandId": "cmd_ana_send_0001", "kind": "draft.save", "threadId": "th_ana", "baseRev": "1", "text": "x" });
+    let (code, reused) = post(port, &ana, &later_kind).await;
+    assert_eq!(
+        (code, reused["code"].as_str()),
+        (409, Some("command_id_reused")),
+        "a used ID is reused whatever its kind"
+    );
+    let unused = json!({ "protocolVersion": "1.0", "commandId": "cmd_ana_save_0001", "kind": "draft.save", "threadId": "th_ana", "baseRev": "1", "text": "x" });
+    assert_eq!(post(port, &ana, &unused).await.0, 501);
     let not_found = json!({ "code": "not_found", "error": "No such command." });
     assert_eq!(
         get(port, &bob, "/api/v1/commands/cmd_ana_send_0001").await,

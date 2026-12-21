@@ -145,6 +145,69 @@ fn a_thread_reaches_each_member_at_its_own_sequence() {
 }
 
 #[test]
+fn messages_of_one_commit_keep_their_order_in_the_snapshot() {
+    let c = db();
+    let (run, reply) = streaming(&c);
+    append_delta(&c, &reply, "Done").unwrap();
+    commit(
+        &c,
+        SRV,
+        "thr_solo",
+        AT,
+        vec![
+            Op::CloseReply {
+                id: reply,
+                outcome: Outcome::Final,
+                text: None,
+            },
+            Op::Post {
+                text: "And one more thing".into(),
+                run_id: Some(run),
+            },
+        ],
+    )
+    .unwrap();
+    for i in 0..20 {
+        commit(
+            &c,
+            SRV,
+            "thr_solo",
+            AT,
+            vec![
+                Op::Post {
+                    text: format!("{i}a"),
+                    run_id: None,
+                },
+                Op::Post {
+                    text: format!("{i}b"),
+                    run_id: None,
+                },
+                Op::Post {
+                    text: format!("{i}c"),
+                    run_id: None,
+                },
+            ],
+        )
+        .unwrap();
+    }
+    let streamed: Vec<Value> = events(&c, "acct_alice")
+        .iter()
+        .flat_map(|e| e.changes.clone())
+        .filter(|ch| ch["kind"] == "message.created")
+        .map(|ch| ch["message"]["id"].clone())
+        .collect();
+    let snapshot: Vec<Value> = section(&c, "acct_alice", "messages")
+        .iter()
+        .map(|m| m["id"].clone())
+        .collect();
+    assert_eq!(snapshot.len(), 1 + 2 + 60);
+    assert_eq!(
+        snapshot, streamed,
+        "a snapshot orders messages as the stream did"
+    );
+}
+
+#[test]
 fn bad_threads_are_refused() {
     let c = db();
     assert!(open_thread(&c, SRV, AT, "thr_x", "bot_ada", "X", &[]).is_err());

@@ -38,12 +38,25 @@ pub async fn command(
             "The body isn't a JSON command.",
         );
     };
+    // A kind not served yet is `501`, unless its command ID already has a receipt: then
+    // `submit` answers it as any reuse, with the stored answer or `command_id_reused`.
     if body
         .get("kind")
         .and_then(Value::as_str)
         .is_some_and(|k| NOT_YET.contains(&k))
     {
-        return no_store(super::off().await);
+        let id = body
+            .get("commandId")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        match app
+            .db
+            .with_conn(|conn| log::lookup(conn, &reader.scope, id))
+        {
+            Ok(Some(_)) => {}
+            Ok(None) => return no_store(super::off().await),
+            Err(e) => return failed(e),
+        }
     }
     let version = app.protocol.version().to_string();
     let answer = app.db.with_conn(|conn| {

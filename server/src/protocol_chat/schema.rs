@@ -46,6 +46,8 @@ CREATE TABLE protocol_chat_message_seqs (
   message_id TEXT NOT NULL REFERENCES protocol_chat_messages(id),
   epoch TEXT NOT NULL,
   seq INTEGER NOT NULL CHECK (seq >= 1),
+  -- The message's change in that commit, which orders messages of one commit.
+  pos INTEGER NOT NULL CHECK (pos >= 0),
   PRIMARY KEY (account_id, message_id)
 ) WITHOUT ROWID;
 
