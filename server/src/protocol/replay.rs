@@ -20,10 +20,12 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use futures_util::{StreamExt, stream};
+use futures_util::stream;
 use serde_json::{Map, Value, json};
+use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::sync::Arc;
+use std::time::Instant;
 
 /// Commits per read of the log.
 const PAGE: usize = 256;
@@ -187,8 +189,8 @@ pub async fn events(State(app): State<AppState>, Extension(a): Extension<Arc<Aut
     };
     let mut check = tokio::time::interval(crate::SESSION_RECHECK);
     check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let tail = Tail { app: app.clone(), reader, sessions: a.sessions, cursor, page: Some(page), live: false, behind: false, ended: false, changes, check };
-    let records = stream::unfold(tail, Tail::next).flat_map(stream::iter);
+    let tail = Tail { app: app.clone(), reader, sessions: a.sessions, cursor, page: Some(page), pending: VecDeque::new(), checked: Instant::now(), live: false, behind: false, ended: false, changes, check };
+    let records = stream::unfold(tail, Tail::next);
     let sse = Sse::new(until_switched(&app.protocol, client, records)).keep_alive(KeepAlive::default());
     ([("x-accel-buffering", "no")], sse).into_response()
 }
@@ -214,6 +216,10 @@ struct Tail {
     cursor: String,
     /// A page already read and not yet sent.
     page: Option<Page>,
+    /// Records of the last page not yet sent.
+    pending: VecDeque<Record>,
+    /// When the caller's credentials were last checked.
+    checked: Instant,
     /// `caught_up` was sent.
     live: bool,
     /// The last read stopped short of the head it saw.
@@ -224,9 +230,20 @@ struct Tail {
 }
 
 impl Tail {
-    /// The next records: replayed or new commits, `caught_up` once at the head, or one
-    /// `reset` and the end. Waits only when live and at the head.
-    async fn next(mut self) -> Option<(Vec<Record>, Tail)> {
+    /// The next record: a replayed or new commit, `caught_up` once at the head, or one
+    /// `reset` and the end. Waits only when live and at the head. A page that takes a slow
+    /// client long to drain is cut off once its credentials stop working.
+    async fn next(mut self) -> Option<(Record, Tail)> {
+        if !self.pending.is_empty() {
+            if self.checked.elapsed() >= crate::SESSION_RECHECK {
+                if !self.reader.still_signed_in(&self.app, self.sessions) {
+                    return None;
+                }
+                self.checked = Instant::now();
+            }
+            let r = self.pending.pop_front()?;
+            return Some((r, self));
+        }
         if self.ended {
             return None;
         }
@@ -243,12 +260,13 @@ impl Tail {
                     if !self.reader.still_signed_in(&self.app, self.sessions) {
                         return None;
                     }
+                    self.checked = Instant::now();
                     self.changes.borrow_and_update();
                     match read(&self.app, &self.reader.scope, &self.cursor) {
                         Ok(Ok(p)) => p,
                         Ok(Err(why)) => {
                             self.ended = true;
-                            return Some((vec![reset(why)], self));
+                            return Some((reset(why), self));
                         }
                         // The window reconnects with its cursor and loses nothing.
                         Err(e) => {
@@ -258,18 +276,19 @@ impl Tail {
                     }
                 }
             };
-            let mut out: Vec<Record> = page.events.iter().map(commit).collect();
+            let mut out: VecDeque<Record> = page.events.iter().map(commit).collect();
             let reached = page.events.last().map_or(page.head.seq, |e| e.seq);
             if let Some(e) = page.events.last() {
                 self.cursor = e.cursor.clone();
             }
             self.behind = reached < page.head.seq;
             if !self.live && !self.behind {
-                out.push(caught_up(&page.head.epoch, page.head.seq));
+                out.push_back(caught_up(&page.head.epoch, page.head.seq));
                 self.live = true;
             }
-            if !out.is_empty() {
-                return Some((out, self));
+            if let Some(r) = out.pop_front() {
+                self.pending = out;
+                return Some((r, self));
             }
         }
     }

@@ -239,7 +239,7 @@ async fn replay_hands_off_to_live_with_no_gap_or_duplicate() {
     };
     let mut s = Stream::resume(port, &alice, &start.cursor).await;
     let (mut seen, mut caught) = (0u64, None);
-    while seen < 500 {
+    while seen < 500 || caught.is_none() {
         let r = s.next().await.expect("the stream stays open");
         match r["event"].as_str() {
             Some("commit") => {
