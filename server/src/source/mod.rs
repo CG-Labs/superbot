@@ -650,10 +650,10 @@ fn revoke(app: &App, user: &str, a: &Account, reason: &str) {
         }
         Ok(json!({ "provider": PROVIDER, "user": user, "tenant": a.tenant, "reason": reason }))
     });
-    if let Err(e) = res.as_ref().map_err(|e| (aborted(e), e)) {
-        if e.0.is_none() {
-            crate::obs::log::log_warn!("sources: revoking a connection: {}", e.1);
-        }
+    if let Err(e) = &res
+        && aborted(e).is_none()
+    {
+        crate::obs::log::log_warn!("sources: revoking a connection: {e}");
     }
 }
 
