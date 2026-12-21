@@ -13,8 +13,10 @@
 //! starts with every byte streamed, and fences the reply's later deltas.
 //!
 //! `message.send` (`send`) runs inside `log::submit`, so a retried command ID gets its
-//! stored receipt and is applied at most once.
+//! stored receipt and is applied at most once. `draft.save` (slice R8, ADR 0381) is in
+//! [`drafts`].
 
+pub mod drafts;
 pub mod schema;
 #[cfg(test)]
 mod tests;
@@ -1008,26 +1010,7 @@ pub fn send(ctx: &Ctx<'_>, version: &str, body: &Value) -> std::result::Result<D
     let current = draft(ctx.conn, account, thread_id)?;
     let current_rev = current.as_ref().map_or(0, |d| d.rev);
     if draft_rev != current_rev as u64 {
-        let shown = current.unwrap_or(Draft {
-            thread_id: thread_id.into(),
-            rev: 0,
-            text: String::new(),
-            sent: None,
-            updated_at: 0,
-        });
-        let mut shown = shown.json();
-        if current_rev == 0 {
-            shown
-                .as_object_mut()
-                .expect("an object")
-                .remove("updatedAt");
-        }
-        return Ok(Decision::Reject(json!({
-            "code": "revision_conflict",
-            "error": "The Draft changed on another device.",
-            "entity": { "kind": "draft", "id": thread_id, "rev": current_rev.to_string() },
-            "draft": shown,
-        })));
+        return Ok(drafts::conflict(thread_id, current));
     }
 
     let message = Message {
@@ -1051,11 +1034,9 @@ pub fn send(ctx: &Ctx<'_>, version: &str, body: &Value) -> std::result::Result<D
         sent: Some((current_rev, message.id.clone())),
         updated_at: ctx.at,
     };
-    ctx.conn.execute(
-        "INSERT INTO protocol_chat_drafts (account_id, thread_id, rev, text, sent_rev, sent_message_id, updated_at) VALUES (?1, ?2, ?3, '', ?4, ?5, ?6)
-         ON CONFLICT (account_id, thread_id) DO UPDATE SET rev = excluded.rev, text = '', sent_rev = excluded.sent_rev, sent_message_id = excluded.sent_message_id, updated_at = excluded.updated_at",
-        params![account, t.id, consumed.rev, current_rev, message.id, ctx.at],
-    )?;
+    // This commit reaches the sender's partition once, so it takes the sender's next sequence.
+    let (epoch, seq) = log::next_position(ctx.conn, ctx.scope, ctx.at)?;
+    drafts::put(ctx.conn, account, &consumed, &epoch, seq)?;
     let entity = EntityRef {
         kind: "message".into(),
         id: message.id.clone(),
@@ -1095,8 +1076,9 @@ pub fn send(ctx: &Ctx<'_>, version: &str, body: &Value) -> std::result::Result<D
     })
 }
 
-/// Sets `account`'s Draft of the thread to revision `rev` with `text`, committing
-/// `draft.updated` to its partition, as `draft.save` (slice R8) will. For tests and seeding.
+/// Sets `account`'s Draft of the thread to revision `rev` (newer than its current one) with
+/// `text`, committing `draft.updated` to its partition, as `draft.save` does without a
+/// command. For tests and seeding.
 #[cfg(test)]
 pub fn put_draft(
     c: &Connection,
@@ -1116,12 +1098,9 @@ pub fn put_draft(
             sent: None,
             updated_at: at,
         };
-        tx.execute(
-            "INSERT INTO protocol_chat_drafts (account_id, thread_id, rev, text, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT (account_id, thread_id) DO UPDATE SET rev = excluded.rev, text = excluded.text, sent_rev = NULL, sent_message_id = NULL, updated_at = excluded.updated_at",
-            params![account, thread_id, d.rev, d.text, at],
-        )?;
         let scope = Scope::new(server_id, account).map_err(|e| fail(e.to_string()))?;
+        let (epoch, seq) = log::next_position(tx, &scope, at)?;
+        drafts::put(tx, account, &d, &epoch, seq)?;
         Ok(vec![Append {
             scope,
             changes: vec![json!({ "kind": "draft.updated", "draft": d.json() })],

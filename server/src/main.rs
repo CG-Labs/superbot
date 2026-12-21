@@ -270,6 +270,7 @@ mod slots;
 #[cfg(test)]
 mod slots_http_tests;
 mod signups;
+mod source;
 #[cfg(test)]
 mod signups_http_tests;
 mod settings_check;
@@ -303,6 +304,8 @@ mod billing_http_tests;
 mod billing_mail_http_tests;
 #[cfg(test)]
 mod checkout_prices_http_tests;
+#[cfg(test)]
+mod checkpoint_http_tests;
 mod usage;
 #[cfg(test)]
 mod usage_http_tests;
@@ -910,6 +913,17 @@ async fn main() {
         p.set_server_id(app.protocol.server_id(&app.db));
     }
     let _ = app.notifier.set(Arc::new(notifier));
+    // The Daily Briefing's source (ADR 0374): the reader's own Microsoft 365 inbox, read only.
+    match source::m365::Settings::from_env(&|k| std::env::var(k).ok(), &startup_store) {
+        Ok(Some(s)) => {
+            secrets::redact::register(s.client_secret.expose());
+            let transport = source::m365::Reqwest::new().unwrap_or_else(|e| exit(format!("Microsoft 365 source: {e}")));
+            log_info!("Daily Briefing source: Microsoft 365 (tenant {}, redirect {}).", s.tenant, s.redirect_uri);
+            app.sources.set_m365(source::m365::M365::new(s, Arc::new(transport)));
+        }
+        Ok(None) => log_info!("Daily Briefing source: off (set M365_SOURCE_CLIENT_ID to read people's own Microsoft 365 inboxes)."),
+        Err(e) => exit(format!("Microsoft 365 source: {e}")),
+    }
     if let Some(w) = &ignored_stripe {
         log_warn!("WARNING: {w}");
     }
@@ -1438,6 +1452,8 @@ fn router(app: AppState, auth_state: Arc<Auth>) -> Router {
         .route("/status/incidents/{id}/review", get(incident_review::get))
         // The Window Client protocol: discovery, and `/v1` behind its version gate (ADR 0362).
         .merge(protocol::routes(app.clone()))
+        // Daily Briefing sources (ADR 0374): consent, disconnect and reads of the caller's own inbox.
+        .merge(source::routes())
         .route_layer(middleware::from_fn(obs::note_route));
     // SCIM has its own bearer tokens and error format, so its own guard, not `auth` (ADR 0023).
     let scim_routes = Router::new()
@@ -1830,10 +1846,11 @@ async fn auth(State(a): State<Arc<Auth>>, req: Request, next: Next) -> Response 
     let mut req = req;
     req.extensions_mut().insert(source.clone());
     // Signing in (a Window Client's session exchange too, ADR 0367), the page to do it on, the
-    // public site, asking for access, and which protocol version this Server speaks (ADR 0362)
-    // need no credentials.
+    // public site, asking for access, which protocol version this Server speaks (ADR 0362), and
+    // where Microsoft sends a reader back after consenting to a Daily Briefing source, whose
+    // one-use state names them (ADR 0374), need no credentials.
     let open = match method {
-        Method::GET | Method::HEAD => path == "/login" || sso_path(&path).is_some() || site_file(&path).is_some() || path == "/api/signups/config" || path == plans::JSON_PATH || path == "/api/auth/options" || path == "/api/protocol" || path == "/api/auth/session/start",
+        Method::GET | Method::HEAD => path == "/login" || sso_path(&path).is_some() || site_file(&path).is_some() || path == "/api/signups/config" || path == plans::JSON_PATH || path == "/api/auth/options" || path == "/api/protocol" || path == "/api/auth/session/start" || path == "/api/sources/m365/callback",
         // Apple posts its answer to the callback (response_mode=form_post), SAML IdPs theirs to
         // the ACS and their logout messages to the SLO URL, or its SOAP one (ADR 0208).
         Method::POST => path == "/api/auth/login" || path == "/api/auth/session/exchange" || ACCOUNT_PATHS.contains(&path.as_str()) || matches!(sso_path(&path), Some("callback" | "acs" | "slo" | "slo/soap")) || path == "/api/signups",

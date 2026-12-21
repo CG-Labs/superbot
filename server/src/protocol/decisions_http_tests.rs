@@ -412,7 +412,7 @@ async fn another_account_never_sees_or_decides_the_card() {
 #[tokio::test]
 async fn the_other_command_kinds_still_wait_for_their_slices() {
     let w = world().await;
-    let body = json!({ "protocolVersion": "1.0", "commandId": "cmd_draft", "kind": "draft.save", "threadId": "th_1", "baseRev": "1", "text": "hi" });
+    let body = json!({ "protocolVersion": "1.0", "commandId": "cmd_arrange", "kind": "bots.arrange", "baseRev": "1", "order": [], "pins": [] });
     assert_eq!(post(w.port, "/api/v1/commands", &w.devices[0], &body).await.0, 501);
     let (code, _) = post(w.port, "/api/v1/commands", &w.devices[0], &json!({ "kind": "nope" })).await;
     assert_eq!(code, 400);

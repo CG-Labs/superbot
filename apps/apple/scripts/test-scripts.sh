@@ -53,6 +53,7 @@ has "tests on macOS" "-destination platform=macOS\,arch=arm64"
 has "tests on an iOS Simulator" "-scheme SuperBot-iOS -destination"
 has "keeps result bundles" "-resultBundlePath $tmp/ci/results/iOS.xcresult"
 has "packs the apps" "SuperBot-iOS-Simulator-unsigned.tar.gz"
+has "runs the Entra checkpoint's Apple suite" "protocol/checkpoints/entra.sh --out $tmp/ci/checkpoint apple"
 lacks "sets warnings as errors in project.yml, not on the command line" "SWIFT_TREAT_WARNINGS_AS_ERRORS="
 for banned in -allowProvisioningUpdates notarytool "codesign --sign" "codesign -s" "security import" altool; do
   lacks "never runs $banned" "$banned"

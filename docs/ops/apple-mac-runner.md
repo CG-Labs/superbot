@@ -37,6 +37,8 @@ brew install xcodegen
 
 `jq` and `swiftlint` are optional. SwiftLint only runs once `apps/apple/.swiftlint.yml` exists.
 
+Rust is optional too. With `cargo` on the runner user's `PATH` (for example from [rustup](https://rustup.rs)), each Mac run also runs the Entra checkpoint's iPhone, iPad and Mac suite on the Mac and keeps its evidence as `entra-checkpoint-evidence-mac-*` ([ADR 0380](../adr/0380-entra-checkpoint.md)). Without it the step is skipped.
+
 ## 3. Make the runner user
 
 Create a standard (not admin) user that only runs CI, for example `superbot-ci`: System Settings > Users & Groups > Add User, or:

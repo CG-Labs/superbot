@@ -887,6 +887,20 @@ mod tests {
         }
     }
 
+    /// The Microsoft 365 source's app secret could redeem any person's inbox consent
+    /// (ADR 0374), so no Bot inherits it from botd's environment, under either name
+    /// (`secrets::SERVER_SECRETS`).
+    #[test]
+    fn m365_source_secret_is_never_inherited() {
+        let remove = super::local_host().remove;
+        let mut cmd = std::process::Command::new("true");
+        super::strip_secret_env(&mut cmd);
+        for k in ["M365_SOURCE_CLIENT_SECRET", "M365_SOURCE_CLIENT_SECRET_FILE"] {
+            assert!(remove.iter().any(|r| r == k), "{k}");
+            assert!(cmd.get_envs().any(|(n, v)| n == k && v.is_none()), "{k}");
+        }
+    }
+
     /// A tier endpoint's key reaches a run only as its adapter hands it over (ADR 0077),
     /// so no child inherits it from botd's environment, under either name.
     #[test]

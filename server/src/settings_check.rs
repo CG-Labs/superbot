@@ -96,6 +96,11 @@ pub fn check(var: &dyn Fn(&str) -> String, names: &[String], process: &dyn Secre
     let sessions = r.judge("Sessions", false, users::SessionConfig::from_env(&var("SESSION_IDLE_TIMEOUT"), &var("SESSION_MAX_AGE")));
     r.judge("Sign-in alerts", true, signin_watch::Settings::from_env(var));
     let sso = r.judge("SSO", true, sso::Sso::from_vars(&|k| Some(var(k))));
+    r.judge(
+        "Microsoft 365 source",
+        true,
+        crate::source::m365::Settings::from_env(&|k| Some(var(k)), store).and_then(|s| s.map_or(Ok(()), |_| crate::source::m365::Reqwest::new().map(|_| ()))),
+    );
     let signups = r.judge("Sign-ups", true, signups::Signups::from_env(store, &var("SIGNUPS"), &var("TURNSTILE_SITE_KEY")));
     r.judge("Accounts", true, passwords::Accounts::from_env(var));
     r.judge("API keys", true, api_keys::Settings::from_env(var));
@@ -408,6 +413,7 @@ mod tests {
         for (pairs, area, starts) in [
             (&[("SSO_PROVIDERS", "okta")][..], "SSO", "SSO: SSO_PUBLIC_URL is required with SSO_PROVIDERS"),
             (&[("STATUS_PAGE", "maybe")][..], "Status page", "STATUS_PAGE must be on or off"),
+            (&[("M365_SOURCE_CLIENT_ID", "app")][..], "Microsoft 365 source", "Microsoft 365 source: M365_SOURCE_CLIENT_ID is set, so M365_SOURCE_CLIENT_SECRET is needed too"),
             (&[("SERVER_BACKUP_OFF_HOST", "sometimes")][..], "Server backups", "Server backups: SERVER_BACKUP_OFF_HOST must be auto, on or off"),
             (&[("SUPERBOT_DATABASE_ENCRYPTION", "maybe")][..], "Database encryption", "Database encryption: "),
             (&[("TESTING_MODE", "sometimes")][..], "Testing mode", "TESTING_MODE"),
@@ -427,6 +433,24 @@ mod tests {
             let out = lines(&r);
             assert!(out.last().unwrap().starts_with(&format!("botd wouldn't start with these settings: {starts}")), "{out:?}");
         }
+    }
+
+    #[test]
+    fn the_microsoft_365_secret_is_found_in_the_secrets_manager_as_at_start() {
+        let dir = temp("m365-vault");
+        let data = dir.join("data").display().to_string();
+        let work = dir.join("workspace").display().to_string();
+        let all = [("DATA_DIR", data.as_str()), ("WORKSPACE_DIR", &work), ("AUTH_PASSWORD", "settings-check-pw"), ("M365_SOURCE_CLIENT_ID", "app"), ("SSO_PUBLIC_URL", "https://bots.example.com")];
+        let var = |k: &str| all.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string()).unwrap_or_default();
+        let names: Vec<String> = all.iter().map(|(k, _)| k.to_string()).collect();
+        let env = EnvStore::fixed(&all);
+        let vault = crate::source::m365::tests::Vault("M365_SOURCE_CLIENT_SECRET", "from-the-vault");
+        let store = crate::secrets::external::Layered(vec![&env, &vault]);
+        let r = check(&var, &names, &env, &store, &dir.join("bin"));
+        assert_eq!(verdict(&r, "Microsoft 365 source"), &Verdict::Ok, "{r:?}");
+        let without = check(&var, &names, &env, &env, &dir.join("bin"));
+        assert!(matches!(verdict(&without, "Microsoft 365 source"), Verdict::Refused(_)), "{without:?}");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

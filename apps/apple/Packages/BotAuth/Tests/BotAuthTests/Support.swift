@@ -6,8 +6,10 @@ import OpenAPIRuntime
 
 /// A botd that keeps ADR 0367's rules: a start URL must name an allow-listed redirect, `S256`
 /// and a 32-byte challenge and a 22 to 128 character state; each `sbh_` code works once, within
-/// its binding (verifier, state, redirect, client); `DELETE /api/auth/session` revokes. `/api/v1/`
-/// requests are recorded and answered `401`, so tests can see which token they carried.
+/// its binding (verifier, state, redirect, client); `DELETE /api/auth/session` revokes.
+/// `GET /api/v1/events` with a live token sends `caught_up` and then stays open until the client
+/// closes it. Other `/api/v1/` requests are recorded and answered `401`, so tests can see which
+/// token they carried.
 final class FakeBotd: ClientTransport, @unchecked Sendable {
     struct Issued {
         var challenge: String
@@ -27,6 +29,7 @@ final class FakeBotd: ClientTransport, @unchecked Sendable {
     private var revokedLog: [String] = []
     private var v1Log: [String?] = []
     private var unreachable = false
+    private var openEventStreams = 0
     var nextUser = "u_ada"
     /// Runs inside an exchange, before botd answers.
     var duringExchange: (@Sendable () async -> Void)?
@@ -41,6 +44,8 @@ final class FakeBotd: ClientTransport, @unchecked Sendable {
     var revoked: [String] { lock.withLock { revokedLog } }
     var liveTokens: Set<String> { lock.withLock { Set(tokens.keys) } }
     var v1Authorizations: [String?] { lock.withLock { v1Log } }
+    /// Event streams the client hasn't closed.
+    var openStreams: Int { lock.withLock { openEventStreams } }
 
     func setUnreachable(_ value: Bool) { lock.withLock { unreachable = value } }
 
@@ -92,6 +97,14 @@ final class FakeBotd: ClientTransport, @unchecked Sendable {
                 revokedLog.append(bearer)
                 return Self.json(200, #"{"ok":true}"#)
             }
+        case (.get, "/api/v1/events") where lock.withLock({ bearer.map { tokens[$0] != nil } ?? false }):
+            let (stream, continuation) = AsyncThrowingStream.makeStream(of: ArraySlice<UInt8>.self)
+            continuation.yield(ArraySlice("event: caught_up\ndata: {\"epoch\":\"ep_1\",\"seq\":\"1\"}\n\n".utf8))
+            lock.withLock { openEventStreams += 1 }
+            continuation.onTermination = { [weak self] _ in self?.lock.withLock { self?.openEventStreams -= 1 } }
+            var response = HTTPResponse(status: .ok)
+            response.headerFields[.contentType] = "text/event-stream"
+            return (response, HTTPBody(stream, length: .unknown, iterationBehavior: .single))
         default:
             lock.withLock { v1Log.append(request.headerFields[.authorization]) }
             return Self.json(401, #"{"code":"unauthorized","error":"Sign in."}"#)

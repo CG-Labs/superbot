@@ -193,8 +193,9 @@ pub fn server_secret(name: &str) -> bool {
 /// the stores that hold every machine's backups (ADR 0071), the
 /// server's own (ADR 0109) and the audit archive (ADR 0154), the service account
 /// key that reads the Google Workspace directory (ADR 0162), and the login to the
-/// operator's npm registry that botd hands only to enrolled machines (ADR 0219).
-pub const SERVER_SECRETS: [&str; 18] = [
+/// operator's npm registry that botd hands only to enrolled machines (ADR 0219), and the
+/// client secret of the app that reads people's Microsoft 365 inboxes (ADR 0374).
+pub const SERVER_SECRETS: [&str; 19] = [
     "TURNSTILE_SECRET",
     "LINODE_TOKEN",
     "INCUS_CLIENT_KEY",
@@ -213,6 +214,7 @@ pub const SERVER_SECRETS: [&str; 18] = [
     "GOOGLE_DIRECTORY_CREDENTIALS",
     "MACHINE_NPM_TOKEN",
     "MACHINE_NPM_PASSWORD",
+    "M365_SOURCE_CLIENT_SECRET",
 ];
 
 /// Each Bot's own notification webhook URL: `NOTIFY_WEBHOOK_URL_BOT_<ID>` (ADR 0061).
@@ -903,6 +905,29 @@ mod tests {
             assert!(secrets(&[]).put(name, value).is_err(), "{name}: set in the environment, not as a secret");
             assert!(secrets(&[]).user_put("ua", name, value).is_err(), "{name}");
         }
+    }
+
+    #[test]
+    fn the_microsoft_365_source_secret_never_reaches_bots() {
+        let name = "M365_SOURCE_CLIENT_SECRET";
+        let f = crate::db::temp_path("m365-env").join("secret");
+        std::fs::write(&f, "from_file\n").unwrap();
+        let file = format!("{name}_FILE");
+        for vars in [vec![(name, "app-secret")], vec![(file.as_str(), f.to_str().unwrap())]] {
+            let s = secrets(&vars);
+            assert!(s.harness_env().is_empty() && s.inherited_harness_env().is_empty(), "{vars:?}");
+            assert!(s.harness_env_for("ua").is_empty(), "a Bot's run space: {vars:?}");
+        }
+        let s = secrets(&[]);
+        s.stores[1].put(name, "app-secret").unwrap();
+        assert!(s.harness_env_for("ua").is_empty() && s.inherited_harness_env().is_empty(), "even saved in the sealed store");
+        let host = crate::adapters::local_host();
+        assert!([name, file.as_str()].iter().all(|k| host.remove.iter().any(|r| r == k)), "removed from every local job");
+        let mut cmd = std::process::Command::new("true");
+        crate::adapters::strip_secret_env(&mut cmd);
+        assert!([name, file.as_str()].iter().all(|k| cmd.get_envs().any(|(e, v)| e == *k && v.is_none())), "and from every child botd starts");
+        assert!(server_secret(name), "botd's own: saved and listed, never given to a Bot");
+        assert!(secrets(&[]).user_put("ua", name, "x").is_err(), "nor to one person's Bots");
     }
 
     #[test]
