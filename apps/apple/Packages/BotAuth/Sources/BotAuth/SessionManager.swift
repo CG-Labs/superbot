@@ -89,13 +89,14 @@ public struct BoundSession: Sendable {
     /// (``BotAPIError/cancelled``). An open stream never asks for the token again, so without
     /// this it would keep delivering after any of those. Throws ``BotAPIError/locked`` at once
     /// while locked; botd's refusals, such as `410`, end the stream with their error.
-    public func events(from client: BotClient, after cursor: String) async throws(BotAPIError)
-        -> AsyncThrowingStream<StreamEvent, any Error>
-    {
+    public func events(from client: BotClient, after cursor: String) async throws(BotAPIError) -> SessionEventStream {
         let (stream, continuation) = AsyncThrowingStream.makeStream(of: StreamEvent.self)
         let pump = Pump()
         continuation.onTermination = { _ in pump.cancel() }
-        let id = try await manager.openStream(partition, window: window) { continuation.finish(throwing: $0) }
+        let id = try await manager.openStream(partition, window: window) { error in
+            pump.end(error)
+            continuation.finish(throwing: error)
+        }
         // Opening is inside the task too, so ending the stream also cancels a request still
         // waiting for its answer.
         pump.start { [manager] in
@@ -107,16 +108,50 @@ public struct BoundSession: Sendable {
             }
             await manager.closeStream(id)
         }
-        return stream
+        return SessionEventStream(events: stream, pump: pump)
+    }
+}
+
+/// One window's event stream from ``BoundSession/events(from:after:)``. Once the manager ends
+/// it, the next read throws why, even if events were already waiting to be read.
+public struct SessionEventStream: AsyncSequence, Sendable {
+    public typealias Element = StreamEvent
+
+    let events: AsyncThrowingStream<StreamEvent, any Error>
+    let pump: Pump
+
+    public func makeAsyncIterator() -> Iterator {
+        Iterator(events: events.makeAsyncIterator(), pump: pump)
+    }
+
+    public struct Iterator: AsyncIteratorProtocol {
+        var events: AsyncThrowingStream<StreamEvent, any Error>.Iterator
+        let pump: Pump
+
+        public mutating func next() async throws -> StreamEvent? {
+            if let ending = pump.ending { throw ending }
+            let event = try await events.next()
+            if let ending = pump.ending { throw ending }
+            return event
+        }
     }
 }
 
 /// The task copying one stream, cancelled once its consumer or the manager ends it, even if
 /// that happens before it starts.
-private final class Pump: @unchecked Sendable {
+final class Pump: @unchecked Sendable {
     private let lock = NSLock()
     private var task: Task<Void, Never>?
     private var cancelled = false
+    private var endedWith: BotAPIError?
+
+    /// Why the manager ended the stream, if it did.
+    var ending: BotAPIError? { lock.withLock { endedWith } }
+
+    func end(_ error: BotAPIError) {
+        lock.withLock { endedWith = endedWith ?? error }
+        cancel()
+    }
 
     func start(_ body: @escaping @Sendable () async -> Void) {
         let task = Task { await body() }

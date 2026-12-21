@@ -408,7 +408,7 @@ struct TwoServers {
 
 /// The first event of a stream that must then end with `expected`.
 private func caughtUpThenEnds(
-    _ stream: AsyncThrowingStream<StreamEvent, any Error>, with expected: BotAPIError, after action: () async -> Void
+    _ stream: SessionEventStream, with expected: BotAPIError, after action: () async -> Void
 ) async throws {
     var events = stream.makeAsyncIterator()
     guard case .caughtUp = try await events.next() else { throw FakeError("the stream didn't catch up") }
@@ -444,6 +444,20 @@ private func until(_ done: @Sendable () async -> Bool) async throws {
         try await until { servers.a.openStreams == 0 }
         await #expect(throws: BotAPIError.locked) { _ = try await bound.events(from: client, after: "cur_1") }
         #expect(servers.a.openStreams == 0)
+    }
+
+    @Test func eventsWaitingToBeReadAreDroppedWhenTheStreamEnds() async throws {
+        let servers = try TwoServers()
+        let signed = try await servers.manager.signIn(to: servers.a.endpoint)
+        let bound = try await servers.manager.session(for: signed.partition)
+        let client = BotClient(endpoint: bound.endpoint, transport: servers.a, session: bound.token)
+        let stream = try await bound.events(from: client, after: "cur_1")
+        try await until { servers.a.openStreams == 1 }
+        // Nothing has been read: `caught_up` is waiting in the buffer when the app locks.
+        try await Task.sleep(nanoseconds: 50_000_000)
+        await servers.manager.lock()
+        var events = stream.makeAsyncIterator()
+        await #expect(throws: BotAPIError.locked) { _ = try await events.next() }
     }
 
     @Test func switchingAWindowEndsOnlyItsOwnStreams() async throws {
