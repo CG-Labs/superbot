@@ -29,9 +29,6 @@ public actor OutboxStore {
     /// can't return.
     private var unremoved: [MirrorScope] = []
     private var journalRead = false
-    /// Partitions written by the next session while a purge waited, whose record that purge
-    /// then deleted: written back, and kept here until that succeeds.
-    private var unwritten: Set<Partition> = []
     private var watchers: [Partition: [UUID: AsyncStream<Outbox>.Continuation]] = [:]
 
     public init(persistence: any MirrorPersistence, journal: any PurgeJournal = InMemoryPurgeJournal()) {
@@ -76,14 +73,18 @@ public actor OutboxStore {
     // MARK: Writing
 
     /// Changes the outbox. What's worth keeping reaches disk before memory and windows change;
-    /// if the write fails, nothing changes. While the stored outbox can't be read, nothing is
-    /// written, so a record this device couldn't read is never replaced.
+    /// if the write fails, nothing changes. While the stored outbox can't be read, or an
+    /// earlier purge of it isn't finished, nothing is written: a record this device couldn't
+    /// read is never replaced, and a new session's record is never one an old purge deletes.
     @discardableResult
     public func update<T: Sendable>(
         _ lease: Lease, _ body: @Sendable (inout Outbox) -> T
     ) throws(MirrorError) -> T {
         guard isValid(lease) else { throw .purged }
         try load(lease.partition)
+        guard !isBlocked(lease.partition) else {
+            throw .persistence("an earlier sign-out's drafts aren't deleted yet")
+        }
         let current = outboxes[lease.partition] ?? Outbox(partition: lease.partition)
         var next = current
         let result = body(&next)
@@ -107,7 +108,6 @@ public actor OutboxStore {
         let dropped = Set(outboxes.keys.filter(scope.covers)).union(watchers.keys.filter(scope.covers))
         outboxes = outboxes.filter { !scope.covers($0.key) }
         loaded = loaded.filter { !scope.covers($0) }
-        unwritten = unwritten.filter { !scope.covers($0) }
         if !unremoved.contains(scope) { unremoved.append(scope) }
         for partition in dropped {
             for continuation in watchers[partition, default: [:]].values {
@@ -120,12 +120,10 @@ public actor OutboxStore {
         if let failure { throw failure }
     }
 
-    /// Whether a purge isn't finished: its records are still on disk, or a partition written
-    /// since lost its record to the purge and hasn't been written back.
-    public var hasUnremovedPurges: Bool { !unremoved.isEmpty || !unwritten.isEmpty }
+    /// Whether a purge's records are still on disk.
+    public var hasUnremovedPurges: Bool { !unremoved.isEmpty }
 
-    /// Deletes the records of every purge that couldn't delete them. A partition written since
-    /// keeps its new record: it is written back, and kept for the next retry if that fails.
+    /// Deletes the records of every purge that couldn't delete them.
     public func retryPurges() throws(MirrorError) {
         var failure: MirrorError?
         do { try readJournal() } catch { failure = error }
@@ -138,14 +136,6 @@ public actor OutboxStore {
                 continue
             }
             unremoved.removeAll { $0 == scope }
-            for partition in outboxes.keys where scope.covers(partition) { unwritten.insert(partition) }
-        }
-        for partition in unwritten {
-            guard let outbox = outboxes[partition] else {
-                unwritten.remove(partition)
-                continue
-            }
-            do { try persist(outbox.stored) } catch { failure = failure ?? error }
         }
         if unremoved != before {
             do { try writeJournal() } catch { failure = failure ?? error }
@@ -221,7 +211,6 @@ public actor OutboxStore {
         } catch {
             throw .persistence("couldn't store the drafts: \(error)")
         }
-        unwritten.remove(outbox.partition)
     }
 
     private func unwatch(_ partition: Partition, _ id: UUID) {

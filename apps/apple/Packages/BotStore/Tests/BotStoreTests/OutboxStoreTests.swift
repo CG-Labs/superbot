@@ -73,7 +73,7 @@ struct OutboxStoreTests {
         #expect(await OutboxStore(persistence: persistence).outbox(for: work).isEmpty)
     }
 
-    @Test("a purge that can't delete its records hides them until a retry does, keeping newer writes")
+    @Test("a purge that can't delete its records hides them, and takes no new writes, until a retry deletes them")
     func unremovedPurge() async throws {
         let persistence = FlakyPersistence()
         let store = OutboxStore(persistence: persistence)
@@ -83,12 +83,13 @@ struct OutboxStoreTests {
         await #expect(throws: MirrorError.self) { try await store.purge(.partition(home)) }
         #expect(await store.hasUnremovedPurges)
         #expect(await store.outbox(for: home).isEmpty)
+        let next = await store.takeOver(home)
+        await #expect(throws: MirrorError.self) { try await write("new draft", to: store, next) }
 
-        // The next session on the partition writes while the old record still waits.
-        try await write("new draft", to: store, await store.takeOver(home))
         persistence.failRemoves = false
         try await store.retryPurges()
         #expect(await !store.hasUnremovedPurges)
+        try await write("new draft", to: store, next)
         #expect(await OutboxStore(persistence: persistence).outbox(for: home).composers["th_2"]?.text == "new draft")
     }
 
@@ -126,22 +127,23 @@ struct OutboxStoreTests {
         #expect(try journal.read() == nil)
     }
 
-    @Test("a write-back that fails after a purge's retry is kept until it succeeds")
-    func failedWriteBack() async throws {
+    @Test("a new session's draft is never one an unfinished purge deletes after a relaunch")
+    func newSessionAcrossRelaunch() async throws {
         let persistence = FlakyPersistence()
-        let store = OutboxStore(persistence: persistence)
-        try await write("old secret", to: store, await store.takeOver(home))
+        let journal = InMemoryPurgeJournal()
+        let store = OutboxStore(persistence: persistence, journal: journal)
+        try await write("signed-out secret", to: store, await store.takeOver(home))
         persistence.failRemoves = true
         await #expect(throws: MirrorError.self) { try await store.purge(.partition(home)) }
-        try await write("new draft", to: store, await store.takeOver(home))
+
+        // Signed in again while the old record still can't be deleted: the new draft waits.
+        let next = await store.takeOver(home)
+        await #expect(throws: MirrorError.self) { try await write("new session's words", to: store, next) }
+        #expect(persistence.inner.partitions == [home])
 
         persistence.failRemoves = false
-        persistence.failWrites = true
-        await #expect(throws: MirrorError.self) { try await store.retryPurges() }
-        #expect(await store.hasUnremovedPurges, "the hub keeps retrying")
-        persistence.failWrites = false
-        try await store.retryPurges()
-        #expect(await !store.hasUnremovedPurges)
-        #expect(await OutboxStore(persistence: persistence).outbox(for: home).composers["th_2"]?.text == "new draft")
+        try await write("new session's words", to: store, next)
+        let relaunched = OutboxStore(persistence: persistence, journal: journal)
+        #expect(await relaunched.outbox(for: home).composers["th_2"]?.text == "new session's words")
     }
 }
