@@ -193,19 +193,30 @@ public enum ReviewText {
         return shown
     }
 
-    /// A zero-width joiner is allowed only inside one emoji, joining two pictographs, as in a
-    /// family or a flag; anywhere else it hides between letters.
+    /// Invisible characters are allowed only where an emoji needs them: a zero-width joiner
+    /// between two pictographs, as in a family; a text or emoji variation selector right after an
+    /// emoji, as in ❤️; and tag characters inside a subdivision flag, as in 🏴󠁧󠁢󠁳󠁣󠁴󠁿. Anywhere else they
+    /// hide between letters.
     private static func isSafe(_ character: Character, multiline: Bool) -> Bool {
         let scalars = Array(character.unicodeScalars)
         for (index, scalar) in scalars.enumerated() where !isSafe(scalar, multiline: multiline) {
-            guard scalar == "\u{200D}", index > 0, index < scalars.count - 1,
-                let first = scalars.first, isPictograph(first), isPictograph(scalars[index + 1])
-            else { return false }
+            guard index > 0, let first = scalars.first, isSafe(first, multiline: multiline) else { return false }
+            switch scalar.value {
+            case 0x200D:
+                guard index < scalars.count - 1, isPictograph(first), isPictograph(scalars[index + 1]) else { return false }
+            case 0xFE0E, 0xFE0F:
+                guard scalars[index - 1].properties.isEmoji, !isInvisible(scalars[index - 1]) else { return false }
+            case 0xE0020...0xE007F:
+                guard first == "\u{1F3F4}" else { return false }
+            default:
+                return false
+            }
         }
         return true
     }
 
     private static func isSafe(_ scalar: Unicode.Scalar, multiline: Bool) -> Bool {
+        if isInvisible(scalar) { return false }
         switch scalar.properties.generalCategory {
         case .control:
             return multiline && (scalar == "\n" || scalar == "\t")
@@ -214,6 +225,13 @@ public enum ReviewText {
         default:
             return true
         }
+    }
+
+    /// Characters that draw nothing whatever their category: every default-ignorable code point
+    /// (joiners, variation selectors, tags, the combining grapheme joiner, Hangul fillers, …) and
+    /// the blank Braille pattern.
+    private static func isInvisible(_ scalar: Unicode.Scalar) -> Bool {
+        scalar.properties.isDefaultIgnorableCodePoint || scalar == "\u{2800}"
     }
 
     private static func isPictograph(_ scalar: Unicode.Scalar) -> Bool {

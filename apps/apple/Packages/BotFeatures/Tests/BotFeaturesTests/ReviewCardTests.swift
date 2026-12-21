@@ -61,7 +61,8 @@ import Testing
     }
 
     @Test func keepsLongMultilineValuesAndEmojiWhole() throws {
-        let note = String(repeating: "Line of the memo.\n", count: 300) + "Signed 👨‍👩‍👧 🇬🇧 café"
+        let note = String(repeating: "Line of the memo.\n", count: 300)
+            + "Signed 👨‍👩‍👧 🇬🇧 café ❤️ ☺︎ 1️⃣ 👁️‍🗨️ ❤️‍🔥 🏴\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}"
         let card = try review(try ReviewFixtures.approval(terms: [("Memo", note), ("Ünïcödé", "日本語 · עברית")]))
         #expect(card.isReviewable)
         #expect(card.terms[0].shownValue == note)
@@ -89,6 +90,22 @@ import Testing
             ("x\u{200D}y", "x⟨U+200D⟩y"),
             ("\u{0378}", "⟨U+0378⟩"),
             ("€1\r\n240", "€1⟨U+000D⟩\n240"),
+            ("acme\u{034F}corp", "acme⟨U+034F⟩corp"),
+            ("acme\u{2060}corp", "acme⟨U+2060⟩corp"),
+            ("acme\u{180E}corp", "acme⟨U+180E⟩corp"),
+            ("acme\u{17B4}corp", "acme⟨U+17B4⟩corp"),
+            ("acme\u{3164}corp", "acme⟨U+3164⟩corp"),
+            ("acme\u{115F}corp", "acme⟨U+115F⟩corp"),
+            ("acme\u{FFA0}corp", "acme⟨U+FFA0⟩corp"),
+            ("acme\u{2800}corp", "acme⟨U+2800⟩corp"),
+            ("acme\u{FE0F}corp", "acme⟨U+FE0F⟩corp"),
+            ("acme\u{FE00}corp", "acme⟨U+FE00⟩corp"),
+            ("acme\u{E0101}corp", "acme⟨U+E0101⟩corp"),
+            ("acme\u{E0001}corp", "acme⟨U+E0001⟩corp"),
+            ("acme\u{E0063}corp", "acme⟨U+E0063⟩corp"),
+            ("\u{1F600}\u{E0063}", "\u{1F600}⟨U+E0063⟩"),
+            ("\u{1F600}\u{FE0F}\u{FE0F}", "\u{1F600}⟨U+FE0F⟩⟨U+FE0F⟩"),
+            ("\u{1F468}\u{200D}\u{034F}", "\u{1F468}⟨U+200D⟩⟨U+034F⟩"),
         ]
         for (value, shown) in cases {
             let card = try review(try ReviewFixtures.approval(terms: [("To", value)]))
