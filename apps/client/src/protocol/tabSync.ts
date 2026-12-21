@@ -103,9 +103,17 @@ export class TabSync {
         this.channel = null;
       }
     }
-    if (!this.channel && scope.localStorage && scope.addEventListener) {
-      this.storage = scope.localStorage;
-      scope.addEventListener("storage", this.onStorage);
+    if (!this.channel) {
+      try {
+        // Reading `localStorage` throws when the browser blocks storage: then tabs just don't sync.
+        const storage = scope.localStorage;
+        if (storage && scope.addEventListener) {
+          scope.addEventListener("storage", this.onStorage);
+          this.storage = storage;
+        }
+      } catch {
+        this.storage = null;
+      }
     }
     this.transport = this.channel ? "broadcast" : this.storage ? "storage" : "none";
   }

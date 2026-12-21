@@ -92,6 +92,34 @@ describe("TabSync", () => {
     expect(h2).toEqual([]);
   });
 
+  test("blocked storage leaves the tab without sync instead of throwing", () => {
+    const scope = {
+      get localStorage(): never {
+        throw Object.assign(new Error("The operation is insecure."), { name: "SecurityError" });
+      },
+      addEventListener: jest.fn(),
+      removeEventListener() {},
+    } as unknown as TabScope;
+    let sync: TabSync | null = null;
+    expect(() => (sync = new TabSync(scope, "a"))).not.toThrow();
+    expect(sync!.transport).toBe("none");
+    expect(() => sync!.post("signed_out")).not.toThrow();
+    expect(scope.addEventListener).not.toHaveBeenCalled();
+    const failing = {
+      BroadcastChannel: class {
+        constructor() {
+          throw new Error("no channel");
+        }
+      },
+      get localStorage(): never {
+        throw new Error("blocked");
+      },
+      addEventListener() {},
+      removeEventListener() {},
+    } as unknown as TabScope;
+    expect(new TabSync(failing, "b").transport).toBe("none");
+  });
+
   test("storage that refuses writes doesn't throw", () => {
     const scope: TabScope = {
       localStorage: {
