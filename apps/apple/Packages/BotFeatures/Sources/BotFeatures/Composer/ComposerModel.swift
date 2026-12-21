@@ -19,12 +19,15 @@ public enum ComposerStatus: Equatable, Sendable {
     case notSent
     /// botd refused the text. It stays here.
     case refused(String)
+    /// This device couldn't store the text, so it isn't saved or sent yet. It stays on screen.
+    case notStored
 }
 
 /// One thread's composer as every window on this device shows it. Typing shows at once and
-/// goes to ``ComposerSync`` in order; what comes back replaces the text only when it changed
-/// for another reason (another device, a send, a conflict choice), so a window never undoes
-/// what's being typed.
+/// goes to ``ComposerSync`` in order. Stored text replaces the field only when its text epoch
+/// moves on (another device's Draft adopted, a send, a conflict choice) or the composer is
+/// purged, never because an update or an edit's completion arrived late, so a window never
+/// undoes what's being typed.
 @MainActor @Observable
 public final class ComposerModel {
     public let partition: Partition
@@ -35,6 +38,8 @@ public final class ComposerModel {
     public private(set) var state: ThreadComposer?
     /// What the last Send did, for the window to report.
     public private(set) var lastSend: ComposerSync.SendOutcome?
+    /// The latest edit couldn't be stored on this device.
+    public private(set) var notStored = false
 
     @ObservationIgnored let engine: ComposerSync
     @ObservationIgnored private var seen: UInt64 = 0
@@ -52,6 +57,7 @@ public final class ComposerModel {
     func start() async {
         guard watcher == nil else { return }
         await engine.open(threadID)
+        apply(await engine.current())
         let updates = await engine.updates()
         watcher = Task { [weak self] in
             for await outbox in updates {
@@ -84,8 +90,8 @@ public final class ComposerModel {
         let threadID = self.threadID
         chain = Task { [weak self] in
             await previous?.value
-            await engine.edit(threadID, text: newText, seen: seen)
-            self?.edited()
+            let stored = await engine.edit(threadID, text: newText, seen: seen)
+            self?.edited(stored: stored)
         }
     }
 
@@ -93,6 +99,10 @@ public final class ComposerModel {
     @discardableResult
     public func send() async -> ComposerSync.SendOutcome {
         await chain?.value
+        guard !notStored else {
+            lastSend = .blocked(.saving)
+            return .blocked(.saving)
+        }
         let outcome = await engine.send(threadID)
         lastSend = outcome
         return outcome
@@ -128,6 +138,7 @@ public final class ComposerModel {
     public var outgoing: [SendIntent] { state?.sends ?? [] }
 
     public func status(allowsActions: Bool) -> ComposerStatus {
+        if notStored { return .notStored }
         guard let state else { return .saved }
         if state.conflict != nil { return .conflict }
         switch state.notice {
@@ -143,6 +154,7 @@ public final class ComposerModel {
     /// Why Send is off, or `nil` when it may go.
     public func sendBlocker(allowsActions: Bool) -> SendBlocker? {
         guard allowsActions else { return .offline }
+        if notStored { return .saving }
         if text.allSatisfy(\.isWhitespace) { return .empty }
         if !DraftText.fits(text) { return .tooLong }
         if let blocker = state?.sendBlocker, blocker != .saving, blocker != .empty { return blocker }
@@ -151,22 +163,27 @@ public final class ComposerModel {
 
     // MARK: Internals
 
-    private func edited() {
+    /// Edits complete in order, so the last one to complete says whether the field is stored.
+    private func edited(stored: Bool) {
         editing -= 1
-        if editing == 0, let state, state.text != text { text = state.text }
+        notStored = !stored
     }
 
     func apply(_ outbox: Outbox) {
         let composer = outbox.composers[threadID]
+        let previous = state
         state = composer
         guard let composer else {
-            if editing == 0 { text = "" }
+            // Purged: nothing typed before it may come back.
+            if previous != nil {
+                text = ""
+                seen = 0
+                notStored = false
+            }
             return
         }
-        if composer.textEpoch != seen {
+        if (previous == nil && editing == 0 && !notStored) || composer.textEpoch > seen {
             seen = composer.textEpoch
-            text = composer.text
-        } else if editing == 0, text != composer.text {
             text = composer.text
         }
     }

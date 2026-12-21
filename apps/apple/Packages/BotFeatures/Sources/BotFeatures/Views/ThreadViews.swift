@@ -116,7 +116,9 @@ struct ThreadView: View {
             composer = await workspace.composer(for: threadID, on: partition)
             await markRead()
         }
-        .onChange(of: items.count) { _, _ in Task { await markRead() } }
+        .onChange(of: workspace.newestMessage(in: threadID, on: partition)?.id) { _, _ in
+            Task { await markRead() }
+        }
         .onChange(of: scenePhase) { _, _ in Task { await markRead() } }
         .onChange(of: workspace.allowsActions(on: partition)) { _, _ in Task { await markRead() } }
         .onDisappear { Task { await composer?.flush() } }
@@ -226,6 +228,7 @@ struct ComposerBar: View {
         case .conflict: nil
         case .notSent: "That message didn't reach the Server. It's back here to send again."
         case .refused(let reason): "The Server didn't take this draft: \(reason)"
+        case .notStored: "This device couldn't store your draft, so it isn't saved yet. Keep this window open."
         }
     }
 

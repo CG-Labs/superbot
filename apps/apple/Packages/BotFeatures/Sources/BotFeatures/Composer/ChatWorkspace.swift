@@ -41,10 +41,14 @@ public final class ChatWorkspace {
 
     /// Shows `partition` in `window`, or nothing.
     public func show(_ partition: Partition?, in window: UUID) async {
-        guard windows[window] != partition else { return }
+        let previous = windows[window]
+        guard previous != partition else { return }
         guard let partition else { return await close(window) }
+        if let previous { await flush(previous) }
         windows[window] = partition
+        // Attaching moves the window off `previous`, whose engine stops if no window is left.
         let sync = await hub.attach(window, to: partition)
+        if let previous { forgetIfHidden(previous) }
         await follow(partition, sync: sync)
     }
 
@@ -52,14 +56,9 @@ public final class ChatWorkspace {
     /// window shows it. What's unsynced stays stored.
     public func close(_ window: UUID) async {
         guard let partition = windows.removeValue(forKey: window) else { return }
-        for model in composers.values where model.partition == partition { await model.flush() }
+        await flush(partition)
         await hub.detach(window)
-        guard !windows.values.contains(partition) else { return }
-        for task in followers.removeValue(forKey: partition) ?? [] { task.cancel() }
-        for (key, model) in composers where key.partition == partition {
-            model.stop()
-            composers[key] = nil
-        }
+        forgetIfHidden(partition)
     }
 
     // MARK: Reading
@@ -104,17 +103,39 @@ public final class ChatWorkspace {
         return model
     }
 
+    /// The thread's newest committed message, which a window showing it reads through. Watch
+    /// this, not the transcript's length: a reply's message lands in the same commit that
+    /// closes its preview, so the length stays the same.
+    public func newestMessage(in threadID: String, on partition: Partition) -> Message? {
+        mirrors[partition]?.messages[threadID]?.last
+    }
+
     /// The person is looking at the thread: reads through its newest committed message. botd
     /// only ever moves the marker forward, so a window behind another can't undo its read.
     public func markRead(_ threadID: String, on partition: Partition) async {
         guard let engine = await hub.composer(for: partition),
-            let newest = mirrors[partition]?.messages[threadID]?.last,
+            let newest = newestMessage(in: threadID, on: partition),
             let seq = ProtocolCounter.value(newest.seq)
         else { return }
         await engine.markRead(threadID, messageID: newest.id, seq: seq)
     }
 
     // MARK: Internals
+
+    private func flush(_ partition: Partition) async {
+        for model in composers.values where model.partition == partition { await model.flush() }
+    }
+
+    /// No window shows the partition, so the hub dropped its engine: stop following it, so the
+    /// next window to show it follows the new engine.
+    private func forgetIfHidden(_ partition: Partition) {
+        guard !windows.values.contains(partition) else { return }
+        for task in followers.removeValue(forKey: partition) ?? [] { task.cancel() }
+        for (key, model) in composers where key.partition == partition {
+            model.stop()
+            composers[key] = nil
+        }
+    }
 
     private func follow(_ partition: Partition, sync: MirrorSync) async {
         guard followers[partition] == nil else { return }
