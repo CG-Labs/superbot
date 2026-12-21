@@ -50,14 +50,15 @@ fn message(id: &str, thread: &str, bot: &str, seq: u64, role: &str, author: Opti
     m
 }
 
-/// Commits a message to each scope at its own next sequence, as R7 will: `message.created`
+/// Commits `m` to each scope at its own next sequence, as R7 will: `message.created`
 /// and, when the counts moved, `unread.updated`, in one transaction. Returns each copy.
-fn post(c: &Connection, to: &[&Scope], id: &str, thread: &str, bot: &str, role: &str, author: Option<&str>, state: &str) -> Vec<log::Committed> {
+fn post(c: &Connection, to: &[&Scope], m: &Value) -> Vec<log::Committed> {
     let to: Vec<Scope> = to.iter().map(|s| (*s).clone()).collect();
     log::append(c, AT, |c| {
         to.iter()
             .map(|s| {
-                let m = message(id, thread, bot, log::next_seq(c, s, AT)?, role, author, state);
+                let mut m = m.clone();
+                m["seq"] = json!(log::next_seq(c, s, AT)?.to_string());
                 let mut changes = vec![json!({ "kind": "message.created", "message": m })];
                 changes.extend(index(c, s, &m)?);
                 Ok(log::Append { scope: s.clone(), changes })
@@ -69,7 +70,7 @@ fn post(c: &Connection, to: &[&Scope], id: &str, thread: &str, bot: &str, role: 
 
 /// A Bot's final reply in `thread` to `s`, at the returned sequence.
 fn reply(c: &Connection, s: &Scope, id: &str, thread: &str) -> u64 {
-    post(c, &[s], id, thread, "bot_news", "bot", None, "final")[0].event.seq
+    post(c, &[s], &message(id, thread, "bot_news", 0, "bot", None, "final"))[0].event.seq
 }
 
 fn body(command_id: &str, thread: &str, message: &str, seq: u64) -> Value {
@@ -208,12 +209,12 @@ fn unread_counts_incoming_final_messages_past_each_marker() {
     let (a, b) = (ana(), ben());
     // Ana's own message, a Bot's replies in two threads of two Bots, a failed reply, and
     // Ben's message in a shared thread.
-    assert_eq!(post(&c, &[&a], "msg_own", "th_1", "bot_news", "user", Some("acct_ana"), "final")[0].event.changes.len(), 1, "your own moves no count");
+    assert_eq!(post(&c, &[&a], &message("msg_own", "th_1", "bot_news", 0, "user", Some("acct_ana"), "final"))[0].event.changes.len(), 1, "your own moves no count");
     let r1 = reply(&c, &a, "msg_r1", "th_1");
     reply(&c, &a, "msg_r2", "th_1");
-    post(&c, &[&a], "msg_x", "th_1", "bot_news", "bot", None, "failed");
-    post(&c, &[&a], "msg_w", "th_2", "bot_wx", "bot", None, "final");
-    post(&c, &[&a, &b], "msg_ben", "th_2", "bot_wx", "user", Some("acct_ben"), "final");
+    post(&c, &[&a], &message("msg_x", "th_1", "bot_news", 0, "bot", None, "failed"));
+    post(&c, &[&a], &message("msg_w", "th_2", "bot_wx", 0, "bot", None, "final"));
+    post(&c, &[&a, &b], &message("msg_ben", "th_2", "bot_wx", 0, "user", Some("acct_ben"), "final"));
     assert_eq!(unread(&c, &a).unwrap(), json!({
         "total": 4,
         "threads": [{ "threadId": "th_1", "count": 2 }, { "threadId": "th_2", "count": 2 }],
@@ -224,17 +225,17 @@ fn unread_counts_incoming_final_messages_past_each_marker() {
     read(&c, &a, "cmd_read_0001", "th_1", "msg_r1", r1);
     assert_eq!(unread(&c, &a).unwrap()["threads"], json!([{ "threadId": "th_1", "count": 1 }, { "threadId": "th_2", "count": 2 }]));
     // Reading your own message moves the marker but not the counts.
-    let own = post(&c, &[&a], "msg_own2", "th_1", "bot_news", "user", None, "final")[0].event.seq;
+    let own = post(&c, &[&a], &message("msg_own2", "th_1", "bot_news", 0, "user", None, "final"))[0].event.seq;
     let a2 = read(&c, &a, "cmd_read_0002", "th_1", "msg_own2", own);
     assert_eq!(a2.committed[0].event.changes[1]["unread"]["total"], 2, "msg_r2 is now read too");
-    let own3 = post(&c, &[&a], "msg_own3", "th_1", "bot_news", "user", None, "final")[0].event.seq;
+    let own3 = post(&c, &[&a], &message("msg_own3", "th_1", "bot_news", 0, "user", None, "final"))[0].event.seq;
     let a3 = read(&c, &a, "cmd_read_0003", "th_1", "msg_own3", own3);
     assert_eq!(a3.committed[0].event.changes.len(), 1, "read.advanced alone when the counts didn't move");
 
     // A status change that makes a message final counts it; deleting it uncounts it.
     let x_seq: i64 = c.query_row("SELECT seq FROM protocol_read_messages WHERE message_id = 'msg_x'", [], |r| r.get(0)).unwrap();
     assert_eq!(index(&c, &a, &message("msg_x", "th_1", "bot_news", x_seq as u64, "bot", None, "final")).unwrap(), None, "msg_x is behind the marker");
-    let late = post(&c, &[&a], "msg_late", "th_1", "bot_news", "bot", None, "failed")[0].event.seq;
+    let late = post(&c, &[&a], &message("msg_late", "th_1", "bot_news", 0, "bot", None, "failed"))[0].event.seq;
     let retried = message("msg_late", "th_1", "bot_news", late, "bot", None, "final");
     assert_eq!(index(&c, &a, &retried).unwrap().unwrap()["unread"]["total"], 3, "a failed reply that turns final counts");
     assert_eq!(forget(&c, &a, "msg_late").unwrap().unwrap()["unread"]["total"], 2);
@@ -250,7 +251,7 @@ fn accounts_never_see_or_move_each_others_markers() {
     let (a, b) = (ana(), ben());
     let other_server = scope("srv_away", "acct_ana");
     reply(&c, &b, "msg_b0", "th_b");
-    let shared = post(&c, &[&a, &b], "msg_s", "th_s", "bot_news", "bot", None, "final");
+    let shared = post(&c, &[&a, &b], &message("msg_s", "th_s", "bot_news", 0, "bot", None, "final"));
     let (sa, sb) = (shared[0].event.seq, shared[1].event.seq);
     assert_ne!(sa, sb, "the shared message sits at each Account's own sequence");
     let private = reply(&c, &a, "msg_p", "th_p");

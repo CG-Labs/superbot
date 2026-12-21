@@ -44,6 +44,7 @@ pub(super) struct Reader {
 impl Reader {
     /// Only people have a mirror. A Bot or a service account is refused, and so is a
     /// request with no person behind it.
+    #[allow(clippy::result_large_err)]
     pub(super) fn of(app: &AppState, c: &Caller) -> Result<Reader, Response> {
         let user = match (&c.principal, &c.user) {
             (Principal::Bot, _) => return Err(error(StatusCode::FORBIDDEN, "forbidden", "Only a signed-in person has a mirror, not a Bot.")),
