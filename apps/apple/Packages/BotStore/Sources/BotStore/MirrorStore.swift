@@ -28,6 +28,12 @@ public actor MirrorStore {
     private var loaded: Set<Partition> = []
     private var stale: Set<Partition> = []
     private var generations: [Partition: UInt64] = [:]
+    /// Purges whose records are still on disk. Until each is deleted, nothing it covers is read
+    /// back, so a signed-out Account's conversations can't return.
+    private var unremoved: [MirrorScope] = []
+    /// Partitions rebuilt from a fresh snapshot since an unremoved purge covered them: their
+    /// record is the new Account's, not the purged one.
+    private var replaced: Set<Partition> = []
     private var watchers: [Partition: [UUID: AsyncStream<SessionMirror?>.Continuation]] = [:]
 
     public init(persistence: any MirrorPersistence) {
@@ -42,7 +48,15 @@ public actor MirrorStore {
         return Lease(partition: partition, generation: generation)
     }
 
-    /// Whether the lease survived every purge since it was taken.
+    /// A lease that revokes every earlier one on the partition, for the one writer that owns it,
+    /// so a stopped writer finishing late can't overwrite what its replacement wrote.
+    public func takeOver(_ partition: Partition) -> Lease {
+        let generation = (generations[partition] ?? 0) + 1
+        generations[partition] = generation
+        return Lease(partition: partition, generation: generation)
+    }
+
+    /// Whether the lease survived every purge and takeover since it was taken.
     public func isValid(_ lease: Lease) -> Bool {
         generations[lease.partition] == lease.generation
     }
@@ -87,6 +101,7 @@ public actor MirrorStore {
         try persist(mirror)
         loaded.insert(lease.partition)
         stale.remove(lease.partition)
+        if isBlocked(lease.partition) { replaced.insert(lease.partition) }
         publish(mirror, for: lease.partition)
         return mirror
     }
@@ -138,7 +153,9 @@ public actor MirrorStore {
     }
 
     /// Deletes every mirror the scope covers, in memory and on disk, and revokes their leases.
-    /// Windows watching them see `nil`.
+    /// Windows watching them see `nil`. If the records can't be deleted, nothing the scope
+    /// covers is read back until ``retryPurges()`` deletes them or a fresh snapshot replaces
+    /// one.
     public func purge(_ scope: MirrorScope) throws(MirrorError) {
         for partition in generations.keys where scope.covers(partition) {
             generations[partition, default: 0] += 1
@@ -147,12 +164,33 @@ public actor MirrorStore {
         mirrors = mirrors.filter { !scope.covers($0.key) }
         loaded = loaded.filter { !scope.covers($0) }
         stale = stale.filter { !scope.covers($0) }
+        replaced = replaced.filter { !scope.covers($0) }
+        unremoved.append(scope)
         for partition in dropped { notify(partition, nil) }
-        do {
-            try persistence.remove(scope)
-        } catch {
-            throw .persistence("couldn't delete stored mirrors: \(error)")
+        try retryPurges()
+    }
+
+    /// Whether a purge's records are still on disk.
+    public var hasUnremovedPurges: Bool { !unremoved.isEmpty }
+
+    /// Deletes the records of every purge that couldn't delete them. A partition rebuilt since
+    /// keeps its new record.
+    public func retryPurges() throws(MirrorError) {
+        var failure: (any Error)?
+        for scope in unremoved {
+            do {
+                try persistence.remove(scope)
+            } catch {
+                failure = failure ?? error
+                continue
+            }
+            unremoved.removeAll { $0 == scope }
+            for partition in replaced where scope.covers(partition) {
+                if let mirror = mirrors[partition] { try? persist(mirror) }
+                if !unremoved.contains(where: { $0.covers(partition) }) { replaced.remove(partition) }
+            }
         }
+        if let failure { throw .persistence("couldn't delete stored mirrors: \(failure)") }
     }
 
     // MARK: Internals
@@ -168,8 +206,12 @@ public actor MirrorStore {
         return mirror
     }
 
+    private func isBlocked(_ partition: Partition) -> Bool {
+        !replaced.contains(partition) && unremoved.contains { $0.covers(partition) }
+    }
+
     private func load(_ partition: Partition) {
-        guard !loaded.contains(partition) else { return }
+        guard !loaded.contains(partition), !isBlocked(partition) else { return }
         loaded.insert(partition)
         let data: Data?
         do {

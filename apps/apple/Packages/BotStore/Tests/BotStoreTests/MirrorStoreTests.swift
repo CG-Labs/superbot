@@ -134,6 +134,70 @@ import Testing
         #expect(await updates.next() == .some(nil))
     }
 
+    /// A purge whose records can't be deleted never reads them back: the signed-out Account's
+    /// conversations stay gone until a retry deletes them.
+    @Test func anUndeletedPurgeIsNeverReadBack() async throws {
+        let persistence = FlakyPersistence()
+        let store = MirrorStore(persistence: persistence)
+        let partition = try Wire.partition()
+        try await store.rebuild(await store.lease(partition), from: try Wire.snapshot())
+
+        persistence.failRemoves = true
+        await #expect(throws: MirrorError.self) { try await store.purge(.partition(partition)) }
+        #expect(persistence.inner.partitions == [partition], "the record survived on disk")
+        #expect(await store.mirror(for: partition) == nil)
+        var updates = await store.updates(for: partition).makeAsyncIterator()
+        #expect(await updates.next() == .some(nil))
+        #expect(await store.hasUnremovedPurges)
+        await #expect(throws: MirrorError.self) { try await store.retryPurges() }
+        #expect(await store.mirror(for: partition) == nil)
+
+        persistence.failRemoves = false
+        try await store.retryPurges()
+        #expect(await !store.hasUnremovedPurges)
+        #expect(persistence.inner.partitions.isEmpty)
+        #expect(await store.mirror(for: partition) == nil)
+    }
+
+    /// A fresh snapshot replaces an undeleted record of the same partition; others the purge
+    /// covers stay hidden, and the retry keeps the fresh record.
+    @Test func aFreshSnapshotReplacesAnUndeletedRecord() async throws {
+        let persistence = FlakyPersistence()
+        let store = MirrorStore(persistence: persistence)
+        let ana = try Wire.partition("srv_home", "acct_ana")
+        let bob = try Wire.partition("srv_home", "acct_bob")
+        try await store.rebuild(await store.lease(ana), from: try Wire.snapshot())
+        try await store.rebuild(await store.lease(bob), from: try Wire.snapshot(account: "acct_bob"))
+
+        persistence.failRemoves = true
+        await #expect(throws: MirrorError.self) { try await store.purge(.server(ana.server)) }
+        let fresh = await store.lease(ana)
+        try await store.rebuild(fresh, from: try Wire.snapshot(head: "20"))
+        #expect(await store.mirror(for: ana)?.sequence == 20)
+        #expect(await store.mirror(for: bob) == nil, "Bob's undeleted record stays hidden")
+
+        persistence.failRemoves = false
+        try await store.retryPurges()
+        #expect(persistence.inner.partitions == [ana])
+        #expect(await MirrorStore(persistence: persistence.inner).mirror(for: ana)?.sequence == 20)
+        #expect(await store.mirror(for: bob) == nil)
+    }
+
+    /// Taking over a partition revokes every earlier lease on it, so a stopped writer can't
+    /// overwrite its replacement.
+    @Test func aTakeoverRevokesEarlierLeases() async throws {
+        let store = MirrorStore(persistence: InMemoryMirrorPersistence())
+        let partition = try Wire.partition()
+        let shared = await store.lease(partition)
+        let first = await store.takeOver(partition)
+        let second = await store.takeOver(partition)
+        #expect(await !store.isValid(shared))
+        #expect(await !store.isValid(first))
+        try await store.rebuild(second, from: try Wire.snapshot(head: "20"))
+        await #expect(throws: MirrorError.purged) { try await store.rebuild(first, from: try Wire.snapshot()) }
+        #expect(await store.mirror(for: partition)?.sequence == 20)
+    }
+
     @Test func invalidationIsClearedByARebuild() async throws {
         let store = MirrorStore(persistence: InMemoryMirrorPersistence())
         let partition = try Wire.partition()

@@ -46,11 +46,17 @@ final class FlakyPersistence: MirrorPersistence, @unchecked Sendable {
     let inner = InMemoryMirrorPersistence()
     private let lock = NSLock()
     private var failing = false
+    private var failingRemoves = false
     private var count = 0
 
     var failWrites: Bool {
         get { lock.withLock { failing } }
         set { lock.withLock { failing = newValue } }
+    }
+
+    var failRemoves: Bool {
+        get { lock.withLock { failingRemoves } }
+        set { lock.withLock { failingRemoves = newValue } }
     }
 
     var writes: Int { lock.withLock { count } }
@@ -65,7 +71,10 @@ final class FlakyPersistence: MirrorPersistence, @unchecked Sendable {
         try inner.write(record, for: partition)
     }
 
-    func remove(_ scope: MirrorScope) throws { try inner.remove(scope) }
+    func remove(_ scope: MirrorScope) throws {
+        if failRemoves { throw WriteFailed() }
+        try inner.remove(scope)
+    }
 }
 
 /// Replays a fixture through ``MirrorStore``: snapshots rebuild, commit and delta records apply
