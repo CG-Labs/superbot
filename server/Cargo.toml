@@ -47,7 +47,7 @@ hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1.21", features = ["server", "http1", "tokio", "service"] }
 libc = "0.2"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem", "x509-parser"] }
-reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "form", "stream"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "form", "stream", "http2"] }
 rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher-vendored-openssl", "backup"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-platform-verifier = "0.7"
@@ -77,6 +77,9 @@ pkcs8 = { version = "0.11", features = ["encryption", "std"] }
 
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["test-util"] }
+# A stand-in APNs speaks HTTP/2 in the push tests (ADR 0370).
+hyper = { version = "1", features = ["server", "http2"] }
+hyper-util = { version = "0.1.21", features = ["server", "http2", "tokio", "service"] }
 # The protocol v1 contract test (server/tests/protocol_v1.rs): no network or file resolving.
 jsonschema = { version = "0.67", default-features = false }
 yaml-rust2 = { version = "0.13", default-features = false }

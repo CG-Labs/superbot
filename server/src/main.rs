@@ -906,6 +906,9 @@ async fn main() {
         "push": notifier.push.as_ref().map(|p| p.provider()),
         "bots": notifications.bots.len(),
     });
+    if let Some(p) = &notifier.push {
+        p.set_server_id(app.protocol.server_id(&app.db));
+    }
     let _ = app.notifier.set(Arc::new(notifier));
     if let Some(w) = &ignored_stripe {
         log_warn!("WARNING: {w}");

@@ -6,6 +6,7 @@
 //! the session cookie need its CSRF token. Snapshots and the event stream (ADR 0369) are in
 //! [`replay`]; chat commands, receipts and replies (ADR 0376) in [`chat`].
 
+pub mod apns;
 pub mod chat;
 pub mod cohort;
 pub mod csrf;
@@ -189,6 +190,7 @@ pub fn routes(app: AppState) -> Router<AppState> {
         .route("/v1/commands", post(chat::command))
         .route("/v1/commands/{command_id}", get(chat::lookup))
         .route("/v1/cards/{card_id}/challenges", post(off))
+        .route("/v1/push/apns", get(apns::get).put(apns::put).delete(apns::delete))
         .route("/v1", any(not_found))
         .route("/v1/", any(not_found))
         .route("/v1/{*rest}", any(not_found))
@@ -244,6 +246,8 @@ async fn not_found() -> Response {
     (StatusCode::NOT_FOUND, Json(json!({ "code": "not_found", "error": "Not found." }))).into_response()
 }
 
+#[cfg(test)]
+mod apns_http_tests;
 #[cfg(test)]
 mod chat_http_tests;
 #[cfg(test)]

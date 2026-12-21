@@ -316,7 +316,7 @@ async fn a_late_gone_answer_for_an_old_token_keeps_the_new_one() {
     let (_, v) = register(port, &ada, ADA, json!({})).await;
     let device = v["device"]["id"].as_str().unwrap().to_string();
     // The provider's answer about ADA arrives after the phone registered a new token.
-    let late = push::Gone { device: device.clone(), user: ada_id.clone(), token_hash: crate::users::hash(ADA) };
+    let late = push::Gone { device: device.clone(), user: ada_id.clone(), token_hash: crate::users::hash(ADA), provider: "expo".into(), code: "DeviceNotRegistered" };
     let (_, v) = register(port, &ada, BOB, json!({})).await;
     assert_eq!(v["device"]["id"].as_str(), Some(device.as_str()), "the same device, a new token");
     push::forget_gone(&app.db, std::slice::from_ref(&late));

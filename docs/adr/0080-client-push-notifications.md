@@ -4,6 +4,8 @@
 
 Accepted (21 Nov 2026). M3 client item "push notifications (routine completions, approvals)" ([#36](https://github.com/CG-Labs/superbot/issues/36), [roadmap](../ROADMAP.md)). Builds on approval notifications ([ADR 0061](0061-approval-notifications.md)), routines ([ADR 0047](0047-disabled-users-routines.md)) and sessions ([ADR 0012](0012-users-sessions-rbac.md)). The Expo client is the primary interface ([ADR 0027](0027-expo-primary-hermes-default.md)).
 
+Amended by [ADR 0370](0370-direct-apns.md): `PUSH_PROVIDER` also takes `apns` (or `expo,apns`) for the native Apple apps.
+
 ## Context
 
 Email and webhooks (ADR 0061) reach people about pending approvals when no app is open. People on phones expect a notification instead, and also want to hear when a scheduled routine has finished. A push must reach only the person it is for, say nothing a locked phone shouldn't show, and stop the moment that person signs out. Self-hosted servers must keep working unchanged, with no paid account and no app store.
