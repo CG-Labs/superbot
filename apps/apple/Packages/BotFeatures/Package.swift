@@ -35,6 +35,7 @@ let package = Package(
                 "BotFeatures",
                 .product(name: "BotAPI", package: "BotAPI"),
                 .product(name: "BotAuth", package: "BotAuth"),
+                .product(name: "BotStore", package: "BotStore"),
                 .product(name: "BotSync", package: "BotSync"),
             ],
             swiftSettings: strict

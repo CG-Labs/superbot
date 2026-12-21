@@ -108,6 +108,8 @@ import Testing
         let lab = directory.entries[2].partition
         board.apply(.connect, to: acme)
         board.apply(.snapshotLoaded(StreamCursor(partition: acme, sequence: 1)), to: acme)
+        #expect(ConnectionNotice.for(board.gate(for: acme).phase)?.title == "Catching up")
+        board.apply(.caughtUp(sequence: 1), to: acme)
 
         #expect(board.gate(for: acme).allowsActions)
         #expect(!board.gate(for: lab).allowsActions)

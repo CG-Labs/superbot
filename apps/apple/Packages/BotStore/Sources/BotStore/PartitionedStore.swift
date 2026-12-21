@@ -1,8 +1,8 @@
 import BotAPI
 
 /// A read-through cache of what botd committed, kept apart per ``Partition``. It holds no authority:
-/// anything here can be thrown away and rebuilt from a fresh snapshot. The persistent store, which
-/// commits each projection together with its stream cursor, arrives with the mirror (A4).
+/// anything here can be thrown away and rebuilt from a fresh snapshot. Session Mirrors, which commit
+/// each projection together with its stream cursor, live in ``MirrorStore``.
 public actor PartitionedStore<Value: Sendable> {
     private var values: [Partition: Value] = [:]
 

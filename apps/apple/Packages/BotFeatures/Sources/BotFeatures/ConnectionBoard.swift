@@ -3,8 +3,8 @@ import BotSync
 import Observation
 
 /// Each partition's connection to its Server, shared by every window: two windows on the same
-/// Account see the same state. Nothing connects yet: BotAPI's transport (A2) needs a session
-/// (A3) and the mirror (A4) before it drives these gates.
+/// Account see the same state. The preview build doesn't connect yet; ``MirrorSessions`` builds
+/// the hub whose streams will drive these gates.
 @MainActor @Observable
 public final class ConnectionBoard {
     private var gates: [Partition: SyncGate] = [:]
@@ -52,6 +52,10 @@ public struct ConnectionNotice: Equatable, Sendable {
             return ConnectionNotice(
                 title: "Catching up",
                 message: "Loading the latest from the Server before you can act.")
+        case .replaying:
+            return ConnectionNotice(
+                title: "Catching up",
+                message: "Receiving what changed while you were away before you can act.")
         case .frozen(.updateRequired(let update)):
             let guidance = UpdateGuidance(update, channel: channel)
             return ConnectionNotice(title: guidance.title, message: guidance.message, update: guidance)
