@@ -552,6 +552,22 @@ pub fn open_thread(
     title: &str,
     members: &[&str],
 ) -> Result<Vec<Committed>> {
+    open_thread_with(c, server_id, at, id, bot_id, title, members, |_| Ok(()))
+}
+
+/// [`open_thread`], with `guard` run first in the same transaction: an `Err` from it keeps
+/// nothing (ADR 0385: a Daily Briefing thread opens only for someone still allowed one).
+#[allow(clippy::too_many_arguments)]
+pub fn open_thread_with(
+    c: &Connection,
+    server_id: &str,
+    at: i64,
+    id: &str,
+    bot_id: &str,
+    title: &str,
+    members: &[&str],
+    guard: impl FnOnce(&Connection) -> std::result::Result<(), Abort>,
+) -> Result<Vec<Committed>> {
     let mut sorted = members.to_vec();
     sorted.sort_unstable();
     sorted.dedup();
@@ -568,6 +584,7 @@ pub fn open_thread(
     log::append(c, at, |tx| {
         check_id(id, "thread")?;
         check_id(bot_id, "Bot")?;
+        guard(tx)?;
         if thread(tx, id)?.is_some() {
             return Err(fail(format!("thread {id} already exists")));
         }
@@ -1169,8 +1186,8 @@ pub fn send(ctx: &Ctx<'_>, version: &str, body: &Value) -> std::result::Result<D
             ended_at: None,
         };
         ctx.conn.execute(
-            "INSERT INTO protocol_chat_runs (id, job_id, thread_id, bot_id, attempt, rev, state, created_at) VALUES (?1, ?2, ?3, ?4, 1, 1, 'queued', ?5)",
-            params![run.id, run.job_id, run.thread_id, run.bot_id, ctx.at],
+            "INSERT INTO protocol_chat_runs (id, job_id, thread_id, bot_id, attempt, rev, state, created_at, message_id) VALUES (?1, ?2, ?3, ?4, 1, 1, 'queued', ?5, ?6)",
+            params![run.id, run.job_id, run.thread_id, run.bot_id, ctx.at, entity.id],
         )?;
         outs.push(Out::All(run.change()));
     }

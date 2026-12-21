@@ -152,9 +152,11 @@ BEGIN SELECT RAISE(ABORT, 'protocol chat: a Draft only moves to newer revisions'
 ";
 
 /// Citations (ADR 0385): a message's links to exact source messages, the contract's
-/// `Citation`s as a JSON array, or NULL for none.
+/// `Citation`s as a JSON array, or NULL for none. And the message a Run answers, so a Bot
+/// that reads it later reads exactly that one.
 const V3: &str = "
 ALTER TABLE protocol_chat_messages ADD COLUMN citations TEXT;
+ALTER TABLE protocol_chat_runs ADD COLUMN message_id TEXT;
 ";
 
 const MIGRATIONS: [&str; 3] = [V1, V2, V3];
