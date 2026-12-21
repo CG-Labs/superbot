@@ -567,6 +567,13 @@ Window Client sign-in ([ADR 0367](adr/0367-window-client-session-exchange.md)). 
 - `GET /api/auth/session` → `{user, session, transport: bearer | cookie, csrfToken?}`; 404 without a session. `DELETE /api/auth/session` signs this session out and clears the cookie (with the cookie, it needs `SuperBot-CSRF-Token`)
 - The CSRF token is base64url(SHA-256(`"superbot csrf v1\0"` + session token)): it changes with the session and needs no storage. Every non-GET `/api/v1/` request carrying the cookie sends it, exactly once, as `SuperBot-CSRF-Token`; Bearer requests don't
 
+Direct APNs for the native Apple apps ([ADR 0370](adr/0370-direct-apns.md)). Under `/api/v1/`, so the version header is needed; a signed-in person on a Bearer session (Bots, the shared password and the cookie get `403 forbidden`). One device per session, whichever provider: registering here replaces an Expo device from `/api/me/push` on the same session, and the reverse. Expo and APNs devices coexist across a person's sessions:
+
+- `GET /api/v1/push/apns` → `{available, environment: production | sandbox | null, device: {id, platform, approvals, routines, createdAt, updatedAt} | null}`. `Cache-Control: no-store`
+- `PUT /api/v1/push/apns` `{token, platform: ios | macos, approvals?, routines?}` → the same; Write. `token` is the APNs device token in hex (64 to 200 characters), kept lowercase and never returned. A new token on the session is a rotation (`push.rotated`); the same token from another session moves here. `409 invalid_request` while `PUSH_PROVIDER` doesn't include `apns`, `400 invalid_request` for a bad body
+- `DELETE /api/v1/push/apns` removes this session's Apple device (`push.unregistered`), leaving an Expo one alone
+- Sending: `POST /3/device/{token}` over HTTP/2 to APNs with a 50-minute ES256 provider token, the device's topic (`APNS_TOPIC` or `APNS_MACOS_TOPIC`), `apns-push-type: alert`. The payload is `{aps: {alert: {title: "SuperBot", body: <fixed sentence>}, sound, thread-id}, sb: {v: 1, id, kind, server?, thread?, action?}}` and nothing else. `410 Unregistered`, `400 BadDeviceToken` and `400 DeviceTokenNotForTopic` delete the device
+
 Sign-ups ([ADR 0022](adr/0022-landing-and-signups.md)). Submitting and the config are public; the rest is admin only:
 
 - `GET /api/signups/config` → `{enabled, turnstileSiteKey, providers, teamSizes, signIns}`

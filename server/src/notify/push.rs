@@ -1,7 +1,8 @@
 //! Mobile push notifications (ADR 0080, #36): a pending approval reaches its deciders'
 //! phones, and a finished routine reaches the phones of the person it ran for. Off until
-//! an operator sets `PUSH_PROVIDER=expo`; then each person opts in per phone, in the
-//! app's Settings.
+//! an operator sets `PUSH_PROVIDER` (`expo`, `apns` or both, ADR 0370); then each person
+//! opts in per device, in the app's Settings. Each device names its provider, and each push
+//! goes through the one that device registered with.
 //!
 //! A device belongs to the session that registered it and goes when that session ends
 //! (sign-out, revoke, a disabled user). Each push is checked at send time against the
@@ -22,11 +23,13 @@ use axum::http::StatusCode;
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-/// `expo` turns push on; unset or `off` leaves it off.
+/// `expo`, `apns` or `expo,apns` turns push on; unset or `off` leaves it off.
 pub const PROVIDER: &str = "PUSH_PROVIDER";
+/// The Expo provider's name, on each device it sends to.
+pub const EXPO: &str = "expo";
 /// Optional: Expo's access token, for projects with enhanced push security on.
 pub const EXPO_ACCESS_TOKEN: &str = "EXPO_ACCESS_TOKEN";
 pub const EXPO_URL: &str = "https://exp.host/--/api/v2/push/send";
@@ -43,6 +46,8 @@ const HOUR: Duration = Duration::from_secs(3600);
 #[derive(Clone, PartialEq)]
 pub struct Message {
     pub to: String,
+    /// The device's platform: `ios`, `android` or `macos`.
+    pub platform: String,
     pub title: String,
     pub body: String,
     pub data: Value,
@@ -50,7 +55,7 @@ pub struct Message {
 
 impl std::fmt::Debug for Message {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Message").field("title", &self.title).field("body", &self.body).field("data", &self.data).finish_non_exhaustive()
+        f.debug_struct("Message").field("platform", &self.platform).field("title", &self.title).field("body", &self.body).field("data", &self.data).finish_non_exhaustive()
     }
 }
 
@@ -58,13 +63,14 @@ impl std::fmt::Debug for Message {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ticket {
     Ok,
-    /// The device is gone (the app was removed, or its token replaced): forget it.
-    Gone,
+    /// The device is gone (the app was removed, or its token replaced) or its token never
+    /// worked for this app: forget it. The provider's reason code.
+    Gone(&'static str),
     /// Never holds the token.
     Failed(String),
 }
 
-/// Where pushes go out. Expo's service today; APNs or FCM directly would be another.
+/// Where pushes go out: Expo's service, or APNs directly (`super::apns`). FCM directly would be another.
 pub trait Provider: Send + Sync {
     fn name(&self) -> &'static str;
     /// Whether `token` is one of this provider's device addresses.
@@ -110,7 +116,7 @@ impl Expo {
             .map(|i| match data.get(i) {
                 Some(t) if t["status"] == "ok" => Ticket::Ok,
                 Some(t) => match t["details"]["error"].as_str() {
-                    Some("DeviceNotRegistered") => Ticket::Gone,
+                    Some("DeviceNotRegistered") => Ticket::Gone("DeviceNotRegistered"),
                     Some(code) => Ticket::Failed(code_only(code)),
                     None => Ticket::Failed("Expo refused it".into()),
                 },
@@ -127,7 +133,7 @@ fn code_only(code: &str) -> String {
 
 impl Provider for Expo {
     fn name(&self) -> &'static str {
-        "expo"
+        EXPO
     }
 
     fn token_ok(&self, token: &str) -> bool {
@@ -155,9 +161,9 @@ impl Provider for Expo {
     }
 }
 
-/// Push, once an operator turns it on: the provider, and the limits on what reaches whom.
+/// Push, once an operator turns it on: its providers, and the limits on what reaches whom.
 pub struct Push {
-    provider: Box<dyn Provider>,
+    providers: Vec<Box<dyn Provider>>,
     /// A device's session must still be live by these to get anything.
     pub sessions: SessionConfig,
     pub per_hour: usize,
@@ -165,33 +171,100 @@ pub struct Push {
     /// This server's address, sent in every push so an app with several servers opens the
     /// one it came from (ADR 0353).
     pub server: Option<String>,
+    /// This Server's protocol ID (ADR 0362), sent as `serverId`: all APNs gets to tell
+    /// servers apart, since it never gets the address.
+    server_id: OnceLock<String>,
+    /// Set when push goes through APNs too.
+    apns: Option<super::apns::Config>,
     sent: Mutex<HashMap<String, VecDeque<Instant>>>,
     routines: Mutex<Throttle>,
 }
 
 impl Push {
+    #[cfg(test)]
     pub fn new(provider: Box<dyn Provider>, sessions: SessionConfig) -> Push {
-        Push { provider, sessions, per_hour: PER_HOUR, routine_window: ROUTINE_WINDOW, server: None, sent: Mutex::default(), routines: Mutex::default() }
+        Push::none(sessions).with(provider)
     }
 
-    /// `PUSH_PROVIDER`: unset or `off` (the default) leaves push off.
-    pub fn from_env(var: &dyn Fn(&str) -> String, sessions: SessionConfig) -> Result<Option<Push>, String> {
-        match var(PROVIDER).trim().to_ascii_lowercase().as_str() {
-            "" | "off" => Ok(None),
-            "expo" => Ok(Some(Push { server: crate::billing::public_url(var).ok(), ..Push::new(Box::new(Expo::new(EXPO_URL)), sessions) })),
-            other => Err(format!("{PROVIDER} must be expo or off, not \"{other}\"")),
+    fn none(sessions: SessionConfig) -> Push {
+        Push {
+            providers: Vec::new(),
+            sessions,
+            per_hour: PER_HOUR,
+            routine_window: ROUTINE_WINDOW,
+            server: None,
+            server_id: OnceLock::new(),
+            apns: None,
+            sent: Mutex::default(),
+            routines: Mutex::default(),
         }
     }
 
-    pub fn provider(&self) -> &'static str {
-        self.provider.name()
+    /// Another provider beside the first. One per name.
+    pub fn with(mut self, provider: Box<dyn Provider>) -> Push {
+        assert!(self.get(provider.name()).is_none(), "one {} provider", provider.name());
+        self.providers.push(provider);
+        self
     }
 
-    pub fn token_ok(&self, token: &str) -> bool {
-        self.provider.token_ok(token)
+    /// APNs beside the providers so far.
+    pub fn with_apns(self, a: super::apns::Apns) -> Push {
+        let cfg = a.cfg.clone();
+        Push { apns: Some(cfg), ..self.with(Box::new(a)) }
     }
 
-    /// The live devices of `users` that want `kind`, from this provider.
+    /// APNs's settings, when push goes through it.
+    pub fn apns(&self) -> Option<&super::apns::Config> {
+        self.apns.as_ref()
+    }
+
+    /// `PUSH_PROVIDER`: unset or `off` (the default) leaves push off; otherwise `expo`,
+    /// `apns`, or both separated by a comma. `apns` needs the `APNS_*` settings.
+    pub fn from_env(var: &dyn Fn(&str) -> String, sessions: SessionConfig) -> Result<Option<Push>, String> {
+        let raw = var(PROVIDER).trim().to_ascii_lowercase();
+        if raw.is_empty() || raw == "off" {
+            return Ok(None);
+        }
+        let names: Vec<&str> = raw.split(',').map(str::trim).collect();
+        for (i, name) in names.iter().enumerate() {
+            if ![EXPO, super::apns::NAME].contains(name) {
+                return Err(format!("{PROVIDER} must be expo, apns, both (expo,apns) or off, not \"{name}\""));
+            }
+            if names[..i].contains(name) {
+                return Err(format!("{PROVIDER} names {name} twice"));
+            }
+        }
+        let mut push = Push::none(sessions);
+        for name in names {
+            push = match name {
+                EXPO => push.with(Box::new(Expo::new(EXPO_URL))),
+                _ => push.with_apns(super::apns::Apns::new(super::apns::Config::from_env(var)?)),
+            };
+        }
+        Ok(Some(Push { server: crate::billing::public_url(var).ok(), ..push }))
+    }
+
+    /// The providers' names, in `PUSH_PROVIDER`'s order.
+    pub fn names(&self) -> Vec<&'static str> {
+        self.providers.iter().map(|p| p.name()).collect()
+    }
+
+    /// The providers, for the startup line and the settings view: `expo`, `apns` or `expo+apns`.
+    pub fn provider(&self) -> String {
+        self.names().join("+")
+    }
+
+    /// The provider called `name`, if push goes through it.
+    pub fn get(&self, name: &str) -> Option<&dyn Provider> {
+        self.providers.iter().find(|p| p.name() == name).map(|p| p.as_ref())
+    }
+
+    /// Sets this Server's protocol ID, once, at startup.
+    pub fn set_server_id(&self, id: &str) {
+        let _ = self.server_id.set(id.to_string());
+    }
+
+    /// The live devices of `users` that want `kind`, from these providers.
     pub fn devices(&self, db: &Db, users: &[String], kind: PushKind) -> Vec<PushDevice> {
         let at = crate::db::now();
         let mut seen: Vec<&String> = Vec::new();
@@ -201,7 +274,7 @@ impl Push {
                 continue;
             }
             seen.push(u);
-            out.extend(db.live_push_devices(u, kind, at, self.sessions.idle_ms, self.sessions.max_ms).into_iter().filter(|d| d.provider == self.provider()));
+            out.extend(db.live_push_devices(u, kind, at, self.sessions.idle_ms, self.sessions.max_ms).into_iter().filter(|d| self.get(&d.provider).is_some()));
         }
         out
     }
@@ -234,20 +307,39 @@ impl Push {
         }
         let to: Vec<&PushDevice> = devices.iter().filter(|d| users.contains(&d.user_id.as_str())).collect();
         let mut data = data.clone();
-        if let (Some(server), Some(o)) = (&self.server, data.as_object_mut()) {
-            o.insert("server".into(), json!(server));
+        if let Some(o) = data.as_object_mut() {
+            if let Some(server) = &self.server {
+                o.insert("server".into(), json!(server));
+            }
+            if let Some(id) = self.server_id.get() {
+                o.insert("serverId".into(), json!(id));
+            }
         }
         let data = &data;
-        let msgs: Vec<Message> = to.iter().map(|d| Message { to: d.token.clone(), title: title.into(), body: body.into(), data: data.clone() }).collect();
-        let tickets = if msgs.is_empty() { Vec::new() } else { self.provider.send(&msgs).await };
+        let msgs: Vec<Message> = to.iter().map(|d| Message { to: d.token.clone(), platform: d.platform.clone(), title: title.into(), body: body.into(), data: data.clone() }).collect();
+        let msgs = &msgs;
+        // Each provider gets its own devices' messages, all providers at once.
+        let batches: Vec<(&dyn Provider, Vec<usize>)> =
+            self.providers.iter().map(|p| (p.as_ref(), (0..to.len()).filter(|&i| to[i].provider == p.name()).collect::<Vec<_>>())).filter(|(_, idx)| !idx.is_empty()).collect();
+        let answers = futures_util::future::join_all(batches.iter().map(|(p, idx)| async move {
+            let batch: Vec<Message> = idx.iter().map(|&i| msgs[i].clone()).collect();
+            p.send(&batch).await
+        }))
+        .await;
+        let mut tickets: Vec<Option<Ticket>> = vec![None; to.len()];
+        for ((_, idx), got) in batches.iter().zip(answers) {
+            for (&i, t) in idx.iter().zip(got) {
+                tickets[i] = Some(t);
+            }
+        }
         let mut s = Sent::default();
-        for (d, t) in to.iter().zip(tickets.iter().chain(std::iter::repeat(&Ticket::Failed("no ticket".into())))) {
-            match t {
+        for (d, t) in to.iter().zip(tickets) {
+            match t.unwrap_or_else(|| Ticket::Failed("no ticket".into())) {
                 Ticket::Ok => s.delivered += 1,
-                Ticket::Gone => s.gone.push(Gone { device: d.id.clone(), user: d.user_id.clone(), token_hash: crate::users::hash(&d.token) }),
+                Ticket::Gone(code) => s.gone.push(Gone { device: d.id.clone(), user: d.user_id.clone(), token_hash: crate::users::hash(&d.token), provider: d.provider.clone(), code }),
                 Ticket::Failed(e) => {
                     s.failed += 1;
-                    s.error.get_or_insert_with(|| e.clone());
+                    s.error.get_or_insert(e);
                 }
             }
         }
@@ -269,6 +361,10 @@ pub struct Gone {
     pub device: String,
     pub user: String,
     pub token_hash: String,
+    pub provider: String,
+    /// The provider's reason: `DeviceNotRegistered` (Expo), `Unregistered`, `BadDeviceToken`
+    /// or `DeviceTokenNotForTopic` (APNs).
+    pub code: &'static str,
 }
 
 /// Forgets devices the provider says are gone, each audited. A device whose token was
@@ -277,7 +373,7 @@ pub fn forget_gone(db: &Db, gone: &[Gone]) {
     for g in gone {
         if db.delete_push_device_with(&g.device, &g.token_hash) {
             let e = Event::new(Actor::system("notifications"), "push.unregistered").target("push_device", &g.device);
-            db.record(&e.details(json!({ "userId": g.user, "reason": "provider_gone" })));
+            db.record(&e.details(json!({ "userId": g.user, "reason": "provider_gone", "provider": g.provider, "code": g.code })));
         }
     }
 }
@@ -401,10 +497,12 @@ async fn send_routines(app: &App, push: &Push, bot_id: &str, person: &str, count
 
 // The app's own device, for the session it signs in with: `/api/me/push`.
 
+/// `/api/me/push` is the Expo app's: available while push goes through Expo.
 fn view(push: Option<&Push>, d: Option<&PushDevice>) -> Value {
+    let expo = push.and_then(|p| p.get(EXPO));
     json!({
-        "available": push.is_some(),
-        "provider": push.map(|p| p.provider()),
+        "available": expo.is_some(),
+        "provider": expo.map(|p| p.name()),
         "device": d.map(|d| json!({
             "id": d.id,
             "platform": d.platform,
@@ -451,10 +549,11 @@ fn flag(v: &Value, name: &str, or: bool) -> Res<bool> {
 /// this session's device, in place of any it had.
 pub async fn put_mine(State(app): State<AppState>, Extension(c): Extension<Caller>, Extension(by): Extension<Who>, Json(v): Json<Value>) -> Res {
     let (u, s) = signed_in(&c)?;
-    let Some(push) = push_of(&app) else {
+    let push = push_of(&app);
+    let Some(expo) = push.as_deref().and_then(|p| p.get(EXPO)) else {
         return Err(ApiError(StatusCode::CONFLICT, format!("Push notifications are off on this server. An admin can turn them on with {PROVIDER}=expo.")));
     };
-    let token = v["token"].as_str().map(str::trim).filter(|t| push.token_ok(t)).ok_or_else(|| bad("token must be an Expo push token"))?;
+    let token = v["token"].as_str().map(str::trim).filter(|t| expo.token_ok(t)).ok_or_else(|| bad("token must be an Expo push token"))?;
     let platform = match v["platform"].as_str() {
         Some(p @ ("ios" | "android")) => p,
         _ => return Err(bad("platform must be ios or android")),
@@ -462,7 +561,7 @@ pub async fn put_mine(State(app): State<AppState>, Extension(c): Extension<Calle
     let had = app.db.session_push_device(&s.id);
     let approvals = flag(&v, "approvals", had.as_ref().is_none_or(|d| d.approvals))?;
     let routines = flag(&v, "routines", had.as_ref().is_none_or(|d| d.routines))?;
-    let (d, change) = app.db.put_push_device(&u.id, &s.id, push.provider(), token, platform, approvals, routines);
+    let (d, change) = app.db.put_push_device(&u.id, &s.id, EXPO, token, platform, approvals, routines);
     let details = json!({ "provider": d.provider, "platform": d.platform, "approvals": d.approvals, "routines": d.routines });
     match change {
         PushPut::Added | PushPut::Moved => {
@@ -473,7 +572,7 @@ pub async fn put_mine(State(app): State<AppState>, Extension(c): Extension<Calle
         PushPut::Updated => app.db.record(&by.event("push.updated").target("push_device", &d.id).details(details)),
         PushPut::Unchanged => {}
     }
-    Ok(Json(view(Some(&push), Some(&d))))
+    Ok(Json(view(push.as_deref(), Some(&d))))
 }
 
 /// `DELETE /api/me/push`: this session's device stops getting pushes.
@@ -505,7 +604,7 @@ pub mod fake {
 
     impl Provider for Recorder {
         fn name(&self) -> &'static str {
-            "expo"
+            EXPO
         }
 
         fn token_ok(&self, token: &str) -> bool {
@@ -516,7 +615,7 @@ pub mod fake {
             Box::pin(async move {
                 self.sent.lock().unwrap().extend(msgs.iter().cloned());
                 let gone = self.gone.lock().unwrap();
-                msgs.iter().map(|m| if gone.contains(&m.to) { Ticket::Gone } else { Ticket::Ok }).collect()
+                msgs.iter().map(|m| if gone.contains(&m.to) { Ticket::Gone("DeviceNotRegistered") } else { Ticket::Ok }).collect()
             })
         }
     }
@@ -546,7 +645,9 @@ mod tests {
         assert!(Push::from_env(&env(""), SessionConfig::default()).unwrap().is_none());
         assert!(Push::from_env(&env("off"), SessionConfig::default()).unwrap().is_none());
         assert_eq!(Push::from_env(&env(" Expo "), SessionConfig::default()).unwrap().unwrap().provider(), "expo");
-        assert!(Push::from_env(&env("apns"), SessionConfig::default()).is_err());
+        assert!(Push::from_env(&env("apns"), SessionConfig::default()).is_err(), "apns needs its settings");
+        assert!(Push::from_env(&env("fcm"), SessionConfig::default()).is_err());
+        assert!(Push::from_env(&env("expo,expo"), SessionConfig::default()).is_err());
     }
 
     #[test]
@@ -572,10 +673,11 @@ mod tests {
         let server = Push::from_env(&env, SessionConfig::default()).unwrap().unwrap().server;
         assert_eq!(server.as_deref(), Some("https://bot.example.com"));
         let p = Push { server, ..Push::new(Box::new(rec), SessionConfig::default()) };
+        p.set_server_id("srv_1");
         let d = PushDevice { id: "d1".into(), user_id: "u1".into(), provider: "expo".into(), token: "ExponentPushToken[t1]".into(), platform: "ios".into(), approvals: true, routines: true, created_at: 0, updated_at: 0 };
         p.send(&[d], "t", "b", &json!({ "type": "approval", "approvalId": "a1" })).await;
         let data = &sent.lock().unwrap()[0].data;
-        assert_eq!((data["server"].as_str(), data["approvalId"].as_str()), (Some("https://bot.example.com"), Some("a1")));
+        assert_eq!((data["server"].as_str(), data["serverId"].as_str(), data["approvalId"].as_str()), (Some("https://bot.example.com"), Some("srv_1"), Some("a1")));
     }
 
     #[test]
@@ -631,7 +733,7 @@ mod tests {
     }
 
     fn msg(to: &str) -> Message {
-        Message { to: to.into(), title: "Approval needed".into(), body: "Ops is waiting for your approval.".into(), data: json!({ "url": "/home?approval=a1" }) }
+        Message { to: to.into(), platform: "ios".into(), title: "Approval needed".into(), body: "Ops is waiting for your approval.".into(), data: json!({ "url": "/home?approval=a1" }) }
     }
 
     #[tokio::test]
@@ -643,7 +745,7 @@ mod tests {
         ] });
         let (url, got) = fake_expo(200, tickets).await;
         let out = Expo::new(url).send(&[msg("ExponentPushToken[ok1]"), msg("ExponentPushToken[gone1]"), msg("ExponentPushToken[big1]")]).await;
-        assert_eq!(out, vec![Ticket::Ok, Ticket::Gone, Ticket::Failed("MessageTooBig".into())], "codes, never the message that quotes the token");
+        assert_eq!(out, vec![Ticket::Ok, Ticket::Gone("DeviceNotRegistered"), Ticket::Failed("MessageTooBig".into())], "codes, never the message that quotes the token");
         let (headers, body) = got.lock().unwrap()[0].clone();
         assert_eq!(body.as_array().unwrap().len(), 3);
         assert_eq!((body[0]["to"].as_str(), body[0]["title"].as_str(), body[0]["data"]["url"].as_str()), (Some("ExponentPushToken[ok1]"), Some("Approval needed"), Some("/home?approval=a1")));
