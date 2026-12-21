@@ -69,6 +69,8 @@ export class FakeBotd {
   holdStream = false;
   /** Sends answer `202` and commit on `commitPending()`. */
   sendsPending = false;
+  /** This many lookups (`GET /api/v1/commands/{id}`) are lost in transit, while everything else goes through. */
+  lostLookups = 0;
 
   constructor(opts: { account?: string; threads?: Record<string, string[]>; head?: number } = {}) {
     this.account = opts.account ?? "acct_ana";
@@ -207,7 +209,13 @@ export class FakeBotd {
       return this.post(w.rig, body);
     }
     const m = u.pathname.match(/^\/api\/v1\/commands\/([^/]+)$/);
-    if (req.method === "GET" && m) return this.lookup(m[1]);
+    if (req.method === "GET" && m) {
+      if (this.lostLookups > 0) {
+        this.lostLookups--;
+        throw new NetworkDown();
+      }
+      return this.lookup(m[1]);
+    }
     throw new Error(`botd has no ${req.method} ${req.path}`);
   }
 

@@ -43,7 +43,7 @@ export type SendState =
   | "sending"
   /** Committed (`200`) or accepted (`202`); shown until the mirror holds the message. */
   | "accepted"
-  /** Every attempt failed in transit; resolved by looking the ID up once connected. */
+  /** Every attempt failed in transit (or a 426 cut it off); looked up by its ID after a backoff and on reconnect. */
   | "unknown"
   /** Not sent: its text is back in the composer, or kept here to restore. */
   | "failed";
@@ -72,6 +72,8 @@ interface Outgoing {
   baseText: string;
   resolving: boolean;
   lookups: number;
+  /** The next lookup, armed after a `202`, a send lost in transit or a lookup that failed. */
+  timer: unknown;
 }
 
 export type ComposerStatus =
@@ -221,6 +223,7 @@ export class DraftComposer {
       baseText: base.text,
       resolving: false,
       lookups: 0,
+      timer: null,
     };
     // The ID is kept before the first request, and the composer is clean at empty: what is
     // typed from here on is a new Draft, saved once the send's revision is consumed.
@@ -377,6 +380,7 @@ export class DraftComposer {
     this.saveDone = null;
     this.conflict = null;
     this.refused = false;
+    for (const o of this.outbox) if (o.timer !== null) this.ctx.timers.clear(o.timer);
     this.outbox = [];
     this.restored.clear();
     this.consuming = null;
@@ -539,7 +543,10 @@ export class DraftComposer {
         if (out.rejection.code === "revision_conflict") return this.failSend(o, "conflict", out.rejection.draft);
         return this.failSend(o, "refused");
       case "unreachable":
+        // It may have landed: looked up by its ID after a backoff, whether or not the stream drops.
+        if (o.messageId) return;
         o.state = "unknown";
+        this.later(o);
         return;
       case "unknown":
         return this.failSend(o, "offline");
@@ -551,6 +558,8 @@ export class DraftComposer {
       case "unauthorized":
         return this.failSend(o, "signed_out");
       case "superseded":
+        // Cut off by a 426 (a new session never gets here): it may have landed, so its text stays out here.
+        if (o.state === "sending") o.state = "unknown";
         return;
     }
   }
@@ -588,17 +597,21 @@ export class DraftComposer {
     this.cached = null;
   }
 
-  /** A `202`: looked up again after a backoff until it commits or is refused. */
+  /** Looked up again after a backoff until it commits, is refused or is known never to have arrived. */
   private later(o: Outgoing): void {
+    if (o.timer !== null) return;
     const gen = this.ctx.generation();
-    this.ctx.timers.set(() => {
-      if (gen === this.ctx.generation() && this.outbox.includes(o) && !o.messageId && !o.resolving) void this.resolve(o);
+    o.timer = this.ctx.timers.set(() => {
+      o.timer = null;
+      if (gen === this.ctx.generation() && this.outbox.includes(o) && !o.messageId && !o.resolving && o.state !== "failed") void this.resolve(o);
     }, backoffDelay(this.ctx.policy, o.lookups));
   }
 
   private async resolve(o: Outgoing): Promise<void> {
     const client = this.ctx.sync.commandClient();
-    if (!client) return;
+    if (!client || this.frozen()) return;
+    if (o.timer !== null) this.ctx.timers.clear(o.timer);
+    o.timer = null;
     const gen = this.ctx.generation();
     o.resolving = true;
     o.lookups++;
@@ -610,7 +623,8 @@ export class DraftComposer {
     }
     if (gen !== this.ctx.generation() || !this.outbox.includes(o) || o.messageId) return;
     if (out.kind === "unreachable") {
-      // Still unsure: ask again on the next reconnect.
+      // Still unsure: ask again after a backoff, or at once on a reconnect.
+      this.later(o);
       return;
     }
     this.settleSend(o, out);
