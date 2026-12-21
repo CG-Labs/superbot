@@ -119,8 +119,10 @@ interface Entry {
   shown: Card | null;
   phase: ReviewPhase;
   challenge: Held | null;
-  /** The decision being sent, resent unchanged after a lost answer. */
-  intent: { body: DecideBody; effect: "approve" | "deny" } | null;
+  /** The decision being sent, resent unchanged after a lost answer while its review still holds. */
+  intent: { body: DecideBody; effect: "approve" | "deny"; locks: number } | null;
+  /** Bumped by each unlock and each relock of this card, so only the latest unlock's answer lands. */
+  ticket: number;
   /** botd said the card closed before this window's stream did. */
   resolved: { rev: string; resolution: Resolution } | null;
   /** botd said the card moved to this revision before the stream brought it. */
@@ -189,7 +191,9 @@ const outcomeOf = (effect: "approve" | "deny"): Outcome => (effect === "approve"
 
 export class CardReview {
   private readonly entries = new Map<string, Entry>();
+  /** Digest checks by what was checked: the card's reviewed fields and the digest it claims. */
   private readonly digests = new Map<string, boolean | null>();
+  private readonly checkKeys = new WeakMap<Card, string>();
   private readonly dismissed = new Set<string>();
   private readonly checking = new Set<string>();
   private readonly listeners = new Set<(s: ReviewSnapshot) => void>();
@@ -250,6 +254,8 @@ export class CardReview {
     const e = this.entry(cardId, card);
     const gen = this.generation;
     const locks = this.locks;
+    const ticket = ++e.ticket;
+    const mine = () => this.current(gen, cardId, e) && e.ticket === ticket;
     e.phase = "unlocking";
     e.challenge = null;
     e.notice = null;
@@ -258,10 +264,10 @@ export class CardReview {
     try {
       res = await client.challenge(card.id, { rev: card.rev, digest: card.digest });
     } catch {
-      if (!this.current(gen, cardId, e)) return "superseded";
+      if (!mine()) return "superseded";
       return this.relock(e, { kind: "failed" }, "error");
     }
-    if (!this.current(gen, cardId, e)) return "superseded";
+    if (!mine()) return "superseded";
     if (locks !== this.locks) return this.relock(e, null, "locked");
     switch (res.kind) {
       case "ok": {
@@ -301,6 +307,7 @@ export class CardReview {
     e.intent = {
       body: { commandId, kind: "card.decide", cardId, rev: card.rev, digest: card.digest, optionId, challenge: e.challenge.token },
       effect: option.effect as "approve" | "deny",
+      locks: this.locks,
     };
     e.challenge = null;
     e.phase = "submitting";
@@ -331,6 +338,13 @@ export class CardReview {
     if (!this.current(gen, cardId, e)) return "superseded";
     if (res.kind === "ok") return this.receipt(e, res.body);
     if (res.kind === "error" && res.status === 404) {
+      if (e.intent.locks !== this.locks) {
+        // botd never took it, and the review it carried ended with a lock: it may not be sent now.
+        e.intent = null;
+        return this.relock(e, { kind: "review_expired" }, "challenge_invalid");
+      }
+      const live = this.sync.actionClient();
+      if (!live) return "unknown";
       const card = this.sync.state.cards.get(cardId);
       if (!isWhole(card) || card.state !== "open" || e.resolved) {
         // botd never took it, and the card closed meanwhile: someone else's decision won.
@@ -340,7 +354,7 @@ export class CardReview {
       }
       e.phase = "submitting";
       this.emit();
-      return this.send(e, cardId, client, false);
+      return this.send(e, cardId, live, false);
     }
     if (res.kind === "update_required" || res.kind === "unauthorized") return this.failure(e, res);
     return "unknown";
@@ -360,6 +374,7 @@ export class CardReview {
   relockCard(cardId: string): void {
     const e = this.entries.get(cardId);
     if (!e || (e.phase !== "ready" && e.phase !== "unlocking")) return;
+    e.ticket++;
     e.challenge = null;
     e.phase = "locked";
     this.refresh();
@@ -386,7 +401,7 @@ export class CardReview {
   private entry(cardId: string, card: Card): Entry {
     let e = this.entries.get(cardId);
     if (!e) {
-      e = { shown: card, phase: "locked", challenge: null, intent: null, resolved: null, staleAt: null, ours: false, decisionId: null, notice: null };
+      e = { shown: card, phase: "locked", challenge: null, intent: null, ticket: 0, resolved: null, staleAt: null, ours: false, decisionId: null, notice: null };
       this.entries.set(cardId, e);
     }
     return e;
@@ -523,6 +538,7 @@ export class CardReview {
       this.entries.clear();
       this.dismissed.clear();
       this.checking.clear();
+      this.digests.clear();
     }
     const now = this.now();
     const cards = this.sync.state.cards;
@@ -570,16 +586,27 @@ export class CardReview {
     this.schedule(now);
   }
 
+  private checkKey(card: Card): string {
+    let key = this.checkKeys.get(card);
+    if (key === undefined) {
+      key = `${card.digest}\n${canonicalJson(reviewedFields(card))}`;
+      this.checkKeys.set(card, key);
+    }
+    return key;
+  }
+
   private verify(card: Card): void {
-    const key = `${card.id}\n${card.rev}\n${card.digest}`;
+    const key = this.checkKey(card);
     if (this.digests.has(key)) return;
     this.digests.set(key, null);
+    const gen = this.generation;
     cardDigest(card, this.sha256Hex)
       .then(
         (d) => d === card.digest,
         () => false,
       )
       .then((ok) => {
+        if (gen !== this.generation) return;
         this.digests.set(key, ok);
         this.refresh();
       });
@@ -627,7 +654,7 @@ export class CardReview {
     if (held?.state === "closed") resolution = held.resolution ?? e?.resolved?.resolution ?? null;
     else if (e?.resolved) resolution = e.resolved.resolution;
     const status: CardStatus = resolution ? resolution.outcome : now >= card.expiresAt ? "expired" : "pending";
-    const verified = this.digests.get(`${card.id}\n${card.rev}\n${card.digest}`) ?? null;
+    const verified = this.digests.get(this.checkKey(card)) ?? null;
     let blocked: Blocked | null = null;
     if (status === "pending") {
       if (view.status === "signed_out") blocked = "signed_out";

@@ -2,7 +2,7 @@
 // the mirror, the unlock gate (a challenge for exactly what is shown, only while live, dropped on
 // lock), `card.decide` with one command ID per intent, and Q8's first decision wins: every other
 // window loses its actions the moment it hears, from its stream or from botd's `409`.
-import { CardReview, canonicalJson, lockReviewWhenHidden, REVIEW_MARGIN_MS, type ReviewCardView } from "../protocol/review";
+import { CardReview, canonicalJson, lockReviewWhenHidden, REVIEW_MARGIN_MS, webSha256Hex, type ReviewCardView } from "../protocol/review";
 import type { Card } from "../protocol/schema";
 import { OLDER } from "../testing/browserFakes";
 import { makeRig, MODES, settle, type Answer, type Jar, type Mode, type Req, type Rig, type RigOptions } from "../testing/mirrorRigs";
@@ -30,14 +30,14 @@ async function verified(review: CardReview) {
   for (let i = 0; i < 100 && review.snapshot.cards.some((c) => c.status === "pending" && c.verified === null); i++) await settle(1);
 }
 
-async function windowOn(botd: ReviewBotd, name: string, mode: Mode, opts: RigOptions & { held?: boolean } = {}): Promise<Win> {
+async function windowOn(botd: ReviewBotd, name: string, mode: Mode, opts: RigOptions & { held?: boolean; sha256Hex?: (text: string) => Promise<string> } = {}): Promise<Win> {
   const rig = await makeRig(mode, { ...opts, sync: { ...immediately, ...opts.sync } });
   rigs.push(rig);
   botd.attach(name, rig);
   if (opts.held) botd.hold(name);
   const clock: { now: number | null } = { now: null };
   let k = 0;
-  const review = new CardReview(rig.sync, { now: () => clock.now ?? botd.now, newCommandId: () => `cmd_${name}_${String(++k).padStart(4, "0")}` });
+  const review = new CardReview(rig.sync, { now: () => clock.now ?? botd.now, newCommandId: () => `cmd_${name}_${String(++k).padStart(4, "0")}`, sha256Hex: opts.sha256Hex });
   reviews.push(review);
   rig.sync.start();
   await settle();
@@ -122,6 +122,30 @@ for (const mode of MODES) {
         expect(posts(w.rig)).toEqual([]);
       });
 
+      it("checks a card again when a fresh snapshot brings other details under the same digest", async () => {
+        const w = await windowOn(botd, "web", mode);
+        expect(cardOf(w)).toMatchObject({ verified: true, canUnlock: true });
+        botd.cards.set("card_rpt", { ...card, terms: [{ label: "To", value: "someone-else@example.com" }] });
+        await w.rig.sync.takeSnapshot();
+        await settle();
+        await verified(w.review);
+        expect(cardOf(w)).toMatchObject({ rev: "6", terms: [{ value: "someone-else@example.com" }], verified: false, blocked: "unverified", canUnlock: false });
+        expect(await w.review.unlock("card_rpt")).toBe("refused");
+      });
+
+      it("checks every card again after a session change", async () => {
+        const hashed: string[] = [];
+        const w = await windowOn(botd, "web", mode, { sha256Hex: (t) => (hashed.push(t), webSha256Hex(t)) });
+        expect(hashed).toHaveLength(1);
+        w.rig.lock();
+        await settle();
+        w.rig.unlock();
+        await settle();
+        await verified(w.review);
+        expect(hashed).toHaveLength(2);
+        expect(cardOf(w)).toMatchObject({ verified: true, canUnlock: true });
+      });
+
       it("shows a card it can't decide here, without actions", async () => {
         botd.cards.set("card_rpt", await approval("card_rpt", { kind: "choice", options: [{ id: "a", label: "Tuesday", effect: "choose" }] }));
         const w = await windowOn(botd, "web", mode);
@@ -192,6 +216,39 @@ for (const mode of MODES) {
         late.resolve({ status: 201, body: { challenge: "chl_late_1", cardId: "card_rpt", rev: "6", digest: card.digest, expiresAt: T0 + 60_000 } });
         expect(await pending).toBe("locked");
         expect(cardOf(w)).toMatchObject({ phase: "locked", canDecide: false });
+      });
+
+      for (const answer of [
+        { status: 201, body: { challenge: "chl_old_1", cardId: "card_rpt", rev: "6", digest: "", expiresAt: T0 + 60_000 } },
+        { status: 500, body: { code: "internal", error: "Something went wrong." } },
+      ]) {
+        it(`drops an older unlock's ${answer.status} once a newer unlock has landed`, async () => {
+          const w = await windowOn(botd, "web", mode);
+          const first = deferred();
+          let calls = 0;
+          botd.override = (_n, req) => (req.path.endsWith("/challenges") && ++calls === 1 ? first.promise : undefined);
+          const older = w.review.unlock("card_rpt");
+          await settle();
+          w.review.lock();
+          expect(await w.review.unlock("card_rpt")).toBe("ready");
+          first.resolve(answer.status === 201 ? { status: 201, body: { ...answer.body, digest: card.digest } } : answer);
+          expect(await older).toBe("superseded");
+          expect(cardOf(w)).toMatchObject({ phase: "ready", canDecide: true, notice: null });
+          expect(await w.review.decide("card_rpt", "approve")).toBe("committed");
+          expect((decides(w.rig)[0].body as Record<string, string>).challenge).toBe("chl_web_1");
+        });
+      }
+
+      it("keeps a card locked when an unlock it gave up on answers", async () => {
+        const w = await windowOn(botd, "web", mode);
+        const late = deferred();
+        botd.override = (_n, req) => (req.path.endsWith("/challenges") ? late.promise : undefined);
+        const pending = w.review.unlock("card_rpt");
+        await settle();
+        w.review.relockCard("card_rpt");
+        late.resolve({ status: 201, body: { challenge: "chl_late_1", cardId: "card_rpt", rev: "6", digest: card.digest, expiresAt: T0 + 60_000 } });
+        expect(await pending).toBe("superseded");
+        expect(cardOf(w)).toMatchObject({ phase: "locked", canDecide: false, canUnlock: true });
       });
 
       it("locks the review when the page is hidden", async () => {
@@ -359,6 +416,48 @@ for (const mode of MODES) {
         expect(await w.review.recover("card_rpt")).toBe("committed");
         expect(cardOf(w)).toMatchObject({ status: "approved", decidedHere: true });
         expect(decides(w.rig)).toHaveLength(1);
+      });
+
+      it("looks a lost decision up after a lock, but never sends it again", async () => {
+        const w = await windowOn(botd, "web", mode);
+        await w.review.unlock("card_rpt");
+        botd.fault("web", (r) => r.path === "/api/v1/commands", "fail");
+        const lookup = deferred();
+        botd.override = (_n, req) => (req.path.startsWith("/api/v1/commands/") ? lookup.promise : undefined);
+        expect(await w.review.decide("card_rpt", "approve")).toBe("unknown");
+        await settle();
+        w.review.lock();
+        lookup.resolve({ status: 404, body: { code: "not_found", error: "No command with that ID." } });
+        await settle();
+        expect(decides(w.rig)).toHaveLength(1);
+        expect(cardOf(w)).toMatchObject({ status: "pending", phase: "locked", canDecide: false, canUnlock: true, notice: { kind: "review_expired" } });
+        expect(await w.review.recover("card_rpt")).toBe("refused");
+        expect(botd.decisions).toBe(0);
+      });
+
+      it("won't resend a lost decision found while the stream is down, until it's back", async () => {
+        const w = await windowOn(botd, "web", mode);
+        await w.review.unlock("card_rpt");
+        botd.fault("web", (r) => r.path === "/api/v1/commands", "fail");
+        const lookup = deferred();
+        botd.override = (_n, req) => (req.path.startsWith("/api/v1/commands/") ? lookup.promise : undefined);
+        expect(await w.review.decide("card_rpt", "approve")).toBe("unknown");
+        await settle();
+        botd.hold("web");
+        w.rig.lines.at(-1)!.end("fail");
+        await settle();
+        expect(w.review.snapshot.view.canAct).toBe(false);
+        lookup.resolve({ status: 404, body: { code: "not_found", error: "No command with that ID." } });
+        await settle();
+        expect(decides(w.rig)).toHaveLength(1);
+        expect(cardOf(w)).toMatchObject({ phase: "unknown", canDecide: false, notice: { kind: "unconfirmed" } });
+        botd.override = null;
+        await botd.release("web");
+        expect(await w.review.recover("card_rpt")).toBe("committed");
+        const sent = decides(w.rig);
+        expect(sent).toHaveLength(2);
+        expect(sent[1].body).toEqual(sent[0].body);
+        expect(botd.decisions).toBe(1);
       });
 
       for (const [status, kind, result] of [
