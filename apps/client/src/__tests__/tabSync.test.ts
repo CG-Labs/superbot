@@ -38,6 +38,30 @@ describe("TabSync", () => {
     expect(decodeTabMessage(storage.writes[0].value)).toMatchObject({ kind: "expired", tab: "a" });
   });
 
+  test("a tab whose channel failed still reaches, and hears, tabs whose channel opened, each message once", async () => {
+    const hub = new ChannelHub();
+    const storage = new SharedStorage();
+    const broken = class {
+      constructor() {
+        throw new Error("no channel");
+      }
+    } as unknown as NonNullable<TabScope["BroadcastChannel"]>;
+    const a = new TabSync({ ...storage.tab(), BroadcastChannel: broken }, "a");
+    const b = new TabSync({ ...storage.tab(), BroadcastChannel: hub.ctor() }, "b");
+    const c = new TabSync({ ...storage.tab(), BroadcastChannel: hub.ctor() }, "c");
+    expect([a.transport, b.transport, c.transport]).toEqual(["storage", "broadcast", "broadcast"]);
+    const [ha, hb, hc] = [hear(a), hear(b), hear(c)];
+    a.post("signed_out");
+    await flush();
+    expect(hb).toEqual(["signed_out"]);
+    expect(hc).toEqual(["signed_out"]);
+    b.post("switched");
+    await flush();
+    expect(ha).toEqual(["switched"]);
+    expect(hc).toEqual(["signed_out", "switched"]);
+    expect(storage.data.size).toBe(0);
+  });
+
   test("a storage event for another key, a removal or junk is ignored", async () => {
     const storage = new SharedStorage();
     const a = new TabSync(storage.tab(), "a");

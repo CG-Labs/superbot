@@ -1,7 +1,7 @@
 // Tells every open tab of the web app, on this origin, that its browser session ended or
-// changed (ADR 0373). `BroadcastChannel` where the browser has it, else a `storage` event on a
-// key written and removed at once. Messages never carry a token, a user or a session: a tab
-// that hears one drops what it holds and asks its own Server.
+// changed (ADR 0373), over `BroadcastChannel` and a `storage` event on a key written and
+// removed at once, so a tab with only one of them still reaches the rest. Messages never carry
+// a token, a user or a session: a tab that hears one drops what it holds.
 
 /** Why a tab's session ended. `switched` is another account signed in on this origin. */
 export type TabEvent = "signed_out" | "expired" | "switched";
@@ -75,6 +75,7 @@ export function decodeTabMessage(raw: unknown): TabMessage | null {
   return { v: 1, kind: o.kind as TabEvent, tab: o.tab, nonce: o.nonce };
 }
 
+/** The path this tab prefers; it also uses `storage` beside a channel whenever it can. */
 export type TabTransport = "broadcast" | "storage" | "none";
 
 export class TabSync {
@@ -103,17 +104,17 @@ export class TabSync {
         this.channel = null;
       }
     }
-    if (!this.channel) {
-      try {
-        // Reading `localStorage` throws when the browser blocks storage: then tabs just don't sync.
-        const storage = scope.localStorage;
-        if (storage && scope.addEventListener) {
-          scope.addEventListener("storage", this.onStorage);
-          this.storage = storage;
-        }
-      } catch {
-        this.storage = null;
+    // Storage too, even with a channel: a tab whose channel failed to open can only reach the
+    // others, and hear them, this way. The nonce keeps a message from acting twice.
+    try {
+      // Reading `localStorage` throws when the browser blocks storage.
+      const storage = scope.localStorage;
+      if (storage && scope.addEventListener) {
+        scope.addEventListener("storage", this.onStorage);
+        this.storage = storage;
       }
+    } catch {
+      this.storage = null;
     }
     this.transport = this.channel ? "broadcast" : this.storage ? "storage" : "none";
   }
@@ -127,9 +128,8 @@ export class TabSync {
       try {
         this.channel.postMessage(msg);
       } catch {
-        // A closed channel: nothing else to tell.
+        // A closed channel: storage may still reach the others.
       }
-      return;
     }
     if (this.storage) {
       // Other tabs see the write as a `storage` event; removing it at once keeps nothing behind.
