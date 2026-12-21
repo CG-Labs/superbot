@@ -31,7 +31,7 @@ public final class ChatWorkspace {
     @ObservationIgnored private var followers: [Partition: [Task<Void, Never>]] = [:]
     @ObservationIgnored private var windows: [UUID: Partition] = [:]
     @ObservationIgnored private var composers: [ComposerKey: ComposerModel] = [:]
-    @ObservationIgnored private var requests: [UUID: (id: Int, task: Task<Void, Never>)] = [:]
+    @ObservationIgnored private var requests: [UUID: (id: Int, partition: Partition?, task: Task<Void, Never>)] = [:]
     @ObservationIgnored private var requestCount = 0
 
     public init(hub: MirrorHub, connections: ConnectionBoard) {
@@ -82,8 +82,12 @@ public final class ChatWorkspace {
     // MARK: Composing
 
     /// The thread's composer, shared by every window showing it. `nil` while no window shows
-    /// the partition.
+    /// the partition. A window still switching to it is waited for: its cached threads can
+    /// show, and a thread open, before the switch attaches.
     public func composer(for threadID: String, on partition: Partition) async -> ComposerModel? {
+        for pending in requests.values.filter({ $0.partition == partition }).map(\.task) {
+            await pending.value
+        }
         guard let engine = await hub.composer(for: partition) else { return nil }
         let key = ComposerKey(partition: partition, threadID: threadID)
         if let model = composers[key], model.engine === engine { return model }
@@ -137,7 +141,7 @@ public final class ChatWorkspace {
             guard let self, self.isLatest(id, in: window) else { return }
             await self.switchTo(partition, in: window, request: id)
         }
-        requests[window] = (id, task)
+        requests[window] = (id, partition, task)
         await task.value
         if isLatest(id, in: window) { requests[window] = nil }
     }

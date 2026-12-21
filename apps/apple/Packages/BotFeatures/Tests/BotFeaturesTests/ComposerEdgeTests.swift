@@ -126,6 +126,28 @@ private func decode<T: Decodable>(_ type: T.Type, _ json: [String: Any]) throws 
         #expect(await workspace.composer(for: "thr_1", on: world.labAda) != nil)
     }
 
+    /// A thread opened while its Account's switch still waits on the last one's save gets its
+    /// composer once the switch attaches, not `nil`.
+    @Test func aThreadOpenedMidSwitchGetsItsComposer() async throws {
+        let world = AlertWorld()
+        let disk = HeldWrites()
+        let workspace = ChatWorkspace(hub: hub(outbox: disk), connections: ConnectionBoard())
+        let window = UUID()
+        await workspace.show(world.ada, in: window)
+        let composer = try #require(await workspace.composer(for: "thr_1", on: world.ada))
+        disk.hold()
+        composer.type("Not stored yet")
+        await eventually("the edit is being stored") { disk.isWaiting }
+
+        let toBob = Task { await workspace.show(world.bob, in: window) }
+        try await Task.sleep(for: .milliseconds(30))
+        let opened = Task { await workspace.composer(for: "thr_1", on: world.bob) }
+        try await Task.sleep(for: .milliseconds(30))
+        disk.release()
+        await toBob.value
+        #expect(await opened.value != nil)
+    }
+
     /// Backgrounding doesn't make the view disappear, so the scene going inactive saves the
     /// Draft at once instead of after the debounce.
     @Test func leavingTheSceneSavesTheDraftNow() async throws {
