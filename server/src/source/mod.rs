@@ -162,8 +162,14 @@ pub fn erase(c: &Connection, user: &str) -> rusqlite::Result<()> {
 /// it in its own transaction (ADR 0384). Says nothing about the tokens: a read still refreshes
 /// or revokes them.
 pub fn connected_in(app: &App, c: &Connection, user: &str) -> rusqlite::Result<bool> {
+    Ok(current_in(app, c, user)?.is_some())
+}
+
+/// The ID of the person's connected Microsoft 365 inbox, read on `c`. A reconnect is a new
+/// ID, and refs sealed to the old one no longer resolve (ADR 0385 checks it before posting).
+pub fn current_in(app: &App, c: &Connection, user: &str) -> rusqlite::Result<Option<String>> {
     app.sources.install(c)?;
-    c.query_row("SELECT EXISTS (SELECT 1 FROM source_accounts WHERE provider = ? AND user_id = ?)", [PROVIDER, user], |r| r.get(0))
+    c.query_row("SELECT id FROM source_accounts WHERE provider = ? AND user_id = ?", [PROVIDER, user], |r| r.get(0)).optional()
 }
 
 /// Sealed values in the source tables, for the master key's rotation and recovery
@@ -885,6 +891,116 @@ async fn message(State(app): State<AppState>, Extension(caller): Extension<Calle
         Err(Refusal::NotFound | Refusal::Switched) => ok(gone),
         Err(r) => Err(r),
     }
+}
+
+// ---- For the Daily Briefing (ADR 0385) ----
+
+/// Why the Daily Briefing couldn't read the person's inbox. The Routine (ADR 0384) fails an
+/// occurrence for the first three, skips it when nothing is connected and retries the rest.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReadFailure {
+    Unconfigured,
+    NotConnected,
+    Revoked,
+    Unreadable,
+    Busy(Option<u64>),
+    Upstream,
+    /// The person connected again while the pages were read.
+    Changed,
+    Internal,
+}
+
+impl From<Refusal> for ReadFailure {
+    fn from(r: Refusal) -> ReadFailure {
+        match r {
+            Refusal::Unconfigured => ReadFailure::Unconfigured,
+            Refusal::NotConnected => ReadFailure::NotConnected,
+            Refusal::Revoked => ReadFailure::Revoked,
+            Refusal::Unreadable => ReadFailure::Unreadable,
+            Refusal::Busy(after) => ReadFailure::Busy(after),
+            Refusal::Upstream | Refusal::NotFound => ReadFailure::Upstream,
+            Refusal::Switched => ReadFailure::Changed,
+            Refusal::NotAPerson | Refusal::Disabled(_) | Refusal::Invalid(_) | Refusal::Internal => ReadFailure::Internal,
+        }
+    }
+}
+
+/// One message read for a briefing, with the `ref` a client resolves at
+/// `GET /api/sources/m365/messages/{ref}`, sealed to its person.
+#[derive(Clone, Debug)]
+pub struct Cited {
+    pub message: Message,
+    pub reference: String,
+}
+
+/// The inbox messages received in a window, oldest first.
+#[derive(Debug)]
+pub struct WindowRead {
+    /// The connected source's ID.
+    pub source: String,
+    pub messages: Vec<Cited>,
+    /// More messages are in the window than `max`: the newest were left out.
+    pub truncated: bool,
+}
+
+/// Reads the person's own inbox in `window` (at most 31 days), up to `max` messages, with
+/// their own tokens and only Graph's read endpoints. Never sends, moves or changes mail.
+/// The caller checks the `daily_briefing_v1` flag.
+pub async fn read_window(app: &App, user: &str, window: Window, max: usize) -> Result<WindowRead, ReadFailure> {
+    let m = source_m365(app)?;
+    if window.from < 0 || window.to <= window.from || window.to - window.from > MAX_WINDOW {
+        return Err(ReadFailure::Internal);
+    }
+    let (mut next, mut seen, mut pinned) = (None::<String>, m365::Seen::default(), None::<String>);
+    let mut messages = Vec::new();
+    loop {
+        let (a, page) = reading(app, &m, user, pinned.as_deref(), |token| {
+            let (m, next, seen) = (m.clone(), next.clone(), seen.clone());
+            async move { m.list(token.expose(), window, MAX_LIMIT, next.as_deref(), seen).await }
+        })
+        .await?;
+        for msg in page.messages {
+            if messages.len() == max {
+                return Ok(WindowRead { source: a.id, messages, truncated: true });
+            }
+            let reference = seal_opaque("r1", &ref_context(user), &json!({ "a": a.id, "m": msg.id }));
+            messages.push(Cited { message: msg, reference });
+        }
+        match page.next {
+            Some(n) => {
+                (next, seen, pinned) = (Some(n), page.seen, Some(a.id));
+            }
+            None => return Ok(WindowRead { source: a.id, messages, truncated: false }),
+        }
+    }
+}
+
+/// The source and message a `ref` names, if it was sealed to `user`.
+#[cfg(test)]
+pub fn open_ref(user: &str, reference: &str) -> Option<(String, String)> {
+    let v = open_opaque("r1", &ref_context(user), reference)?;
+    Some((v["a"].as_str()?.to_string(), v["m"].as_str()?.to_string()))
+}
+
+/// Connects `user` to a Microsoft 365 inbox with these tokens, as a finished consent would.
+#[cfg(test)]
+pub fn connect_for_test(app: &App, user: &str, access: &str, refresh: &str, expires_at: i64) -> String {
+    connect_for_test_as(app, user, &format!("src_{user}"), access, refresh, expires_at)
+}
+
+/// [`connect_for_test`] as source `id`: a reconnect is a new one.
+#[cfg(test)]
+pub fn connect_for_test_as(app: &App, user: &str, id: &str, access: &str, refresh: &str, expires_at: i64) -> String {
+    let id = id.to_string();
+    let tokens = seal_tokens(&id, user, &Secret::new(access.to_string()), &Secret::new(refresh.to_string()));
+    with(app, |c| {
+        c.execute(
+            "INSERT INTO source_accounts (id, user_id, provider, tenant, subject, username, scopes, tokens, access_expires_at, generation, connected_at) VALUES (?, ?, ?, 'tenant-1', ?, NULL, 'Mail.Read offline_access openid profile', ?, ?, 1, 0)",
+            params![id, user, PROVIDER, format!("subject-{user}"), tokens, expires_at],
+        )
+    })
+    .unwrap();
+    id
 }
 
 #[cfg(test)]

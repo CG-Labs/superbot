@@ -6,6 +6,7 @@ import Foundation
 public enum AlertKind: String, Sendable, Equatable, CaseIterable {
     case approval
     case routine
+    case briefing
     case test
     case roleRequest = "role_request"
     case roleDecision = "role_decision"
@@ -60,7 +61,7 @@ public struct AlertPayload: Sendable, Equatable {
         switch kind {
         case .approval:
             if let action { return .approval(action, thread: thread) }
-        case .routine:
+        case .routine, .briefing:
             return .briefing(thread: thread)
         case .test, .roleRequest, .roleDecision, .notice:
             break

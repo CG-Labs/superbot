@@ -69,6 +69,7 @@ import Testing
         #expect(destination(.approval, thread: "bot_1") == .thread("bot_1"))
         #expect(destination(.routine, thread: "bot_1") == .briefing(thread: "bot_1"))
         #expect(destination(.routine) == .briefing(thread: nil))
+        #expect(destination(.briefing) == .briefing(thread: nil))
         for kind in [AlertKind.test, .roleRequest, .roleDecision, .notice] {
             #expect(destination(kind) == .inbox)
             #expect(destination(kind, thread: "bot_2") == .thread("bot_2"))

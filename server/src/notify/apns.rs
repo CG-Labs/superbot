@@ -216,6 +216,7 @@ impl Signer {
 pub enum Kind {
     Approval,
     Routine,
+    Briefing,
     Test,
     RoleRequest,
     RoleDecision,
@@ -227,6 +228,7 @@ impl Kind {
         match data["type"].as_str() {
             Some("approval") => Kind::Approval,
             Some("routine") => Kind::Routine,
+            Some("briefing") => Kind::Briefing,
             Some("test") => Kind::Test,
             Some("role_request") => Kind::RoleRequest,
             Some("role_decision") => Kind::RoleDecision,
@@ -238,6 +240,7 @@ impl Kind {
         match self {
             Kind::Approval => "approval",
             Kind::Routine => "routine",
+            Kind::Briefing => "briefing",
             Kind::Test => "test",
             Kind::RoleRequest => "role_request",
             Kind::RoleDecision => "role_decision",
@@ -250,6 +253,7 @@ impl Kind {
         match self {
             Kind::Approval => "Something is waiting for your approval.",
             Kind::Routine => "A scheduled routine finished.",
+            Kind::Briefing => "Your Daily Briefing is ready.",
             Kind::Test => "Notifications from this server reach this device.",
             Kind::RoleRequest => "A role request is waiting for you.",
             Kind::RoleDecision => "Your role request has an answer.",

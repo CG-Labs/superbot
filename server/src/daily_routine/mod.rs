@@ -117,7 +117,6 @@ pub struct Occurrence {
 
 /// How an attempt ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code))]
 pub enum Outcome {
     /// The briefing was delivered.
     Delivered,
@@ -145,7 +144,6 @@ pub struct Routines {
 
 impl Routines {
     /// Installs the briefing. Once, at startup (tests: per App).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn set_briefer(&self, b: Arc<dyn Briefer>) {
         let _ = self.briefer.set(b);
     }
