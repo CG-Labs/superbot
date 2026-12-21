@@ -310,12 +310,19 @@ public actor ComposerSync {
         guard !busy.contains(key), await sync.allowsActions, busy.insert(key).inserted else { return }
         let era = self.era
         let id = policy.makeID()
-        let intent: SaveIntent? = await change { outbox in outbox.withExisting(threadID) { $0.nextSave(id: id) } ?? nil } ?? nil
-        guard let intent else {
-            if era == self.era {
-                release(key)
-                due.remove(threadID)
-            }
+        let next = await change(since: era) { outbox -> SaveIntent? in
+            outbox.withExisting(threadID) { $0.nextSave(id: id) } ?? nil
+        }
+        guard era == self.era else { return }
+        guard let next else {
+            // The save couldn't be stored, and only a stored save is sent: try again later.
+            release(key)
+            retryLater(key) { [weak self] in await self?.save(threadID) }
+            return
+        }
+        guard let intent = next else {
+            release(key)
+            due.remove(threadID)
             return
         }
         let outcome = await send(intent.command)

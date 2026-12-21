@@ -148,6 +148,25 @@ struct ComposerEdgeTests {
         #expect(Set(botd.strings("iphone", kind: "draft.save", "commandId")).count == 1, "every retry reused the ID")
     }
 
+    @Test("a save that couldn't be stored before it went is retried with backoff, not dropped")
+    func saveNotStoredBeforeSending() async throws {
+        let botd = FakeBotd()
+        let disk = SwitchablePersistence()
+        let phone = try Device("iphone", botd: botd, outbox: OutboxStore(persistence: disk), debounce: .seconds(3600))
+        let sync = await phone.open()
+        await phone.edit("Hello")
+        #expect(await phone.composer()?.text == "Hello", "the edit is stored")
+
+        disk.failing = true
+        await sync.flush("th_2")
+        #expect(await phone.composer()?.saving == nil, "the save couldn't be stored, so it didn't go")
+        #expect(botd.commands("iphone", kind: "draft.save").isEmpty)
+
+        disk.failing = false
+        await eventually("the save goes once it can be stored") { botd.draft()?.text == "Hello" }
+        await eventually("nothing is left unsynced") { await phone.composer()?.isClean == true }
+    }
+
     @Test("a lookup refused while the stream stays up is retried, so the send settles and the next goes")
     func refusedLookupRetries() async throws {
         let botd = FakeBotd()
