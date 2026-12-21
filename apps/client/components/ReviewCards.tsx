@@ -1,4 +1,4 @@
-import React, { useEffect, useSyncExternalStore } from "react";
+import React, { useEffect, useReducer, useSyncExternalStore } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { useAnnounce } from "../src/announce";
 import { lockReviewWhenHidden, type Blocked, type CardReview, type CardStatus, type Notice, type ReviewCardView, type ReviewSnapshot } from "../src/protocol/review";
@@ -66,6 +66,30 @@ export function closedBy(c: ReviewCardView): string | null {
   if (c.decidedHere === true) return "On this device.";
   if (c.decidedHere === false) return "On another device.";
   return null;
+}
+
+/**
+ * Re-renders when the next shown minute count changes for any deadline, so a countdown never
+ * goes stale on a quiet connection. Paused while the page is hidden; caught up when it's shown.
+ */
+export function useMinuteTick(deadlines: readonly number[], now: () => number): void {
+  const [tick, bump] = useReducer((n: number) => n + 1, 0);
+  const key = deadlines.join(",");
+  useEffect(() => {
+    const doc = (globalThis as { document?: Pick<Document, "visibilityState" | "addEventListener" | "removeEventListener"> }).document;
+    const t = now();
+    const ahead = deadlines.filter((d) => d > t).map((d) => (d - t) % 60_000 || 60_000);
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    if (ahead.length && doc?.visibilityState !== "hidden") timer = setTimeout(bump, Math.min(...ahead) + 1);
+    const onShow = () => {
+      if (doc?.visibilityState === "visible") bump();
+    };
+    doc?.addEventListener?.("visibilitychange", onShow);
+    return () => {
+      if (timer) clearTimeout(timer);
+      doc?.removeEventListener?.("visibilitychange", onShow);
+    };
+  }, [key, tick, now]);
 }
 
 function timeLeft(until: number, now: number): string {
@@ -151,12 +175,17 @@ export function ReviewCard({ review, card: c, now = Date.now }: { review: CardRe
 export function ReviewCards({ review, now, lockWhenHidden = true }: { review: CardReview; now?: () => number; lockWhenHidden?: boolean }) {
   const { cards } = useCardReview(review);
   const styles = useStyles();
+  const clock = now ?? Date.now;
+  useMinuteTick(
+    cards.flatMap((c) => (c.status === "pending" ? [c.expiresAt, ...(c.reviewExpiresAt ? [c.reviewExpiresAt] : [])] : [])),
+    clock,
+  );
   useEffect(() => (lockWhenHidden ? lockReviewWhenHidden(review) : undefined), [review, lockWhenHidden]);
   if (!cards.length) return <EmptyState compact glyph="✓" title="You're all caught up" message="Nothing is waiting for you. Bots ask here before risky actions." />;
   return (
     <View style={styles.list} testID="review-cards">
       {cards.map((c) => (
-        <ReviewCard key={c.id} review={review} card={c} now={now} />
+        <ReviewCard key={c.id} review={review} card={c} now={clock} />
       ))}
     </View>
   );

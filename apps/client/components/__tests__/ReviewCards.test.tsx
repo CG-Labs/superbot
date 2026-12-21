@@ -151,6 +151,19 @@ for (const mode of MODES) {
       expect(screen.getByRole("button", { name: "Unlock to decide" })).toBeOnTheScreen();
     });
 
+    it("moves the countdown on at each minute, with nothing else happening", async () => {
+      let now = T0 + 59_980;
+      const w = await windowOn(botd, "web", mode, { now: () => now });
+      await render(<ReviewCards review={w.review} now={() => now} lockWhenHidden={false} />);
+      await flush();
+      expect(screen.getByText("Closes in 60 minutes")).toBeOnTheScreen();
+      const requests = w.rig.requests.length;
+      now = T0 + 60_001;
+      await act(() => new Promise<void>((r) => setTimeout(r, 60)));
+      expect(screen.getByText("Closes in 59 minutes")).toBeOnTheScreen();
+      expect(w.rig.requests.length).toBe(requests);
+    });
+
     it("locks out an expired card", async () => {
       let now = T0;
       const w = await windowOn(botd, "web", mode, { now: () => now });
