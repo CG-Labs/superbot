@@ -453,10 +453,15 @@ describe("protocol call argument checks", () => {
     }
     const command = { commandId: "cmd_00000001", kind: "message.send", text: "hi" };
     assert.deepEqual(parseCommand({ generation: 1, command }), { generation: 1, command });
+    // The largest Draft the contract allows crosses, however its characters escape.
+    for (const text of ["\u{1F600}".repeat(100_000), "\u0001".repeat(100_000)]) {
+      const save = { commandId: "cmd_00000002", kind: "draft.save", threadId: "th_1", baseRev: "0", text };
+      assert.deepEqual(parseCommand({ generation: 1, command: save }), { generation: 1, command: save });
+    }
     for (const bad of [
       { generation: 1, command: { ...command, kind: "admin.wipe" } },
       { generation: 1, command: { ...command, commandId: "x" } },
-      { generation: 1, command: { ...command, text: "x".repeat(300 * 1024) } },
+      { generation: 1, command: { ...command, text: "x".repeat(1024 * 1024) } },
       { generation: 1, command: "message.send" },
       { generation: 1, command, extra: 1 },
     ]) {
