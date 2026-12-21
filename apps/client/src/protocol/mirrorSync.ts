@@ -7,7 +7,7 @@ import type { BrowserSession } from "./browserSession";
 import type { ProtocolClient, Result } from "./client";
 import type { DesktopProtocol } from "./desktop";
 import { applyCapabilities, applyCommit, applyDelta, applyReplyState, emptyMirror, markStale, mergeHistory, MirrorError, mirrorFromSnapshot, type MirrorState } from "./mirror";
-import type { Cursor, SseRecord, UpdateRequired } from "./schema";
+import type { Cursor, Envelope, SseRecord, UpdateRequired } from "./schema";
 import { type EventStream, follow, StreamCursor, type StreamEnd, type Verdict } from "./stream";
 
 /** What the sync layer needs from a platform: a client for the current session, and word when that session changes. */
@@ -153,6 +153,8 @@ export class MirrorSync {
   private loop: Promise<void> | null = null;
   private readonly refetching = new Set<string>();
   private readonly listeners = new Set<(state: MirrorState, view: MirrorView) => void>();
+  private readonly commitListeners = new Set<(commit: Envelope, state: MirrorState) => void>();
+  private readonly clearListeners = new Set<() => void>();
   private readonly offs: (() => void)[];
   private readonly autoRefetch: boolean;
   private readonly via?: "header" | "query";
@@ -201,6 +203,30 @@ export class MirrorSync {
     return () => this.listeners.delete(fn);
   }
 
+  /**
+   * Called with each commit the mirror applied, after the swap and before `subscribe`'s
+   * listeners, so a window can match the commit's `commandId` with a command it sent (W7).
+   */
+  onCommit(fn: (commit: Envelope, state: MirrorState) => void): () => void {
+    this.commitListeners.add(fn);
+    return () => this.commitListeners.delete(fn);
+  }
+
+  /**
+   * Called whenever the mirror is emptied (lock, sign-out, switch, a foreign snapshot,
+   * dispose), before any `subscribe` listener hears of it: what a window keeps beside the
+   * mirror (unsent text, pending commands) must go with it.
+   */
+  onClear(fn: () => void): () => void {
+    this.clearListeners.add(fn);
+    return () => this.clearListeners.delete(fn);
+  }
+
+  /** The session's client for commands and lookups, or null while locked, signed out or disposed. */
+  commandClient(): ProtocolClient | null {
+    return this.client();
+  }
+
   /** Runs the loop: snapshot, stream, reconnect, resnapshot; restarted on every new session. */
   start(): void {
     if (this.disposed) return;
@@ -223,6 +249,8 @@ export class MirrorSync {
     for (const off of this.offs) off();
     this.clear();
     this.listeners.clear();
+    this.commitListeners.clear();
+    this.clearListeners.clear();
   }
 
   /** The app locked (Windows Hello, an idle timeout): nothing of the session stays on screen. */
@@ -542,6 +570,7 @@ export class MirrorSync {
           if (outcome !== "applied") throw new MirrorError(`commit ${record.data.seq} didn't follow the mirror`);
           this.mirror = next;
           this.progressed = true;
+          for (const fn of [...this.commitListeners]) fn(record.data, next);
         }
         break;
       case "delta":
@@ -641,6 +670,7 @@ export class MirrorSync {
     this.phase = "idle";
     this.error = null;
     this.refetching.clear();
+    for (const fn of [...this.clearListeners]) fn();
   }
 
   private emit(): void {
