@@ -100,6 +100,7 @@ public struct BotClient: Sendable {
                     readOnlyFormats: info.readOnlyFormats,
                     origin: .discovery))
         }
+        if let verdict = info.compatibility { try Self.check(verdict) }
         guard let verdict = info.compatibility, verdict.clientVersion == version.rawValue else {
             return ProtocolDiscovery(info: info, serverVersion: server, compatibility: local)
         }
@@ -122,6 +123,21 @@ public struct BotClient: Sendable {
         return ProtocolDiscovery(info: info, serverVersion: server, compatibility: .updateRequired(update))
     }
 
+    /// A verdict's action must be the one its match calls for, or the app would send people the
+    /// wrong way: an update for a newer client, or no update at all. A match that contradicts the
+    /// versions still fails closed on the local comparison.
+    private static func check(_ verdict: Components.Schemas.Compatibility) throws(BotAPIError) {
+        let action: Components.Schemas.UpdateAction? =
+            switch verdict.match {
+            case .exact: nil
+            case .clientOlder: .updateClient
+            case .clientNewer: .contactServerAdmin
+            }
+        guard verdict.action == action else {
+            throw .malformedResponse("compatibility.action doesn't fit \(verdict.match.rawValue)")
+        }
+    }
+
     // MARK: Mirror
 
     /// `GET /api/v1/capabilities`: workflow flags for this Account's cohort (Q20).
@@ -136,11 +152,28 @@ public struct BotClient: Sendable {
         }
     }
 
+    /// A body of another Protocol Version was never meant for this build: it's refused like a
+    /// `426`, so a mismatched client is never partly served (Q21).
+    private func refuseOtherVersion(_ raw: String, _ path: String) throws(BotAPIError) {
+        guard let server = ProtocolVersion(raw) else { throw .malformedResponse("\(path) names an invalid protocol version") }
+        guard case .updateRequired(let update) = version.compatibility(withServer: server) else { return }
+        throw .updateRequired(
+            UpdateRequired(
+                serverVersion: update.serverVersion,
+                clientVersion: update.clientVersion,
+                direction: update.direction,
+                route: update.route,
+                origin: .response(path: path)))
+    }
+
     /// `GET /api/v1/snapshot`: one consistent cut with its cursor.
     public func snapshot() async throws(BotAPIError) -> Snapshot {
         try await call { client in
             switch try await client.getSnapshot(headers: .init(superBotProtocolVersion: version.rawValue)) {
-            case .ok(let ok): return try ok.body.json
+            case .ok(let ok):
+                let snapshot = try ok.body.json
+                try refuseOtherVersion(snapshot.protocolVersion, "/api/v1/snapshot")
+                return snapshot
             case .unauthorized(let answer): throw BotAPIError.unauthorized(message: try answer.body.json.error)
             case .upgradeRequired(let answer): throw try updateRequired(answer, "/api/v1/snapshot")
             case .undocumented(let status, _): throw BotAPIError.unexpectedStatus(status)

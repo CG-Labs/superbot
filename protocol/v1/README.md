@@ -14,6 +14,8 @@ This is Phase 1 slice R1 of the [product plan](../../docs/product-plan.md). botd
 | `fixtures/fixture.schema.json` | The shape of a trace. |
 | `codegen/typescript/` | Pinned TypeScript codegen. Output is committed in `generated/typescript/`. |
 | `codegen/swift/` | A SwiftPM package, `SuperBotProtocol`, that generates Swift types and a client at build time. |
+| `conformance.json` | Every fixture, and what each runtime (Rust, Swift, TypeScript) must do with each negative trace. |
+| `check.sh` | The whole contract gate in one command: drift, every fixture in all three runtimes, and parity. |
 
 ## The rules in brief
 
@@ -43,6 +45,20 @@ This is Phase 1 slice R1 of the [product plan](../../docs/product-plan.md). botd
 
 ## Checks
 
+One command runs the contract gate the way CI's `protocol` workflow does (Phase 1 slice C2, [ADR 0368](../../docs/adr/0368-protocol-contract-gate.md)). It needs cargo, Node 20 or later and Swift 6.2 or later:
+
+```sh
+protocol/v1/check.sh                # or --skip-swift, which skips the parity check too
+```
+
+1. **Drift.** `npm run check` fails if the committed TypeScript types differ from what `openapi.yaml` generates, and prints the command that regenerates them. `server/tests/protocol_contracts.rs` checks the Swift package's inputs: its `openapi.yaml` is a symlink to this one, the generator and runtime are pinned `exact:`, every Apple package resolves them (and their dependencies) at the same versions and revisions, and every runtime names `info.version`.
+2. **Fixtures.** Every canonical and negative trace replays through Rust (`server/tests/protocol_v1.rs`), Swift (`SuperBotProtocol`'s decoding test and `apps/apple`'s `BotAPI` replay, in six wire styles) and TypeScript (`apps/client`'s protocol client, in five wire forms).
+3. **Parity.** `conformance.json` lists every fixture. Rust refuses each negative trace with the check it names. Swift and TypeScript, which see one window, either refuse it with the text the manifest gives, or, when it says `"unseen"`, must replay it clean; both clients get the same verdict. Each suite checks the manifest against this folder and writes what it covered to `$SUPERBOT_CONFORMANCE_DIR`, and `cargo test --test protocol_contracts -- --ignored` fails if any runtime missed a fixture or reached another outcome.
+
+So a new fixture fails every runtime's suite until `conformance.json` lists it with a verdict for each.
+
+Rust alone:
+
 ```sh
 cargo test --test protocol_v1
 ```
@@ -68,7 +84,7 @@ npm run generate   # rewrites generated/typescript/schema.d.ts and type-checks i
 npm run check      # fails if the committed types drift from openapi.yaml
 ```
 
-Swift (Swift 6, macOS or Linux):
+Swift (Swift 6.2 or later, macOS or Linux):
 
 ```sh
 cd protocol/v1/codegen/swift
@@ -79,4 +95,4 @@ Apps depend on the `SuperBotProtocol` package; it generates from the same `opena
 
 ## Changing the contract
 
-Clients must match the Protocol Version exactly (Q21), so every change to the contract bumps `info.version`. Additive changes stay in this folder as 1.x; breaking ones start `protocol/v2/`. Only `GET /api/protocol`'s response must stay readable by every client ever shipped: it only gains optional fields. Update the fixtures, regenerate the TypeScript types and run both checks in the same PR.
+Clients must match the Protocol Version exactly (Q21), so every change to the contract bumps `info.version`. Additive changes stay in this folder as 1.x; breaking ones start `protocol/v2/`. Only `GET /api/protocol`'s response must stay readable by every client ever shipped: it only gains optional fields. Update the fixtures and `conformance.json`, regenerate the TypeScript types and run `protocol/v1/check.sh` in the same PR.

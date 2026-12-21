@@ -5,7 +5,7 @@
   "license": "MIT",
   "scripts": {
     "generate": "openapi-typescript ../../openapi.yaml --root-types --root-types-no-schema-prefix --output ../../generated/typescript/schema.d.ts && tsc --project tsconfig.json",
-    "check": "openapi-typescript ../../openapi.yaml --root-types --root-types-no-schema-prefix --output ../../generated/typescript/schema.d.ts --check && tsc --project tsconfig.json"
+    "check": "openapi-typescript ../../openapi.yaml --root-types --root-types-no-schema-prefix --output ../../generated/typescript/schema.d.ts --check || (echo 'protocol/v1/generated/typescript/schema.d.ts has drifted from openapi.yaml. Regenerate and commit it: cd protocol/v1/codegen/typescript && npm ci && npm run generate' >&2; exit 1) && tsc --project tsconfig.json"
   },
   "devDependencies": {
     "openapi-typescript": "7.13.0",
