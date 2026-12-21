@@ -1,0 +1,194 @@
+name: candidate-gate
+
+# C4, the candidate gate (ADR 0392): one evidence bundle per build that says whether the commit
+# is a Phase 1 release candidate as far as CI can tell. It runs C2 (protocol.yml) and C3
+# (entra-checkpoint.yml) as they are, then botd's M1 to M5 and Daily Briefing tests, the enable
+# and rollback rehearsal on the internal cohort, apps/client for Windows and the web, and
+# apps/apple's packages for iPhone, iPad and Mac. `bundle` checks every result against
+# protocol/checkpoints/candidate.json and keeps candidate.json and candidate.md for 90 days.
+# It uses no real Entra, Microsoft 365, APNs or production secret: every outside service is
+# in memory. Pull requests run it only when the gate itself changes; every v* tag runs it,
+# and so can anyone, on any ref, from the Actions tab. docs/ops/candidate-gate.md is the
+# runbook, with the sign-off CI can't do.
+on:
+  push:
+    branches: [main]
+    # Path filters don't apply to tag pushes, so every v* tag runs the gate.
+    tags: ['v*']
+    paths:
+      - 'protocol/checkpoints/**'
+      - 'protocol/v1/check.sh'
+      - 'server/src/candidate_http_tests.rs'
+      - 'docs/adr/0392-candidate-gate.md'
+      - 'docs/ops/candidate-gate.md'
+      - '.github/workflows/candidate-gate.yml'
+      - '.github/workflows/protocol.yml'
+      - '.github/workflows/entra-checkpoint.yml'
+  pull_request:
+    paths:
+      - 'protocol/checkpoints/**'
+      - 'protocol/v1/check.sh'
+      - 'server/src/candidate_http_tests.rs'
+      - 'docs/adr/0392-candidate-gate.md'
+      - 'docs/ops/candidate-gate.md'
+      - '.github/workflows/candidate-gate.yml'
+      - '.github/workflows/protocol.yml'
+      - '.github/workflows/entra-checkpoint.yml'
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: candidate-gate-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # C2: every fixture through Rust, Swift and TypeScript; its conformance reports feed parity.
+  contracts:
+    uses: ./.github/workflows/protocol.yml
+
+  # C3: the Entra checkpoint; its report.json feeds the bundle.
+  entra:
+    uses: ./.github/workflows/entra-checkpoint.yml
+
+  server:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build botd's tests
+        run: |
+          bin="$(protocol/checkpoints/candidate.sh bin)"
+          mkdir -p "$RUNNER_TEMP/bin"
+          cp "$bin" "$RUNNER_TEMP/bin/botd-tests"
+      - name: botd's M1 to M5 and Daily Briefing tests
+        run: protocol/checkpoints/candidate.sh --bin "$RUNNER_TEMP/bin/botd-tests" --out "$RUNNER_TEMP/c4" server
+      - name: Enable and rollback rehearsal
+        if: success() || failure()
+        run: protocol/checkpoints/candidate.sh --bin "$RUNNER_TEMP/bin/botd-tests" --out "$RUNNER_TEMP/c4" rehearsal
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: candidate-gate-bin
+          path: ${{ runner.temp }}/bin
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: candidate-results-server
+          path: ${{ runner.temp }}/c4/results
+          if-no-files-found: error
+          retention-days: 7
+
+  # Windows (Electron's main process and renderer) and the web: apps/client.
+  windows-web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: apps/client/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: apps/client
+      - name: apps/client's protocol tests and Electron's main process
+        run: protocol/checkpoints/candidate.sh --out "$RUNNER_TEMP/c4" client
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: candidate-results-windows-web
+          path: ${{ runner.temp }}/c4/results
+          if-no-files-found: error
+          retention-days: 7
+
+  # iPhone, iPad and Mac: apps/apple's packages on Linux.
+  apple:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    container:
+      image: swift:6.2.4-noble@sha256:0c3cb5ee1d26d362bed002529027e9eda5389bd67319a2bb0734ede78be6e122
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: swift --version
+      - name: apps/apple's packages
+        run: protocol/checkpoints/candidate.sh --out c4 apple
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: candidate-results-apple
+          path: c4/results
+          if-no-files-found: error
+          retention-days: 7
+
+  # Runs whatever came before, so a failed suite still leaves a bundle that names it.
+  bundle:
+    needs: [contracts, entra, server, windows-web, apple]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        continue-on-error: true
+        with:
+          name: candidate-gate-bin
+          path: ${{ runner.temp }}/bin
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        continue-on-error: true
+        with:
+          pattern: candidate-results-*
+          path: ${{ runner.temp }}/c4/results
+          merge-multiple: true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        continue-on-error: true
+        with:
+          pattern: conformance-*
+          path: ${{ runner.temp }}/c4/c2
+          merge-multiple: true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        continue-on-error: true
+        with:
+          name: entra-checkpoint-evidence
+          path: ${{ runner.temp }}/c4/c3
+      - name: Find botd's tests
+        run: |
+          if [ -f "$RUNNER_TEMP/bin/botd-tests" ]; then
+            chmod +x "$RUNNER_TEMP/bin/botd-tests"
+          else
+            mkdir -p "$RUNNER_TEMP/bin"
+            cp "$(protocol/checkpoints/candidate.sh bin)" "$RUNNER_TEMP/bin/botd-tests"
+          fi
+      - name: C2 parity
+        if: success() || failure()
+        run: protocol/checkpoints/candidate.sh --bin "$RUNNER_TEMP/bin/botd-tests" --out "$RUNNER_TEMP/c4" parity
+      - name: The candidate evidence bundle
+        if: success() || failure()
+        run: protocol/checkpoints/candidate.sh --bin "$RUNNER_TEMP/bin/botd-tests" --out "$RUNNER_TEMP/c4" bundle
+      - name: Keep the bundle
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: candidate-evidence
+          path: |
+            ${{ runner.temp }}/c4/candidate.json
+            ${{ runner.temp }}/c4/candidate.md
+            ${{ runner.temp }}/c4/results
+            ${{ runner.temp }}/c4/c3/report.json
+          if-no-files-found: error
+          retention-days: 90
