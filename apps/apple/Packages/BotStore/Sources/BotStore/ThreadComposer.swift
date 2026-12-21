@@ -48,12 +48,15 @@ public struct SendIntent: Hashable, Sendable, Codable {
     }
 }
 
-/// A `read.advance` waiting for a live connection. One per thread: a newer read replaces it.
+/// A `read.advance` waiting for a live connection, then for the mirror's marker to reach it.
+/// One per thread: a newer read replaces it.
 public struct PendingRead: Hashable, Sendable, Codable {
     public let commandID: String
     public let threadID: String
     public let messageID: String
     public let seq: UInt64
+    /// botd committed it. Kept until the marker shows it, so no window asks for less meanwhile.
+    public internal(set) var committed = false
 
     public var command: Command {
         .readAdvance(id: commandID, threadID: threadID, messageID: messageID, seq: seq)
@@ -189,9 +192,8 @@ public struct ThreadComposer: Hashable, Sendable, Codable {
     /// something to save and nothing holds it back.
     public mutating func nextSave(id: String) -> SaveIntent? {
         if let saving { return saving }
-        guard conflict == nil, unsettledSend == nil, notice == nil, text != savedText, DraftText.fits(text) else {
-            return nil
-        }
+        if case .refused = notice { return nil }
+        guard conflict == nil, unsettledSend == nil, text != savedText, DraftText.fits(text) else { return nil }
         saving = SaveIntent(commandID: id, threadID: threadID, baseRev: base, text: text)
         return saving
     }
@@ -423,9 +425,21 @@ public struct Outbox: Hashable, Sendable, Codable {
         return read
     }
 
-    /// The read is done (committed, a no-op, or refused): forget it unless a newer one replaced it.
-    public mutating func settleRead(_ commandID: String) {
+    /// botd committed the read (or found it covered already). Kept until the marker shows it.
+    public mutating func readCommitted(_ commandID: String) {
+        for (threadID, read) in reads where read.commandID == commandID {
+            reads[threadID]?.committed = true
+        }
+    }
+
+    /// botd refused the read: forget it unless a newer one replaced it.
+    public mutating func dropRead(_ commandID: String) {
         reads = reads.filter { $0.value.commandID != commandID }
+    }
+
+    /// The reads still to send.
+    public var unsentReads: [PendingRead] {
+        reads.values.filter { !$0.committed }
     }
 
     /// Brings every composer up to date with the mirror: newer Drafts, landed messages, and

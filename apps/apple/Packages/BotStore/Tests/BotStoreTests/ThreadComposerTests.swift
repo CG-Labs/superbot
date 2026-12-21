@@ -302,9 +302,15 @@ struct OutboxReadTests {
         let queuedNewer = outbox.queueRead(threadID: "th_b", messageID: "msg_b3", seq: 82, marker: 76, id: "cmd_read_0004")
         let newer = try #require(queuedNewer)
         #expect(outbox.reads["th_b"] == newer)
-        outbox.settleRead(read.commandID)
+        outbox.dropRead(read.commandID)
         #expect(outbox.reads["th_b"] == newer)
-        outbox.settleRead(newer.commandID)
+
+        // Committed, it still covers older reads until the marker shows it.
+        outbox.readCommitted(newer.commandID)
+        #expect(outbox.unsentReads.isEmpty)
+        let late = outbox.queueRead(threadID: "th_b", messageID: "msg_b2", seq: 80, marker: 76, id: "cmd_read_0005")
+        #expect(late == nil)
+        outbox.dropRead(newer.commandID)
         #expect(outbox.reads.isEmpty)
     }
 
