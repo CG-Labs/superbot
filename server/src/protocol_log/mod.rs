@@ -43,6 +43,12 @@ fn changed() {
     CHANGED.send_modify(|n| *n = n.wrapping_add(1));
 }
 
+/// Wakes open streams for a change that is not a commit, such as a provisional reply that
+/// grew (ADR 0376). Call it after the write's transaction commits.
+pub fn wake() {
+    changed();
+}
+
 
 /// Creates or upgrades the log's tables on this connection's database (`schema`).
 pub fn install(c: &Connection) -> rusqlite::Result<()> {
@@ -189,6 +195,12 @@ impl Ctx<'_> {
 /// `submit`, `settle` or `append` closure), where no other writer can take it first.
 pub fn next_seq(c: &Connection, scope: &Scope, at: i64) -> rusqlite::Result<u64> {
     Ok(ensure(c, scope, at)?.head + 1)
+}
+
+/// The epoch and sequence the next commit to `scope` will take, inside a write transaction.
+pub fn next_position(c: &Connection, scope: &Scope, at: i64) -> rusqlite::Result<(String, u64)> {
+    let p = ensure(c, scope, at)?;
+    Ok((p.epoch, p.head + 1))
 }
 
 /// The HTTP answer to a command.
@@ -707,6 +719,15 @@ where
 
 /// Up to `limit` commits strictly after `cursor`, or why the cursor can't be resumed.
 pub fn events_after(c: &Connection, scope: &Scope, cursor: &str, limit: usize) -> Result<std::result::Result<Page, Resnapshot>> {
+    Ok(events_after_with(c, scope, cursor, limit, |_, _| Ok(()))?.map(|(page, ())| page))
+}
+
+/// `events_after`, with `read` run on the page in the same consistent cut: what the stream
+/// sends beside the commits, such as streaming replies' text (ADR 0376).
+pub fn events_after_with<T, F>(c: &Connection, scope: &Scope, cursor: &str, limit: usize, read: F) -> Result<std::result::Result<(Page, T), Resnapshot>>
+where
+    F: FnOnce(&Connection, &Page) -> rusqlite::Result<T>,
+{
     let Some(cur) = cursor::decode(cursor) else {
         return Ok(Err(Resnapshot::CursorInvalid));
     };
@@ -750,9 +771,10 @@ pub fn events_after(c: &Connection, scope: &Scope, cursor: &str, limit: usize) -
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?
     };
-    let head = head_of(scope, &p);
+    let page = Page { events, head: head_of(scope, &p) };
+    let extra = read(&tx, &page)?;
     tx.commit()?;
-    Ok(Ok(Page { events, head }))
+    Ok(Ok((page, extra)))
 }
 
 /// Ends the partition's epoch and starts a new one at sequence 0, dropping the old

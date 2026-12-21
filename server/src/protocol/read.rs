@@ -9,9 +9,9 @@
 //! that set the marker. SQLite refuses any write that would move a marker back or point it
 //! at a message the Account can't see, so no path can regress one.
 //!
-//! Counts come from a per-Account index of committed messages. The slice that commits a
-//! message to an Account's stream (R7) calls [`index`] in the same transaction and commits
-//! the change it returns beside `message.created`; until then tests commit messages this way.
+//! Counts come from a per-Account index of committed messages. Chat (R7, ADR 0376) calls
+//! [`index`] in the transaction that commits a message to an Account's stream and commits
+//! the change it returns beside `message.created`.
 
 use crate::protocol_log::{Abort, Append, Ctx, Decision, Scope, is_id};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -218,7 +218,6 @@ fn unread_change(unread: Value) -> Value {
 /// it, and returns the `unread.updated` change to commit beside it when the counts moved.
 /// Call it inside the log transaction that commits the message to `scope`. It counts when
 /// it is final and incoming: a Bot's, or a person's from another Account.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn index(c: &Connection, scope: &Scope, message: &Value) -> Result<Option<Value>, Abort> {
     let text = |k: &str| message.get(k).and_then(Value::as_str);
     let (Some(id), Some(thread), Some(bot), Some(seq)) = (text("id"), text("threadId"), text("botId"), text("seq").and_then(counter)) else {

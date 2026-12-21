@@ -4,10 +4,12 @@
 //! (ADR 0366, Q20) are in [`cohort`]. Sign-in for Window Clients
 //! (`/api/auth/session*`, ADR 0367) is mounted here too, outside the gate, and v1 writes on
 //! the session cookie need its CSRF token. Snapshots and the event stream (ADR 0369) are in
-//! [`replay`]; commands and their lookup in [`commands`], with Read Markers (ADR 0377) in
-//! [`read`] and cards with Q8's first-decision-wins arbitration (ADR 0378) in [`decisions`].
+//! [`replay`]; commands and their lookup in [`commands`], with chat (ADR 0376) in [`chat`],
+//! Read Markers (ADR 0377) in [`read`] and cards with Q8's first-decision-wins arbitration
+//! (ADR 0378) in [`decisions`].
 
 pub mod apns;
+pub mod chat;
 pub mod cohort;
 pub mod commands;
 pub mod csrf;
@@ -189,7 +191,7 @@ pub fn routes(app: AppState) -> Router<AppState> {
         .route("/v1/snapshot", get(replay::snapshot))
         .route("/v1/history", get(off))
         .route("/v1/events", get(replay::events))
-        .route("/v1/replies/{reply_id}", get(off))
+        .route("/v1/replies/{reply_id}", get(chat::reply))
         .route("/v1/commands", post(commands::submit))
         .route("/v1/commands/{command_id}", get(commands::lookup))
         .route("/v1/cards/{card_id}/challenges", post(decisions::challenge))
@@ -251,6 +253,8 @@ async fn not_found() -> Response {
 
 #[cfg(test)]
 mod apns_http_tests;
+#[cfg(test)]
+mod chat_http_tests;
 #[cfg(test)]
 mod cohort_http_tests;
 #[cfg(test)]

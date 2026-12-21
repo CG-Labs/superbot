@@ -3,7 +3,7 @@
 //! every `410 resnapshot_required`, who may read a mirror, and the M5 and Q21 traces.
 
 use super::Version;
-use crate::protocol_log::{self as log, Append, EntityRef, EpochEnd, Scope};
+use crate::protocol_log::{self as log, Append, EpochEnd, Scope};
 use crate::rbac::Role;
 use crate::tests::{call, call_with, serve_app};
 use crate::users_http_tests::{parse, signed_in, user_with};
@@ -465,6 +465,11 @@ impl Names {
         self.fixture.insert(real.into(), fixture.into());
     }
 
+    /// Names `real` as the fixture does where the fixture reuses the name on another Server.
+    pub(super) fn alias(&mut self, fixture: &str, real: &str) {
+        self.fixture.insert(real.into(), fixture.into());
+    }
+
     pub(super) fn real<'a>(&'a self, fixture: &'a str) -> &'a str {
         self.real.get(fixture).map_or(fixture, String::as_str)
     }
@@ -509,10 +514,17 @@ async fn check_snapshot(w: &Window, names: &mut Names, want: &Value, note: &str)
     assert_eq!(keys(&got), keys(want), "{note}");
 }
 
-/// Replays `protocol/v1/fixtures/m5-isolation.json` on two real Servers. Snapshots, streams
-/// and command lookup go through the real router; `message.send`, still off there (it
-/// answers 501 past the gate), commits the trace's envelopes through the ordered log with the
-/// trace's command IDs.
+/// `v` without its wall-clock times, which the trace fixes and botd takes from its clock.
+pub(super) fn untimed(v: &Value) -> Value {
+    match v {
+        Value::Array(a) => a.iter().map(untimed).collect(),
+        Value::Object(o) => o.iter().filter(|(k, _)| !matches!(k.as_str(), "at" | "createdAt" | "updatedAt" | "startedAt" | "endedAt")).map(|(k, x)| (k.clone(), untimed(x))).collect::<serde_json::Map<_, _>>().into(),
+        _ => v.clone(),
+    }
+}
+
+/// Replays `protocol/v1/fixtures/m5-isolation.json` on two real Servers, all through the
+/// real router. The threads and Drafts the trace starts with are seeded first.
 #[tokio::test]
 async fn m5_replays() {
     let trace: Value = serde_json::from_str(M5).unwrap();
@@ -532,6 +544,13 @@ async fn m5_replays() {
             None => person(*port, app, admin, account).await,
         };
         windows.insert(name.clone(), Window { port: *port, app: app.clone(), auth, scope: scope_of(app, account), pending: None, open: None });
+    }
+    // The team thread on alpha is Alice's and Bob's; on beta Alice shares it with Carol,
+    // who has no window. Each of Alice's Drafts is at revision 1.
+    for (server, members) in [("srv_alpha", ["acct_alice", "acct_bob"]), ("srv_beta", ["acct_alice", "acct_carol"])] {
+        let app = &servers[server].1;
+        app.db.with_conn(|c| crate::protocol_chat::open_thread(c, server, AT, "th_team", "bot_team", "Team", &members)).unwrap();
+        app.db.with_conn(|c| crate::protocol_chat::put_draft(c, server, "acct_alice", "th_team", 1, "Shipping today", AT)).unwrap();
     }
     let mut names = Names::default();
     let steps = trace["steps"].as_array().unwrap();
@@ -561,7 +580,7 @@ async fn m5_replays() {
                     assert_eq!(got["id"], w.scope.cursor(names.real(want["data"]["epoch"].as_str().unwrap()), seq), "{note}");
                     names.bind(want["id"].as_str().unwrap(), got["id"].as_str().unwrap());
                 }
-                assert_eq!(&names.as_fixture(&got), want, "{note}");
+                assert_eq!(untimed(&names.as_fixture(&got)), untimed(want), "{note}");
             }
             if matches!(sse.last().unwrap()["event"].as_str(), Some("reset" | "update_required")) {
                 w.open.take().unwrap().ends().await;
@@ -588,26 +607,21 @@ async fn m5_replays() {
                 }
             }
             ("POST", "/api/v1/commands") => {
-                let body = &req["body"];
-                assert_eq!(call_with(w.port, method, path, &w.auth, V1, &body.to_string()).await.0, 501, "{note}: commands are still off past the gate");
                 // The commits this command makes are the trace's next records on this Server.
                 let server = &trace["windows"][name]["server"];
-                let mut appends = Vec::new();
-                let mut at = AT;
                 for later in steps[i + 1..].iter().take_while(|s| s.get("sse").is_some_and(|r| r[0]["event"] == "commit")) {
                     let other = later["window"].as_str().unwrap();
                     assert_eq!(&trace["windows"][other]["server"], server);
-                    let data = &later["sse"][0]["data"];
-                    at = data["at"].as_i64().unwrap();
-                    let scope = windows[other].scope.clone();
-                    assert_eq!(head(&windows[other].app, &scope).seq + 1, data["seq"].as_str().unwrap().parse::<u64>().unwrap(), "{note}");
-                    appends.push(Append { scope, changes: data["changes"].as_array().unwrap().clone() });
+                    let seq: u64 = later["sse"][0]["data"]["seq"].as_str().unwrap().parse().unwrap();
+                    assert_eq!(head(&windows[other].app, &windows[other].scope).seq + 1, seq, "{note}");
                 }
                 let w = &windows[name];
-                let e = &want["body"]["entity"];
-                let entity = EntityRef { kind: e["kind"].as_str().unwrap().into(), id: e["id"].as_str().unwrap().into(), rev: e["rev"].as_str().unwrap().parse().unwrap() };
-                let answer = w.app.db.with_conn(|c| log::submit(c, &w.scope, body, at, |_| Ok(log::Decision::Commit { appends, entity: Some(entity), decision_id: None }))).unwrap();
-                assert_eq!((answer.status, names.as_fixture(&answer.body)), (status, want["body"].clone()), "{note}");
+                let (code, _, got) = call_with(w.port, method, path, &w.auth, V1, &req["body"].to_string()).await;
+                let got = parse(&got);
+                if code == 200 {
+                    names.alias(want["body"]["entity"]["id"].as_str().unwrap(), got["entity"]["id"].as_str().unwrap());
+                }
+                assert_eq!((code, names.as_fixture(&got)), (status, want["body"].clone()), "{note}");
             }
             _ => {
                 let (code, _, got) = call_with(w.port, method, path, &w.auth, V1, "").await;
