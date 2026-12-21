@@ -8,6 +8,8 @@ import Observation
 @MainActor @Observable
 public final class ConnectionBoard {
     private var gates: [Partition: SyncGate] = [:]
+    /// Phases reported by a running ``MirrorSync``, which owns its gate.
+    private var phases: [Partition: SyncPhase] = [:]
 
     public init() {}
 
@@ -21,8 +23,18 @@ public final class ConnectionBoard {
         gates[partition] = gate
     }
 
+    /// Shows the phase a running sync reports.
+    public func show(_ phase: SyncPhase, for partition: Partition) {
+        phases[partition] = phase
+    }
+
+    public func phase(for partition: Partition) -> SyncPhase {
+        phases[partition] ?? gate(for: partition).phase
+    }
+
     public func forget(_ partition: Partition) {
         gates[partition] = nil
+        phases[partition] = nil
     }
 }
 

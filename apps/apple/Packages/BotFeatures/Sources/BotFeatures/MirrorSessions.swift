@@ -14,14 +14,21 @@ extension MirrorScope {
     }
 }
 
-/// Wires Session Mirrors to the app's sessions (ADR 0382).
+/// Wires Session Mirrors and Outboxes to the app's sessions (ADRs 0382 and 0388).
 public enum MirrorSessions {
-    /// A hub whose streams use each partition's session, whose mirrors are deleted with every
-    /// sign-out, and whose streams stop when the app locks and restart on unlock.
+    /// A hub whose streams and commands use each partition's session, whose mirrors and unsynced
+    /// drafts are deleted with every sign-out, and whose streams stop when the app locks and
+    /// restart on unlock. The app keeps the outbox in
+    /// `FileMirrorPersistence.applicationSupport("Outbox")`, beside the mirrors.
     public static func hub(
-        store: MirrorStore, manager: SessionManager, clientBuild: String? = nil, policy: RetryPolicy = .standard
+        store: MirrorStore,
+        outbox: OutboxStore = OutboxStore(persistence: InMemoryMirrorPersistence()),
+        manager: SessionManager,
+        clientBuild: String? = nil,
+        policy: RetryPolicy = .standard,
+        composerPolicy: ComposerSync.Policy = .standard
     ) async -> MirrorHub {
-        let hub = MirrorHub(store: store, policy: policy) { partition in
+        let hub = MirrorHub(store: store, outbox: outbox, policy: policy, composerPolicy: composerPolicy) { partition in
             try await manager.session(for: partition).client(clientBuild: clientBuild)
         }
         await manager.addPurgeHook { [weak hub] scope in
