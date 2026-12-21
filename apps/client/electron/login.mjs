@@ -100,14 +100,13 @@ export function readExchange(body) {
   };
 }
 
-async function errorMessage(res) {
-  try {
-    const body = await res.json();
-    const msg = typeof body?.error === "string" ? body.error : null;
-    return msg && msg.length <= 200 ? msg : null;
-  } catch {
-    return null;
-  }
+/** Fixed messages by status: botd's own text could echo what was sent, so none of it reaches the page. */
+function refusal(status) {
+  if (status === 401) return new SignInError("That sign-in expired or was already used. Sign in again.", "unauthorized");
+  if (status === 400) return new SignInError("The server couldn't use that sign-in request. Try again.", "invalid_request");
+  if (status === 403) return new SignInError("The server refused the sign-in.", "forbidden");
+  if (status >= 500) return new SignInError("The server couldn't finish signing in. Try again later.", "server_error");
+  return new SignInError("The server refused the sign-in. Sign in again.", "refused");
 }
 
 /** Trades the one-use code once. Errors never carry the code, verifier or token. */
@@ -127,7 +126,7 @@ export async function exchangeCode(base, { code, verifier, redirectUri, state, l
     throw new SignInError("Couldn't reach the server to finish signing in.", "network");
   }
   if (res.status === 429) throw new SignInError("Too many failed sign-ins. Try again later.", "rate_limited");
-  if (!res.ok) throw new SignInError((await errorMessage(res)) ?? "The server refused the sign-in. Sign in again.", res.status === 401 ? "unauthorized" : "refused");
+  if (!res.ok) throw refusal(res.status);
   let parsed;
   try {
     parsed = readExchange(await res.json());

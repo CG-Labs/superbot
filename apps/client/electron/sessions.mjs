@@ -92,7 +92,14 @@ export function createVault({ store, fetch, now = Date.now }) {
         const entry = { serverId: sid, server: base, accountId: account.id, name: account.name, email: account.email, sessionId: session.id, expiresAt: session.expiresAt, addedAt: now() };
         index.accounts = [...index.accounts.filter((a) => !same(a, entry)), entry];
         index.active = { serverId: sid, accountId: account.id };
-        await save(index);
+        try {
+          await save(index);
+        } catch (e) {
+          // Put the account back as it was; the caller revokes the new token.
+          if (previous) await store.set(key, previous);
+          else await store.delete(key);
+          throw e;
+        }
         if (previous && previous !== token) await revokeSession(base, previous, { fetch });
         return view(index, true);
       }),
@@ -124,7 +131,11 @@ export function createVault({ store, fetch, now = Date.now }) {
         return view(index, true);
       }),
 
-    /** Ends one account's session at its Server and removes every local trace of it. */
+    /**
+     * Ends one account's session at its Server and removes every local trace of it. The
+     * index goes first, so a failed write leaves the account as it was; the token is held
+     * until its revocation has been tried.
+     */
     signOut: ({ serverId: sid, accountId }) =>
       serial(async () => {
         const index = await load();
@@ -132,7 +143,6 @@ export function createVault({ store, fetch, now = Date.now }) {
         const entry = index.accounts.find((a) => same(a, target));
         const key = secretKey(sid, accountId);
         const token = await store.get(key);
-        await store.delete(key);
         index.accounts = index.accounts.filter((a) => !same(a, target));
         if (same(index.active, target)) {
           const next = index.accounts.at(-1);
@@ -140,6 +150,7 @@ export function createVault({ store, fetch, now = Date.now }) {
         }
         await save(index);
         if (entry && token) await revokeSession(entry.server, token, { fetch });
+        await store.delete(key);
         return view(index, true);
       }),
 
@@ -224,18 +235,22 @@ export function sessionActions({ vault, openExternal, fetch, signIn = runSignIn,
   return {
     status: guard(() => vault.status()),
     signIn: guard(async (request) => {
-      const current = await vault.status();
-      if (current.locked) throw new SessionError("Unlock SuperBot first.", "locked");
-      await vault.ensureAvailable();
+      // Registered before any await, so a cancel, lock or purge from now on reaches it.
       pending?.abort();
       const controller = new AbortController();
       pending = controller;
+      const cancelled = () => new SessionError("The sign-in was cancelled.", "cancelled");
       try {
+        const current = await vault.status();
+        if (current.locked) throw new SessionError("Unlock SuperBot first.", "locked");
+        await vault.ensureAvailable();
+        if (controller.signal.aborted) throw cancelled();
         const result = await signIn(request, { openExternal, fetch, signal: controller.signal, ...(listen ? { listen } : {}) });
         try {
+          if (controller.signal.aborted) throw cancelled();
           return await vault.add(result);
         } catch (e) {
-          // Locked meanwhile, or the store failed: don't leave a live session nobody holds.
+          // Cancelled, locked meanwhile, or the store failed: don't leave a live session nobody holds.
           await revokeSession(result.base, result.token, { fetch });
           throw e;
         }

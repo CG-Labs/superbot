@@ -101,6 +101,16 @@ describe("the exchange", () => {
     assert.deepEqual(JSON.parse(requests[0].init.body), { code, codeVerifier: "v".repeat(43), redirectUri: "http://127.0.0.1:1/superbot/auth", state: "s".repeat(43), client: "windows" });
   });
 
+  it("never passes botd's own error text on, which could echo what was sent", async () => {
+    const code = `sbh_${"e".repeat(64)}`;
+    for (const status of [400, 401, 403, 409, 500]) {
+      const fetch = async () => new Response(JSON.stringify({ error: `bad code ${code}` }), { status });
+      const err = await exchangeCode("https://b.test", { code, verifier: "v".repeat(43), redirectUri: "r", state: "s" }, { fetch }).catch((e) => e);
+      assert.ok(err instanceof SignInError, String(status));
+      assert.ok(!err.message.includes(code) && !err.message.includes("bad code"), String(status));
+    }
+  });
+
   it("names rate limits, network failures and answers that aren't a session", async () => {
     const args = { code: "sbh_x", verifier: "v", redirectUri: "r", state: "s" };
     const as = (status, body) => async () => new Response(JSON.stringify(body), { status });

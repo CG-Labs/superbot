@@ -8,7 +8,7 @@ import { fakeSafeStorage, standInBotd, standInBrowser } from "./testing.mjs";
 import { APP_ENTRY, APP_SCHEME, IPC, SECURE_WEB_PREFERENCES } from "./security.mjs";
 
 /** Just enough of Electron to watch what the app asks of it. */
-function fakeElectron({ fetch = async () => assert.fail("no network"), openExternal } = {}) {
+function fakeElectron({ fetch = async () => assert.fail("no network"), openExternal, primary = true } = {}) {
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), "superbot-desktop-"));
   const calls = [];
   const appListeners = {};
@@ -27,6 +27,15 @@ function fakeElectron({ fetch = async () => assert.fail("no network"), openExter
     }
     on(name, fn) {
       this.listeners[name] = fn;
+    }
+    isMinimized() {
+      return this.minimized === true;
+    }
+    restore() {
+      this.minimized = false;
+    }
+    focus() {
+      this.focused = true;
     }
     loadURL(url) {
       this.loaded = url;
@@ -49,6 +58,10 @@ function fakeElectron({ fetch = async () => assert.fail("no network"), openExter
         return Promise.resolve();
       },
       quit: () => calls.push("quit"),
+      requestSingleInstanceLock: () => {
+        calls.push("singleInstance");
+        return primary;
+      },
       getName: () => "SuperBot",
       getPath: (name) => {
         assert.equal(name, "userData");
@@ -94,10 +107,24 @@ const topFrame = { url: "app://superbot/", parent: null };
 describe("startDesktop", () => {
   it("forces the sandbox and registers the app scheme before ready", async () => {
     const { calls } = await start();
-    assert.equal(calls[0], "enableSandbox");
-    assert.equal(calls[1][0], "schemes");
-    assert.equal(calls[1][1][0].scheme, APP_SCHEME);
-    assert.equal(calls[1][1][0].privileges.secure, true);
+    assert.equal(calls[0], "singleInstance");
+    assert.equal(calls[1], "enableSandbox");
+    assert.equal(calls[2][0], "schemes");
+    assert.equal(calls[2][1][0].scheme, APP_SCHEME);
+    assert.equal(calls[2][1][0].privileges.secure, true);
+  });
+
+  it("runs one instance only, so two can't share the credential store", async () => {
+    const second = await start("win32", { primary: false });
+    assert.deepEqual(second.calls, ["singleInstance", "quit"]);
+    assert.equal(second.windows.length, 0);
+    assert.equal(second.handlers.size, 0);
+
+    const first = await start();
+    first.windows[0].minimized = true;
+    first.appListeners["second-instance"]();
+    assert.equal(first.windows[0].minimized, false);
+    assert.equal(first.windows[0].focused, true);
   });
 
   it("opens every window with the secure webPreferences and the app's origin", async () => {

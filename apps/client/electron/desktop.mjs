@@ -18,6 +18,11 @@ import { createVault, sessionActions } from "./sessions.mjs";
 export function startDesktop(electron, { dist, preload, platform = process.platform }) {
   const { app, BrowserWindow, ipcMain, net, protocol, safeStorage, shell } = electron;
 
+  // One instance only: two would share the credential store and overwrite each other's index.
+  if (!app.requestSingleInstanceLock()) {
+    app.quit();
+    return Promise.resolve();
+  }
   app.enableSandbox();
   protocol.registerSchemesAsPrivileged([PRIVILEGED_SCHEME]);
 
@@ -35,6 +40,13 @@ export function startDesktop(electron, { dist, preload, platform = process.platf
     void win.loadURL(APP_ENTRY);
     return win;
   }
+
+  app.on("second-instance", () => {
+    const [win] = BrowserWindow.getAllWindows();
+    if (!win) return;
+    if (win.isMinimized()) win.restore();
+    win.focus();
+  });
 
   app.on("window-all-closed", () => {
     if (platform !== "darwin") app.quit();

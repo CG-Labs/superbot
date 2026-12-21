@@ -98,6 +98,34 @@ describe("the session vault", () => {
     assert.deepEqual(revoked.map(([, auth]) => auth).sort(), [`Bearer ${tok(1)}`, `Bearer ${tok(2)}`]);
   });
 
+  it("puts an account back as it was when the index can't be saved", async () => {
+    const { store, revoked, vault } = setup();
+    await vault.add(signed(A, "alice", tok(1)));
+    const set = store.set;
+    store.set = async (key, value) => (key === INDEX_KEY ? Promise.reject(new Error("disk full")) : set(key, value));
+    await assert.rejects(vault.add(signed(A, "alice", tok(2))), /disk full/);
+    await assert.rejects(vault.add(signed(B, "bob", tok(3))), /disk full/);
+    store.set = set;
+    assert.equal(await store.get(secretKey(serverId(A), "alice")), tok(1));
+    assert.equal(await store.get(secretKey(serverId(B), "bob")), null);
+    assert.deepEqual(await vault.tokenFor(), { server: A, token: tok(1) });
+    assert.deepEqual(revoked, [], "the old session stays live and in use");
+  });
+
+  it("keeps the token and the account when signing out can't save the index", async () => {
+    const { store, revoked, vault } = setup();
+    await vault.add(signed(A, "alice", tok(1)));
+    const set = store.set;
+    store.set = async (key, value) => (key === INDEX_KEY ? Promise.reject(new Error("disk full")) : set(key, value));
+    await assert.rejects(vault.signOut({ serverId: serverId(A), accountId: "alice" }), /disk full/);
+    store.set = set;
+    assert.equal(await store.get(secretKey(serverId(A), "alice")), tok(1));
+    assert.equal((await vault.status()).accounts.length, 1);
+    assert.deepEqual(revoked, []);
+    await vault.signOut({ serverId: serverId(A), accountId: "alice" });
+    assert.deepEqual(revoked, [[`${A}/api/auth/session`, `Bearer ${tok(1)}`]]);
+  });
+
   it("drops index entries that don't hold together", async () => {
     const { store, vault } = setup();
     await store.set(INDEX_KEY, JSON.stringify({ locked: false, active: { serverId: "f".repeat(32), accountId: "x" }, accounts: [{ serverId: "f".repeat(32), server: A, accountId: "x" }, { serverId: serverId(A), server: "http://evil.test", accountId: "y" }] }));
@@ -152,7 +180,7 @@ describe("the session actions behind the bridge", () => {
     await assert.rejects(actions.signIn({ server: A, provider: "microsoft" }), (e) => e.code === "locked");
   });
 
-  it("revokes a new session it can't keep because the app was locked meanwhile", async () => {
+  it("revokes a new session when the app was locked meanwhile", async () => {
     const { vault, revoked } = setup();
     let actions;
     const signIn = async () => {
@@ -160,8 +188,34 @@ describe("the session actions behind the bridge", () => {
       return signed(A, "alice", tok(4));
     };
     actions = sessionActions({ vault, openExternal: () => {}, fetch: async (url, init) => revoked.push([url, init.headers.Authorization]), signIn });
-    await assert.rejects(actions.signIn({ server: A, provider: "microsoft" }), (e) => e.code === "locked");
+    await assert.rejects(actions.signIn({ server: A, provider: "microsoft" }), (e) => e.code === "cancelled");
     assert.deepEqual(revoked, [[`${A}/api/auth/session`, `Bearer ${tok(4)}`]]);
+    assert.deepEqual((await vault.status()).accounts, []);
+  });
+
+  it("honours a cancel or purge that comes before the browser opens", async () => {
+    for (const stop of ["cancelSignIn", "purge"]) {
+      const { vault } = setup();
+      let started = false;
+      const actions = sessionActions({ vault, openExternal: () => {}, fetch, signIn: async () => ((started = true), signed(A, "alice", tok(1))) });
+      const pending = actions.signIn({ server: A, provider: "microsoft" });
+      await actions[stop]();
+      await assert.rejects(pending, (e) => e.code === "cancelled", stop);
+      assert.equal(started, false, stop);
+      assert.deepEqual((await vault.status()).accounts, [], stop);
+    }
+  });
+
+  it("revokes and drops a session that arrives after a cancel", async () => {
+    const { vault, revoked } = setup();
+    let actions;
+    const signIn = async () => {
+      await actions.cancelSignIn();
+      return signed(A, "alice", tok(5));
+    };
+    actions = sessionActions({ vault, openExternal: () => {}, fetch: async (url, init) => revoked.push([url, init.headers.Authorization]), signIn });
+    await assert.rejects(actions.signIn({ server: A, provider: "microsoft" }), (e) => e.code === "cancelled");
+    assert.deepEqual(revoked, [[`${A}/api/auth/session`, `Bearer ${tok(5)}`]]);
     assert.deepEqual((await vault.status()).accounts, []);
   });
 
