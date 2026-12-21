@@ -31,7 +31,7 @@ pub async fn command(
         Ok(r) => r,
         Err(res) => return res,
     };
-    let Ok(body) = serde_json::from_slice::<Value>(&body) else {
+    let Ok(Json(body @ Value::Object(_))) = Json::<Value>::from_bytes(&body) else {
         return error(
             StatusCode::BAD_REQUEST,
             "invalid_request",

@@ -55,11 +55,7 @@ fn section(c: &Connection, account: &str, name: &str) -> Vec<Value> {
 
 fn clean(c: &Connection, accounts: &[&str]) {
     for a in accounts {
-        assert_eq!(
-            log::verify(c, &scope(a)).unwrap(),
-            Vec::<String>::new(),
-            "{a}"
-        );
+        assert_eq!(log::verify(c, &scope(a)).unwrap(), Vec::<String>::new());
     }
 }
 
