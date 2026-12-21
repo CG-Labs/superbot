@@ -691,3 +691,73 @@ async fn a_subject_that_grows_when_defanged_still_delivers() {
     let label = m["citations"][0]["label"].as_str().unwrap();
     assert!(label.chars().count() <= 500 && label.starts_with("[:]"), "{label}");
 }
+
+/// Disconnects Ana's inbox and connects it again as a new source, `at-ana-2`.
+fn reconnect(app: &App, fake: &Fake, user: &str) -> String {
+    app.db.with_conn(|c| c.execute("DELETE FROM source_accounts WHERE user_id = ?", [user])).unwrap();
+    let inbox = fake.inboxes.lock().unwrap().get("at-ana").cloned().unwrap();
+    fake.inboxes.lock().unwrap().insert("at-ana-2".into(), inbox);
+    source::connect_for_test_as(app, user, &format!("src_{user}_2"), "at-ana-2", "rt-ana-2", crate::db::now() + DAY)
+}
+
+#[tokio::test]
+async fn a_reconnect_during_the_read_never_posts_citations_to_the_old_connection() {
+    let w = world().await;
+    let ana = reader(&w, "ana", vec![mail("m-1", due() - HOUR, "Budget review", "Bo", "Numbers.", Some(LINK))]).await;
+    let (app, fake, id) = (w.app.clone(), w.fake.clone(), ana.id.clone());
+    *w.fake.during_read.lock().unwrap() = Some(Box::new(move || {
+        reconnect(&app, &fake, &id);
+    }));
+    let o = occurrence("occ_1", &ana.id, 1);
+    assert_eq!(brief(&w.app, &o).await, Outcome::Retry { reason: "source_changed".into(), after: None });
+    assert!(thread_messages(&w, &ana).await.is_empty() && deliveries(&w.app, &ana.id).is_empty());
+
+    // The retry reads the new connection, and its citations name it.
+    assert_eq!(brief(&w.app, &Occurrence { attempt: 2, ..o }).await, Outcome::Delivered);
+    let new = format!("src_{}_2", ana.id);
+    let r = thread_messages(&w, &ana).await[0]["citations"][0]["ref"].as_str().unwrap().to_string();
+    assert_eq!(source::open_ref(&ana.id, &r).unwrap().0, new);
+
+    // A follow-up read before a second reconnect is read again from the newest one.
+    let (app, id) = (w.app.clone(), ana.id.clone());
+    *w.fake.during_read.lock().unwrap() = Some(Box::new(move || {
+        app.db.with_conn(|c| c.execute("DELETE FROM source_accounts WHERE user_id = ?", [&id])).unwrap();
+        source::connect_for_test_as(&app, &id, &format!("src_{id}_3"), "at-ana", "rt-ana", crate::db::now() + DAY);
+    }));
+    send(&w, &ana, 1, "Anything about the budget?").await;
+    let a = answers(&w, &ana, 1).await;
+    assert!(a[0]["text"].as_str().unwrap().contains("Budget review"), "{}", a[0]["text"]);
+    let r = a[0]["citations"][0]["ref"].as_str().unwrap();
+    assert_eq!(source::open_ref(&ana.id, r).unwrap().0, format!("src_{}_3", ana.id));
+}
+
+#[tokio::test]
+async fn a_follow_up_another_server_holds_is_left_until_its_lease_runs_out() {
+    let app = crate::runner::test_app();
+    let fake = Arc::new(Fake::default());
+    let ana = briefed(&app, &fake, vec![mail("m-1", due() - HOUR, "Budget review", "Bo", "Numbers.", Some(LINK))]).await;
+    queue(&app, &ana, 1, "Anything about the budget?", crate::db::now());
+    // Another botd on this database claimed it and is still reading.
+    let run: String = app.db.with_conn(|c| c.query_row("SELECT id FROM protocol_chat_runs WHERE thread_id = ?", [thread_id(&ana)], |r| r.get(0))).unwrap();
+    let server = app.protocol.server_id(&app.db).to_string();
+    app.db.with_conn(|c| chat::commit(c, &server, &thread_id(&ana), crate::db::now(), vec![Op::Run { id: run.clone(), state: RunState::Running, waiting_reason: None }])).unwrap();
+    with(&app, |c| c.execute("INSERT INTO briefing_claims (run_id, user_id, owner, until) VALUES (?, ?, 'clm_other_server', ?)", params![run, ana, crate::db::now() + 700])).unwrap();
+
+    let reads = fake.requests().len();
+    let worker = tokio::spawn({
+        let (app, ana) = (app.clone(), ana.clone());
+        async move { answer_queued(&app, &ana).await }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(fake.requests().len(), reads, "no read while the other server's lease holds");
+    assert!(answered(&app, &ana)[0].2.is_none());
+
+    // Its lease runs out: that server is gone, and this one answers, once.
+    worker.await.unwrap().unwrap();
+    let got = answered(&app, &ana);
+    assert_eq!((got.len(), got[0].1.as_str()), (1, "succeeded"));
+    assert!(got[0].2.as_deref().unwrap().contains("Budget review"));
+    assert!(fake.requests().len() > reads);
+    let left: i64 = with(&app, |c| c.query_row("SELECT count(*) FROM briefing_claims", [], |r| r.get(0))).unwrap();
+    assert_eq!(left, 0);
+}

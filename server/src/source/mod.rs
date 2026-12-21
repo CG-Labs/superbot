@@ -162,8 +162,14 @@ pub fn erase(c: &Connection, user: &str) -> rusqlite::Result<()> {
 /// it in its own transaction (ADR 0384). Says nothing about the tokens: a read still refreshes
 /// or revokes them.
 pub fn connected_in(app: &App, c: &Connection, user: &str) -> rusqlite::Result<bool> {
+    Ok(current_in(app, c, user)?.is_some())
+}
+
+/// The ID of the person's connected Microsoft 365 inbox, read on `c`. A reconnect is a new
+/// ID, and refs sealed to the old one no longer resolve (ADR 0385 checks it before posting).
+pub fn current_in(app: &App, c: &Connection, user: &str) -> rusqlite::Result<Option<String>> {
     app.sources.install(c)?;
-    c.query_row("SELECT EXISTS (SELECT 1 FROM source_accounts WHERE provider = ? AND user_id = ?)", [PROVIDER, user], |r| r.get(0))
+    c.query_row("SELECT id FROM source_accounts WHERE provider = ? AND user_id = ?", [PROVIDER, user], |r| r.get(0)).optional()
 }
 
 /// Sealed values in the source tables, for the master key's rotation and recovery
@@ -979,7 +985,13 @@ pub fn open_ref(user: &str, reference: &str) -> Option<(String, String)> {
 /// Connects `user` to a Microsoft 365 inbox with these tokens, as a finished consent would.
 #[cfg(test)]
 pub fn connect_for_test(app: &App, user: &str, access: &str, refresh: &str, expires_at: i64) -> String {
-    let id = format!("src_{user}");
+    connect_for_test_as(app, user, &format!("src_{user}"), access, refresh, expires_at)
+}
+
+/// [`connect_for_test`] as source `id`: a reconnect is a new one.
+#[cfg(test)]
+pub fn connect_for_test_as(app: &App, user: &str, id: &str, access: &str, refresh: &str, expires_at: i64) -> String {
+    let id = id.to_string();
     let tokens = seal_tokens(&id, user, &Secret::new(access.to_string()), &Secret::new(refresh.to_string()));
     with(app, |c| {
         c.execute(

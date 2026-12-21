@@ -59,6 +59,14 @@ CREATE TABLE IF NOT EXISTS briefing_deliveries (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS briefing_deliveries_user ON briefing_deliveries(user_id, window_to);
+
+CREATE TABLE IF NOT EXISTS briefing_claims (
+  run_id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  owner TEXT NOT NULL,
+  until INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS briefing_claims_user ON briefing_claims(user_id);
 ";
 
 fn install(c: &Connection) -> rusqlite::Result<()> {
@@ -94,6 +102,10 @@ pub fn erase(c: &Connection, user: &str) -> rusqlite::Result<()> {
     if exists {
         c.execute("DELETE FROM briefing_deliveries WHERE user_id = ?", [user])?;
     }
+    let claims: bool = c.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'briefing_claims')", [], |r| r.get(0))?;
+    if claims {
+        c.execute("DELETE FROM briefing_claims WHERE user_id = ?", [user])?;
+    }
     Ok(())
 }
 
@@ -123,6 +135,8 @@ fn ensure_thread(app: &App, server: &str, user: &str, at: i64) -> log::Result<St
 const DUPLICATE: &str = "briefing: already delivered";
 const OFF: &str = "briefing: not allowed";
 const DISCONNECTED: &str = "briefing: not connected";
+const RECONNECTED: &str = "briefing: reconnected during the read";
+const LOST: &str = "briefing: claim lost";
 
 fn read_outcome(f: ReadFailure) -> Outcome {
     match f {
@@ -179,8 +193,14 @@ async fn deliver(app: &Arc<App>, o: &Occurrence) -> Outcome {
             if have {
                 return Err(Abort::Failed(DUPLICATE.into()));
             }
-            if !allowed(app, c, &o.user_id)? || !source::connected_in(app, c, &o.user_id)? {
+            if !allowed(app, c, &o.user_id)? {
                 return Err(Abort::Failed(OFF.into()));
+            }
+            match source::current_in(app, c, &o.user_id)? {
+                None => return Err(Abort::Failed(OFF.into())),
+                // Reconnected during the read: these citations name the old connection.
+                Some(s) if s != read.source => return Err(Abort::Failed(RECONNECTED.into())),
+                Some(_) => {}
             }
             c.execute(
                 "INSERT INTO briefing_deliveries (occurrence_id, user_id, local_date, timezone, thread_id, message_id, source_id, window_from, window_to, messages, truncated, notice, created_at)
@@ -200,6 +220,7 @@ async fn deliver(app: &Arc<App>, o: &Occurrence) -> Outcome {
             }
             Err(log::Error::Failed(m)) if m == DUPLICATE => {}
             Err(log::Error::Failed(m)) if m == OFF => return Outcome::Skip { reason: "workflow_disabled".into() },
+            Err(log::Error::Failed(m)) if m == RECONNECTED => return Outcome::Retry { reason: "source_changed".into(), after: None },
             Err(e) => return retry(&e),
         }
     }
@@ -278,73 +299,161 @@ pub fn resume(app: Arc<App>) {
     }
 }
 
+/// How long a worker's claim on a follow-up holds before another botd on the same database
+/// may take it over: far longer than one Microsoft read.
+const LEASE: i64 = 5 * 60_000;
+/// How many times an answer is read again when the inbox is reconnected during the read.
+const REREADS: usize = 3;
+
+/// The follow-up a worker should take next: a queued one, or one claimed by a worker whose
+/// lease ran out. Otherwise, when the earliest live lease ends.
+enum Next {
+    Take { run: String, queued: bool, asked: Option<String> },
+    Wait(i64),
+    Done,
+}
+
+fn next(app: &App, thread: &str, now: i64) -> rusqlite::Result<Next> {
+    with(app, |c| {
+        let mut s = c.prepare(
+            "SELECT r.id, r.state, r.message_id, k.until FROM protocol_chat_runs r JOIN protocol_chat_threads t ON t.id = r.thread_id
+             LEFT JOIN briefing_claims k ON k.run_id = r.id
+             WHERE r.thread_id = ?1 AND t.bot_id = ?2 AND r.state IN ('queued', 'running') ORDER BY r.created_at, r.rowid",
+        )?;
+        let rows = s.query_map(params![thread, BOT], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<i64>>(3)?)))?;
+        let mut wait: Option<i64> = None;
+        for row in rows {
+            let (run, state, asked, until) = row?;
+            match until {
+                Some(u) if u > now => wait = Some(wait.map_or(u, |w| w.min(u))),
+                _ => return Ok(Next::Take { run, queued: state == "queued", asked }),
+            }
+        }
+        Ok(wait.map_or(Next::Done, Next::Wait))
+    })
+}
+
 /// Answers each queued Run in the person's briefing thread, oldest first, one person at a
-/// time. A `running` one is a claim whose worker is gone: only the holder of this lock
-/// claims, and a botd that stops takes its workers with it. Each answer and its Run's end
-/// commit together, so none is answered twice.
+/// time. Each is claimed in the database for [`LEASE`]: a `running` one is taken over only
+/// once its lease has run out (its worker, here or on another botd, is gone), and an answer
+/// commits only while its worker still holds the claim, with the Run's end, so none is
+/// answered twice.
 pub async fn answer_queued(app: &App, user: &str) -> log::Result<()> {
     let key = (std::ptr::from_ref(app) as usize, user.to_string());
     let lock = locks().lock().unwrap_or_else(|e| e.into_inner()).entry(key).or_default().clone();
     let _held = lock.lock().await;
     let thread = thread_id(user);
     let server = app.protocol.server_id(&app.db).to_string();
+    let owner = chat::new_id("clm");
     loop {
-        let next: Option<(String, String, Option<String>)> = app.db.with_conn(|c| {
-            c.query_row(
-                "SELECT r.id, r.state, r.message_id FROM protocol_chat_runs r JOIN protocol_chat_threads t ON t.id = r.thread_id
-                 WHERE r.thread_id = ?1 AND t.bot_id = ?2 AND r.state IN ('queued', 'running') ORDER BY r.created_at, r.rowid LIMIT 1",
-                params![thread, BOT],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()
-        })?;
-        let Some((run, state, asked)) = next else { return Ok(()) };
-        if state == "queued" {
+        let now = crate::db::now();
+        let (run, queued, asked) = match next(app, &thread, now)? {
+            Next::Take { run, queued, asked } => (run, queued, asked),
+            Next::Wait(until) => {
+                tokio::time::sleep(std::time::Duration::from_millis((until - now).clamp(0, LEASE) as u64 + 20)).await;
+                continue;
+            }
+            Next::Done => return Ok(()),
+        };
+        // Takes the claim if it is free or its lease ran out, in the caller's transaction.
+        let take = |c: &Connection, now: i64| -> rusqlite::Result<bool> {
+            install(c)?;
+            let n = c.execute(
+                "INSERT INTO briefing_claims (run_id, user_id, owner, until) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (run_id) DO UPDATE SET owner = excluded.owner, until = excluded.until WHERE briefing_claims.until <= ?5",
+                params![run, user, owner, now + LEASE, now],
+            )?;
+            Ok(n == 1)
+        };
+        let at = crate::db::now();
+        let claimed = if queued {
             let claim = |c: &Connection| -> Result<(), Abort> {
                 let state: Option<String> = c.query_row("SELECT state FROM protocol_chat_runs WHERE id = ?", [&run], |r| r.get(0)).optional()?;
-                if state.as_deref() != Some("queued") { Err(Abort::Failed(DUPLICATE.into())) } else { Ok(()) }
+                if state.as_deref() != Some("queued") {
+                    return Err(Abort::Failed(LOST.into()));
+                }
+                if take(c, at)? { Ok(()) } else { Err(Abort::Failed(LOST.into())) }
             };
             let running = vec![Op::Run { id: run.clone(), state: RunState::Running, waiting_reason: None }];
-            match app.db.with_conn(|c| chat::commit_with(c, &server, &thread, crate::db::now(), claim, running)) {
-                Ok(_) => {}
-                Err(log::Error::Failed(m)) if m == DUPLICATE => continue,
-                Err(e) => return Err(e),
-            }
-        }
-        let (text, citations, state) = answer_one(app, user, &thread, asked.as_deref()).await;
-        let ops = |text: String, citations, state| {
-            vec![
-                Op::Cited { id: chat::new_id("msg"), text, run_id: Some(run.clone()), citations },
-                Op::Run { id: run.clone(), state, waiting_reason: None },
-            ]
+            app.db.with_conn(|c| chat::commit_with(c, &server, &thread, at, claim, running)).map(|_| ())
+        } else {
+            app.db.with_conn(|c| {
+                let tx = rusqlite::Transaction::new_unchecked(c, rusqlite::TransactionBehavior::Immediate)?;
+                let live: bool = tx.query_row("SELECT EXISTS (SELECT 1 FROM protocol_chat_runs WHERE id = ? AND state = 'running')", [&run], |r| r.get(0))?;
+                if live && take(&tx, at)? {
+                    tx.commit()?;
+                    Ok(())
+                } else {
+                    Err(log::Error::Failed(LOST.into()))
+                }
+            })
         };
-        // Access is read again as the answer commits: it may have changed during the read.
-        let still = |c: &Connection| -> Result<(), Abort> {
-            if !allowed(app, c, user)? {
-                return Err(Abort::Failed(OFF.into()));
-            }
-            if !source::connected_in(app, c, user)? {
-                return Err(Abort::Failed(DISCONNECTED.into()));
-            }
-            Ok(())
-        };
-        let refusal = match app.db.with_conn(|c| chat::commit_with(c, &server, &thread, crate::db::now(), still, ops(text, citations, state))) {
-            Ok(_) => continue,
-            Err(log::Error::Failed(m)) if m == OFF => TURNED_OFF,
-            Err(log::Error::Failed(m)) if m == DISCONNECTED => NOT_CONNECTED,
+        match claimed {
+            Ok(()) => {}
+            Err(log::Error::Failed(m)) if m == LOST => continue,
             Err(e) => return Err(e),
-        };
-        app.db.with_conn(|c| chat::commit(c, &server, &thread, crate::db::now(), ops(refusal.into(), Vec::new(), RunState::Failed)))?;
+        }
+        answer_claimed(app, user, &server, &thread, &run, asked.as_deref(), &owner).await?;
     }
 }
 
+/// Answers a Run this worker (`owner`) holds, committing only while it still does.
+async fn answer_claimed(app: &App, user: &str, server: &str, thread: &str, run: &str, asked: Option<&str>, owner: &str) -> log::Result<()> {
+    let ops = |text: String, citations, state| {
+        vec![
+            Op::Cited { id: chat::new_id("msg"), text, run_id: Some(run.to_string()), citations },
+            Op::Run { id: run.to_string(), state, waiting_reason: None },
+        ]
+    };
+    let mine = |c: &Connection| -> Result<(), Abort> {
+        let held: Option<String> = c.query_row("SELECT owner FROM briefing_claims WHERE run_id = ?", [run], |r| r.get(0)).optional()?;
+        if held.as_deref() != Some(owner) {
+            return Err(Abort::Failed(LOST.into()));
+        }
+        c.execute("DELETE FROM briefing_claims WHERE run_id = ?", [run])?;
+        Ok(())
+    };
+    let mut refusal = RECONNECTED_AGAIN;
+    for _ in 0..REREADS {
+        let (text, citations, state, read) = answer_one(app, user, thread, asked).await;
+        // Access and the connection are read again as the answer commits: either may have
+        // changed during the read, and citations name the connection that was read.
+        let still = |c: &Connection| -> Result<(), Abort> {
+            mine(c)?;
+            if !allowed(app, c, user)? {
+                return Err(Abort::Failed(OFF.into()));
+            }
+            match (source::current_in(app, c, user)?, read.as_deref()) {
+                (None, _) => Err(Abort::Failed(DISCONNECTED.into())),
+                (Some(now), Some(was)) if now != was => Err(Abort::Failed(RECONNECTED.into())),
+                _ => Ok(()),
+            }
+        };
+        refusal = match app.db.with_conn(|c| chat::commit_with(c, server, thread, crate::db::now(), still, ops(text, citations, state))) {
+            Ok(_) => return Ok(()),
+            Err(log::Error::Failed(m)) if m == LOST => return Ok(()),
+            Err(log::Error::Failed(m)) if m == OFF => TURNED_OFF,
+            Err(log::Error::Failed(m)) if m == DISCONNECTED => NOT_CONNECTED,
+            Err(log::Error::Failed(m)) if m == RECONNECTED => continue,
+            Err(e) => return Err(e),
+        };
+        break;
+    }
+    match app.db.with_conn(|c| chat::commit_with(c, server, thread, crate::db::now(), mine, ops(refusal.into(), Vec::new(), RunState::Failed))) {
+        Ok(_) => Ok(()),
+        Err(log::Error::Failed(m)) if m == LOST => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+const RECONNECTED_AGAIN: &str = "Your Microsoft 365 inbox was reconnected while I was reading it. Ask again in a moment.";
 const TURNED_OFF: &str = "The Daily Briefing is turned off for you, so I can't read your inbox.";
 const NOT_CONNECTED: &str = "Your Microsoft 365 inbox isn't connected. Connect it in Settings, then ask again.";
 
 /// The answer to the person's message `asked` (the one that started the Run): text,
-/// citations, and how the Run ends.
-async fn answer_one(app: &App, user: &str, thread: &str, asked: Option<&str>) -> (String, Vec<serde_json::Value>, RunState) {
-    let refuse = |text: &str| (text.to_string(), Vec::new(), RunState::Failed);
+/// citations, how the Run ends, and the connection it read, if it read one.
+async fn answer_one(app: &App, user: &str, thread: &str, asked: Option<&str>) -> (String, Vec<serde_json::Value>, RunState, Option<String>) {
+    let refuse = |text: &str| (text.to_string(), Vec::new(), RunState::Failed, None);
     let looked = with(app, |c| {
         let question: Option<String> = match asked {
             Some(id) => c
@@ -383,7 +492,7 @@ async fn answer_one(app: &App, user: &str, thread: &str, asked: Option<&str>) ->
     match source::read_window(app, user, source::m365::Window { from, to }, MAX_MESSAGES).await {
         Ok(read) => {
             let c = compose::answer(&question, &read.messages, Coverage { from, to, truncated: read.truncated }, &zone);
-            (c.text, c.citations, RunState::Succeeded)
+            (c.text, c.citations, RunState::Succeeded, Some(read.source))
         }
         Err(ReadFailure::Revoked | ReadFailure::Unreadable | ReadFailure::NotConnected) => {
             refuse("Microsoft no longer lets SuperBot read your inbox. Connect it again in Settings.")
