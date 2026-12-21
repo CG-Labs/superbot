@@ -165,7 +165,7 @@ struct Suite {
     problems: Vec<String>,
 }
 
-fn read_suite(dir: &Path, id: &str, runtime: &str) -> Suite {
+fn read_suite(dir: &Path, id: &str, runtime: &str, commit: Option<&str>) -> Suite {
     let mut s = Suite { results: Results::new(), files: Vec::new(), meta: Value::Null, problems: Vec::new() };
     let Some(ext) = extension(runtime) else {
         s.problems.push(format!("{id}: unknown runtime {runtime}"));
@@ -215,6 +215,13 @@ fn read_suite(dir: &Path, id: &str, runtime: &str) -> Suite {
         Some(0) => {}
         Some(n) => s.problems.push(format!("{id}: exited with status {n}")),
         None => s.problems.push(format!("{id}: no exit status (meta.json), so it didn't run through candidate.sh")),
+    }
+    if s.meta.is_object() {
+        match (s.meta["commit"].as_str().filter(|c| !c.is_empty()), commit) {
+            (None, _) => s.problems.push(format!("{id}: meta.json names no commit")),
+            (Some(theirs), Some(ours)) if theirs != ours => s.problems.push(format!("{id}: ran at {theirs}, not {ours}")),
+            _ => {}
+        }
     }
     if s.results.is_empty() {
         s.problems.push(format!("{id}: reported no tests"));
@@ -267,15 +274,37 @@ fn proof(p: &Value, suites: &BTreeMap<String, Suite>, dir: &Path) -> (Value, Opt
     (p.clone(), Some(format!("unreadable proof {p}")))
 }
 
-/// C2: its parity test passed in this run, and its conformance reports, read here, cover every
+/// What `candidate.sh` recorded of an upstream gate's own run (`upstream/<gate>.json`): it
+/// must have exited 0, at this commit.
+fn gate_run(gate: &str, dir: &Path, b: &Build, failures: &mut Vec<String>) -> Value {
+    let Some(r) = std::fs::read(dir.join("upstream").join(format!("{gate}.json"))).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else {
+        failures.push(format!("{gate}: no record of how its run ended (upstream/{gate}.json)"));
+        return Value::Null;
+    };
+    match r["status"].as_i64() {
+        Some(0) => {}
+        Some(n) => failures.push(format!("{gate}: its run exited with status {n}")),
+        None => failures.push(format!("{gate}: its record has no exit status")),
+    }
+    match (r["commit"].as_str().filter(|c| !c.is_empty()), &b.commit) {
+        (None, _) => failures.push(format!("{gate}: its record names no commit")),
+        (Some(theirs), Some(ours)) if theirs != ours => failures.push(format!("{gate}: ran at {theirs}, not {ours}")),
+        _ => {}
+    }
+    r
+}
+
+/// C2: its own run passed at this commit, its parity test passed in this run, and its conformance reports, read here, cover every
 /// canonical fixture in every runtime.
-fn upstream_c2(m: &Value, suites: &BTreeMap<String, Suite>, dir: &Path, failures: &mut Vec<String>) -> Value {
+fn upstream_c2(m: &Value, suites: &BTreeMap<String, Suite>, dir: &Path, b: &Build, failures: &mut Vec<String>) -> Value {
     let spec = &m["upstream"]["C2"];
+    let before = failures.len();
+    let run = gate_run("C2", dir, b, failures);
     let (parity, why) = proof(spec, suites, dir);
     failures.extend(why.map(|w| format!("C2: parity: {w}")));
     let conformance: Value = serde_json::from_str(CONFORMANCE).unwrap();
     let mut runtimes = Map::new();
-    let mut ok = parity["outcome"] == "passed";
+    let mut ok = parity["outcome"] == "passed" && failures.len() == before;
     for rt in strings(&conformance["runtimes"]) {
         let mut replayed = Vec::new();
         for (fixture, scenario) in conformance["canonical"].as_object().unwrap() {
@@ -290,18 +319,20 @@ fn upstream_c2(m: &Value, suites: &BTreeMap<String, Suite>, dir: &Path, failures
         let invalid = std::fs::read_dir(dir.join("c2").join(&rt).join("invalid")).map(|d| d.count()).unwrap_or(0);
         runtimes.insert(rt, json!({ "canonical": replayed, "invalid": invalid }));
     }
-    json!({ "result": if ok { "pass" } else { "fail" }, "adr": spec["adr"], "parity": parity, "runtimes": runtimes })
+    json!({ "result": if ok { "pass" } else { "fail" }, "adr": spec["adr"], "run": run, "parity": parity, "runtimes": runtimes })
 }
 
-/// C3: its report passed, for this commit, with every surface proved.
+/// C3: its own run passed at this commit, and its report passed, for this commit, with every
+/// surface proved.
 fn upstream_c3(m: &Value, dir: &Path, b: &Build, failures: &mut Vec<String>) -> Value {
     let spec = &m["upstream"]["C3"];
+    let before = failures.len();
+    let run = gate_run("C3", dir, b, failures);
     let path = dir.join(spec["report"].as_str().unwrap());
     let Some(r) = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else {
         failures.push(format!("C3: no readable report at {}", spec["report"].as_str().unwrap()));
-        return json!({ "result": "fail", "adr": spec["adr"], "report": null });
+        return json!({ "result": "fail", "adr": spec["adr"], "gateRun": run, "report": null });
     };
-    let before = failures.len();
     if r["checkpoint"] != "C3" || r["result"] != "pass" {
         failures.push(format!("C3: the report says {} for {}", r["result"], r["checkpoint"]));
     }
@@ -324,17 +355,20 @@ fn upstream_c3(m: &Value, dir: &Path, b: &Build, failures: &mut Vec<String>) -> 
         (Some(_), None) if b.ci => failures.push("C3: the report names no commit".into()),
         _ => {}
     }
-    json!({ "result": if failures.len() == before { "pass" } else { "fail" }, "adr": spec["adr"], "commit": r["commit"], "run": r["run"], "surfaces": results })
+    json!({ "result": if failures.len() == before { "pass" } else { "fail" }, "adr": spec["adr"], "gateRun": run, "commit": r["commit"], "run": r["run"], "surfaces": results })
 }
 
 /// Reads everything under `dir` against the manifest. `failures` empty means pass.
 fn assemble(m: &Value, dir: &Path, b: &Build) -> Value {
     let mut failures = Vec::new();
+    if b.commit.is_none() {
+        failures.push("no commit: set GITHUB_SHA or SUPERBOT_CANDIDATE_COMMIT".into());
+    }
     let mut suites = BTreeMap::new();
     let mut suite_view = Map::new();
     for (id, spec) in m["suites"].as_object().unwrap() {
         let runtime = spec["runtime"].as_str().unwrap_or_default();
-        let s = read_suite(&dir.join("results").join(id), id, runtime);
+        let s = read_suite(&dir.join("results").join(id), id, runtime, b.commit.as_deref());
         let count = |o: Outcome| s.results.values().filter(|x| **x == o).count();
         suite_view.insert(
             id.clone(),
@@ -393,7 +427,7 @@ fn assemble(m: &Value, dir: &Path, b: &Build) -> Value {
         );
     }
 
-    let c2 = upstream_c2(m, &suites, dir, &mut failures);
+    let c2 = upstream_c2(m, &suites, dir, b, &mut failures);
     let c3 = upstream_c3(m, dir, b, &mut failures);
     json!({
         "gate": m["gate"],
@@ -501,10 +535,52 @@ fn due() -> i64 {
     chrono::DateTime::parse_from_rfc3339("2026-12-21T07:30:00Z").unwrap().timestamp_millis()
 }
 
+/// A running botd, in its own runtime as in its own process: `stop` ends it as a stopped
+/// botd ends, taking every task it started (timers, notices, workers) with it.
+struct Botd {
+    port: u16,
+    app: AppState,
+    rt: tokio::runtime::Runtime,
+    shutdown: tokio::sync::oneshot::Sender<()>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Botd {
+    /// Runs `f` inside this botd, so anything it starts ends with it.
+    fn spawn<F: std::future::Future + Send + 'static>(&self, f: F) -> tokio::task::JoinHandle<F::Output>
+    where
+        F::Output: Send + 'static,
+    {
+        self.rt.spawn(f)
+    }
+
+    /// Shuts down as botd does, waits for the server to end and its runtime to go, and checks
+    /// nothing still holds this botd's state or its database, so the next botd on the same
+    /// directory really is a restart.
+    async fn stop(self) {
+        let Botd { port, app, rt, shutdown, task } = self;
+        app.shutdown();
+        let _ = shutdown.send(());
+        tokio::time::timeout(Duration::from_secs(5), task).await.expect("botd stops").unwrap();
+        rt.shutdown_background();
+        assert!(tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_err(), "the old botd no longer answers");
+        for _ in 0..500 {
+            if Arc::strong_count(&app) == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(Arc::strong_count(&app), 1, "nothing still holds the old botd's state");
+        drop(app);
+    }
+}
+
 /// botd on `dir`'s database, as `serve_app` serves it, with the Daily Briefing and an
-/// in-memory push provider: a second call on the same `dir` is botd after a restart.
-async fn serve_on(dir: &Path, password: &str, fake: &Arc<Fake>, rec: &push::fake::Recorder) -> (u16, AppState) {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+/// in-memory push provider: after `stop`, a second call on the same `dir` is a restart.
+fn serve_on(dir: &Path, password: &str, fake: &Arc<Fake>, rec: &push::fake::Recorder) -> Botd {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port();
     let app = runner::test_app_in(dir.to_path_buf());
     users::ensure_operator(&app.db, "Owner", None);
@@ -515,10 +591,23 @@ async fn serve_on(dir: &Path, password: &str, fake: &Arc<Fake>, rec: &push::fake
     let p = push::Push::new(Box::new(rec.clone()), users::SessionConfig::default());
     assert!(app.notifier.set(Arc::new(notify::Notifier::new(None, Some("https://bots.example.com".into())).with_push(p))).is_ok());
     let r = router(app.clone(), Arc::new(auth));
-    tokio::spawn(async move {
-        axum::serve(listener, r.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap();
+    let (shutdown, stopped) = tokio::sync::oneshot::channel::<()>();
+    let task = rt.spawn(async move {
+        let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+        axum::serve(listener, r.into_make_service_with_connect_info::<SocketAddr>())
+            .with_graceful_shutdown(async move {
+                let _ = stopped.await;
+            })
+            .await
+            .unwrap();
     });
-    (port, app)
+    Botd { port, app, rt, shutdown, task }
+}
+
+/// One scheduler tick inside `botd`, at `at`.
+async fn ticked(botd: &Botd, at: i64) -> Vec<Ran> {
+    let app = botd.app.clone();
+    botd.spawn(async move { tick(&app, at).await.unwrap() }).await.unwrap()
 }
 
 async fn v1(port: u16, method: &str, path: &str, auth: &str, body: &Value) -> (u16, Value) {
@@ -605,7 +694,8 @@ async fn rehearsal_the_internal_cohort_enables_and_rolls_back_cleanly() {
     let admin = basic(&password);
     let fake = microsoft();
     let rec = push::fake::Recorder::default();
-    let (port, app) = serve_on(&dir, &password, &fake, &rec).await;
+    let botd = serve_on(&dir, &password, &fake, &rec);
+    let (port, app) = (botd.port, botd.app.clone());
     let t = due();
 
     // Ana is in the internal cohort, signed in with Entra; Bo is in another pilot cohort that
@@ -645,7 +735,7 @@ async fn rehearsal_the_internal_cohort_enables_and_rolls_back_cleanly() {
     active_from(&app, &ana, t - 2 * DAY);
     fake.deliver(ANA, "m-1", t - 3 * HOUR, "Budget review");
     fake.deliver(ANA, "m-2", t - HOUR, "Lunch");
-    assert_eq!(delivered(&tick(&app, t + 1000).await.unwrap()), 1);
+    assert_eq!(delivered(&ticked(&botd, t + 1000).await), 1);
     let first = briefings(port, &ana_auth, &ana).await;
     assert_eq!(first.len(), 1, "{first:?}");
     assert!(first[0]["text"].as_str().unwrap().contains("Budget review") && first[0]["citations"].as_array().is_some_and(|c| c.len() == 2), "{}", first[0]);
@@ -653,7 +743,7 @@ async fn rehearsal_the_internal_cohort_enables_and_rolls_back_cleanly() {
 
     // A Review Card opens for Ana while the pilot is on.
     let bot = app.db.create_bot_owned("Ops", "#fff", "waddle", "claude", None, true, &ana, Visibility::Private);
-    let hook = tokio::spawn({
+    let hook = botd.spawn({
         let (app, bot) = (app.clone(), bot.clone());
         async move { app.check(&bot, "claude", "Bash", json!({ "command": "git push origin main" }), None, None).await }
     });
@@ -678,7 +768,7 @@ async fn rehearsal_the_internal_cohort_enables_and_rolls_back_cleanly() {
     refused_off("rescheduling", api(port, "PUT", "/api/briefing/routine", &ana_auth, &json!({ "time": "08:00", "timezone": "Europe/London" })).await);
 
     // The next day's run starts nothing: no briefing, no push. Past briefings stay.
-    let out = tick(&app, t + DAY + 1000).await.unwrap();
+    let out = ticked(&botd, t + DAY + 1000).await;
     assert_eq!(delivered(&out), 0, "{out:?}");
     assert_eq!(briefings(port, &ana_auth, &ana).await, first, "past briefings stay as they were");
     assert_eq!(rec.to(PHONE).len(), 1);
@@ -705,14 +795,17 @@ async fn rehearsal_the_internal_cohort_enables_and_rolls_back_cleanly() {
 
     // Restart on the same database: still off, sessions still good, nothing corrupt or lost.
     let before = held(&snapshot(port, &ana_auth).await);
-    let (port, app) = serve_on(&dir, &password, &fake, &rec).await;
+    drop(app);
+    botd.stop().await;
+    let botd = serve_on(&dir, &password, &fake, &rec);
+    let (port, app) = (botd.port, botd.app.clone());
     healthy(&app);
     assert_eq!(flag(port, &ana_auth).await, rolled, "the rollback survives the restart");
     assert_eq!(held(&snapshot(port, &ana_auth).await), before, "every window reads what it read before");
     for auth in [&ana_auth, &bo_auth] {
         assert_eq!(api(port, "GET", "/api/auth/me", auth, &Value::Null).await.0, 200, "sessions survive the restart");
     }
-    assert_eq!(delivered(&tick(&app, t + DAY + 2000).await.unwrap()), 0);
+    assert_eq!(delivered(&ticked(&botd, t + DAY + 2000).await), 0);
 
     // Disconnecting never needs the flag.
     let (code, got) = api(port, "DELETE", "/api/sources/m365", &ana_auth, &Value::Null).await;
@@ -726,8 +819,8 @@ async fn rehearsal_the_internal_cohort_enables_and_rolls_back_cleanly() {
     assert_eq!(code, 200, "{got}");
     active_from(&app, &ana, t + DAY);
     fake.deliver(ANA, "m-3", t + 2 * DAY - HOUR, "Offsite");
-    assert_eq!(delivered(&tick(&app, t + 2 * DAY + 1000).await.unwrap()), 1);
-    assert_eq!(delivered(&tick(&app, t + 2 * DAY + 2000).await.unwrap()), 0, "once per day");
+    assert_eq!(delivered(&ticked(&botd, t + 2 * DAY + 1000).await), 1);
+    assert_eq!(delivered(&ticked(&botd, t + 2 * DAY + 2000).await), 0, "once per day");
     let now = briefings(port, &ana_auth, &ana).await;
     assert_eq!(now.len(), 2, "{now:?}");
     assert!(now[1]["text"].as_str().unwrap().contains("Offsite"), "{}", now[1]);
@@ -756,6 +849,8 @@ async fn rehearsal_the_internal_cohort_enables_and_rolls_back_cleanly() {
     assert_eq!(v1(port, "GET", "/api/v1/snapshot", &ana_auth, &Value::Null).await.0, 401);
     assert_eq!(api(port, "GET", "/api/auth/me", &bo_auth, &Value::Null).await.0, 200, "only Ana's session ended");
     healthy(&app);
+    drop(app);
+    botd.stop().await;
 }
 
 // ---- The bundle fails closed ----
@@ -826,7 +921,7 @@ fn write(dir: &Path, path: &str, text: &str) {
 /// Every report a passing build of [`tiny`] leaves.
 fn passing() -> PathBuf {
     let dir = db::temp_path("candidate-bundle");
-    let meta = |s: &str| json!({ "suite": s, "status": 0, "runner": "test", "command": "test" }).to_string();
+    let meta = |s: &str| json!({ "suite": s, "status": 0, "commit": "abc", "runner": "test", "command": "test" }).to_string();
     write(&dir, "results/botd/meta.json", &meta("botd"));
     write(&dir, "results/botd/botd.log", "test m::m1 ... ok\ntest m::on ... ok\ntest parity ... ok\ntest m::slow ... ignored\n");
     write(&dir, "results/client/meta.json", &meta("client"));
@@ -843,6 +938,9 @@ fn passing() -> PathBuf {
     }
     let c3 = json!({ "checkpoint": "C3", "result": "pass", "commit": "abc", "failures": [], "surfaces": { "ios": { "result": "pass" }, "web": { "result": "pass" } } });
     write(&dir, "c3/report.json", &c3.to_string());
+    for gate in ["C2", "C3"] {
+        write(&dir, &format!("upstream/{gate}.json"), &json!({ "gate": gate, "status": 0, "commit": "abc" }).to_string());
+    }
     dir
 }
 
@@ -882,7 +980,25 @@ fn anything_missing_skipped_or_failed_fails_the_bundle() {
     has(&failures_after(|d| write(d, "results/botd/botd.log", "test m::m1 ... ignored\ntest m::on ... ok\ntest parity ... ok\n")), "botd: m::m1: skipped");
     has(&failures_after(|d| write(d, "results/botd/botd.log", "test m::m1 ... ok\ntest m::on ... ok\ntest parity ... ok\ntest other ... FAILED\n")), "botd: other failed");
     has(&failures_after(|d| std::fs::remove_file(d.join("results/botd/meta.json")).unwrap()), "botd: no exit status");
-    has(&failures_after(|d| write(d, "results/botd/meta.json", &json!({ "status": 101 }).to_string())), "botd: exited with status 101");
+    has(&failures_after(|d| write(d, "results/botd/meta.json", &json!({ "status": 101, "commit": "abc" }).to_string())), "botd: exited with status 101");
+
+    // Reports from another commit, or that name none, certify nothing about this one.
+    has(&failures_after(|d| write(d, "results/client/meta.json", &json!({ "status": 0, "commit": "old" }).to_string())), "client: ran at old, not abc");
+    has(&failures_after(|d| write(d, "results/client/meta.json", &json!({ "status": 0 }).to_string())), "client: meta.json names no commit");
+    has(&failures_after(|d| write(d, "upstream/C3.json", &json!({ "gate": "C3", "status": 0, "commit": "old" }).to_string())), "C3: ran at old, not abc");
+    has(&failures_after(|d| write(d, "upstream/C2.json", &json!({ "gate": "C2", "status": 0 }).to_string())), "C2: its record names no commit");
+    let dir = passing();
+    let got = strings(&assemble(&tiny(), &dir, &build(None, false))["failures"]);
+    has(&got, "no commit: set GITHUB_SHA or SUPERBOT_CANDIDATE_COMMIT");
+
+    // An upstream gate that failed, or whose run left no record, fails the bundle even when
+    // every report it left looks complete.
+    has(&failures_after(|d| write(d, "upstream/C2.json", &json!({ "gate": "C2", "status": 1, "commit": "abc" }).to_string())), "C2: its run exited with status 1");
+    has(&failures_after(|d| std::fs::remove_file(d.join("upstream/C3.json")).unwrap()), "C3: no record of how its run ended");
+    let dir = passing();
+    write(&dir, "upstream/C2.json", &json!({ "gate": "C2", "status": 1, "commit": "abc" }).to_string());
+    let b = assemble(&tiny(), &dir, &build(Some("abc"), true));
+    assert_eq!((b["result"].as_str(), b["upstream"]["C2"]["result"].as_str()), (Some("fail"), Some("fail")), "{}", b["upstream"]["C2"]);
     has(&failures_after(|d| std::fs::remove_dir_all(d.join("results/client")).unwrap()), "client: didn't run");
     has(&failures_after(|d| write(d, "results/client/client.json", "{ not json")), "client: client.json isn't a readable jest report");
     has(&failures_after(|d| write(d, "results/client/client.xml", "<x/>")), "client: client.xml isn't a jest report");
@@ -1058,4 +1174,8 @@ fn the_manifest_holds_together_and_names_tests_that_exist_and_run() {
     for command in ["server", "rehearsal", "client", "apple", "parity", "bundle"] {
         assert!(workflow.lines().any(|l| l.contains("protocol/checkpoints/candidate.sh") && l.trim_end().ends_with(&format!(" {command}"))), "the workflow runs candidate.sh {command}");
     }
+    for (gate, job) in [("C2", "contracts"), ("C3", "entra")] {
+        assert!(workflow.contains(&format!("{gate}_RESULT: ${{{{ needs.{job}.result }}}}")) && workflow.contains(&format!("gate {gate} \"${gate}_RESULT\"")), "the bundle records how {gate}'s workflow ended");
+    }
 }
+
