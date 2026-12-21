@@ -77,14 +77,19 @@ fn at(ms: i64) -> String {
 }
 
 impl World {
-    fn issue(&mut self, mailbox: &str, scopes: &str, id_token: bool) -> Value {
+    /// Entra puts `oid` in the ID token only when `profile` was asked for.
+    fn issue(&mut self, mailbox: &str, scopes: &str, id_token: bool, profile: bool) -> Value {
         self.n += 1;
         let (access, refresh) = (format!("at-{}", self.n), format!("rt-{}", self.n));
         self.access.insert(access.clone(), mailbox.into());
         self.refresh.insert(refresh.clone(), (mailbox.into(), scopes.into()));
         let mut v = json!({ "token_type": "Bearer", "access_token": access, "refresh_token": refresh, "expires_in": self.expires_in, "scope": scopes });
         if id_token {
-            v["id_token"] = json!(jwt(json!({ "aud": "app", "tid": TID, "oid": mailbox, "preferred_username": format!("{}@contoso.example", &mailbox[..4]) })));
+            let mut claims = json!({ "aud": "app", "tid": TID, "preferred_username": format!("{}@contoso.example", &mailbox[..4]) });
+            if profile {
+                claims["oid"] = json!(mailbox);
+            }
+            v["id_token"] = json!(jwt(claims));
         }
         v
     }
@@ -94,7 +99,8 @@ impl World {
         assert_eq!(req.url, "https://login.microsoftonline.com/organizations/oauth2/v2.0/token");
         let f: HashMap<&str, &str> = req.form.iter().map(|(k, v)| (*k, v.as_str())).collect();
         assert_eq!((f["client_id"], f["client_secret"]), ("app", "shh"));
-        assert_eq!(f["scope"], "openid offline_access Mail.Read", "never a write or send scope");
+        assert_eq!(f["scope"], "openid profile offline_access Mail.Read", "never a write or send scope");
+        let profile = f["scope"].split(' ').any(|s| s == "profile");
         match f["grant_type"] {
             "authorization_code" => {
                 let Some((challenge, mailbox, scopes)) = self.codes.remove(f["code"]) else { return reply(400, json!({ "error": "invalid_grant" })) };
@@ -102,7 +108,7 @@ impl World {
                 if URL_SAFE_NO_PAD.encode(Sha256::digest(f["code_verifier"].as_bytes())) != challenge {
                     return reply(400, json!({ "error": "invalid_grant", "error_description": "PKCE" }));
                 }
-                reply(200, self.issue(&mailbox, &scopes, true))
+                reply(200, self.issue(&mailbox, &scopes, true, profile))
             }
             "refresh_token" => {
                 if let Some(e) = self.refresh_error {
@@ -112,7 +118,7 @@ impl World {
                 let scopes = self.refresh_scopes.clone().unwrap_or(scopes);
                 let mailbox = self.refresh_mailbox.clone().unwrap_or(mailbox);
                 let id_token = self.refresh_mailbox.is_some();
-                reply(200, self.issue(&mailbox, &scopes, id_token))
+                reply(200, self.issue(&mailbox, &scopes, id_token, profile))
             }
             g => panic!("grant {g}"),
         }
@@ -305,7 +311,7 @@ async fn without_an_app_registration_the_source_is_unavailable() {
     let v = parse(&body);
     assert_eq!(v["sources"][0]["provider"], "m365");
     assert_eq!(v["sources"][0]["available"], false);
-    assert_eq!(v["sources"][0]["requestedScopes"], json!(["openid", "offline_access", "Mail.Read"]));
+    assert_eq!(v["sources"][0]["requestedScopes"], json!(["openid", "profile", "offline_access", "Mail.Read"]));
     assert_eq!(v["sources"][0]["account"], Value::Null);
     let (code, body) = call(port, "POST", "/api/sources/m365/connect", &admin, "").await;
     assert_eq!((code, parse(&body)["code"].clone()), (503, json!("source_unavailable")));
@@ -343,7 +349,7 @@ async fn a_reader_connects_their_own_inbox_read_only_and_the_tokens_are_sealed()
     assert_eq!(u.origin().ascii_serialization(), "https://login.microsoftonline.com");
     assert_eq!(u.path(), "/organizations/oauth2/v2.0/authorize");
     let q: HashMap<String, String> = u.query_pairs().into_owned().collect();
-    assert_eq!(q["scope"], "openid offline_access Mail.Read");
+    assert_eq!(q["scope"], "openid profile offline_access Mail.Read");
     assert_eq!((q["client_id"].as_str(), q["redirect_uri"].as_str(), q["response_type"].as_str()), ("app", REDIRECT, "code"));
     assert_eq!(q["code_challenge_method"], "S256");
     assert!(q["state"].len() >= 43 && q["code_challenge"].len() == 43);

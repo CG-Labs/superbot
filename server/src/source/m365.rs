@@ -16,7 +16,8 @@ pub const AUTHORITY: &str = "https://login.microsoftonline.com";
 /// Microsoft Graph.
 pub const GRAPH: &str = "https://graph.microsoft.com";
 /// What botd asks for: sign-in, a refresh token, and reading mail. Never a write or send scope.
-pub const REQUESTED: [&str; 3] = ["openid", "offline_access", "Mail.Read"];
+/// `profile` makes Entra put the `oid` claim in the ID token, which `mailbox` needs.
+pub const REQUESTED: [&str; 4] = ["openid", "profile", "offline_access", "Mail.Read"];
 /// What a grant may hold. `profile`, `email` and `User.Read` (a new app registration's default)
 /// only read who signed in. Anything else, `Mail.ReadWrite`, `Mail.Send` or another mailbox's
 /// `Mail.Read.Shared`, is refused, at consent and at every refresh.
@@ -514,6 +515,8 @@ mod tests {
         }
         assert_eq!(scope_problem(&s("openid offline_access User.Read")), Some("mail_read_missing"));
         assert_eq!(scope_problem(&[]), Some("mail_read_missing"));
+        assert_eq!(scope_problem(&REQUESTED.map(String::from)), None, "botd never asks for more than it keeps");
+        assert!(REQUESTED.contains(&"profile"), "without it the ID token has no oid, and every connect fails");
     }
 
     #[test]
