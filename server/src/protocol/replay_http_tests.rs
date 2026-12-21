@@ -3,7 +3,7 @@
 //! every `410 resnapshot_required`, who may read a mirror, and the M5 and Q21 traces.
 
 use super::Version;
-use crate::protocol_log::{self as log, Append, EntityRef, EpochEnd, Scope};
+use crate::protocol_log::{self as log, Append, EpochEnd, Scope};
 use crate::rbac::Role;
 use crate::tests::{call, call_with, serve_app};
 use crate::users_http_tests::{parse, signed_in, user_with};
@@ -17,8 +17,8 @@ use tokio::net::TcpStream;
 const M5: &str = include_str!("../../../protocol/v1/fixtures/m5-isolation.json");
 const Q21: &str = include_str!("../../../protocol/v1/fixtures/q21-version-mismatch.json");
 const BUILD: &str = concat!("botd ", env!("CARGO_PKG_VERSION"));
-const V1: &str = "SuperBot-Protocol-Version: 1.0\r\n";
-const AT: i64 = 1_797_724_900_000;
+pub(super) const V1: &str = "SuperBot-Protocol-Version: 1.0\r\n";
+pub(super) const AT: i64 = 1_797_724_900_000;
 
 /// Every key `Snapshot` requires, and no others.
 const SNAPSHOT_KEYS: [&str; 19] = [
@@ -29,12 +29,12 @@ fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
     head.lines().find_map(|l| l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case(name)).map(|(_, v)| v.trim()))
 }
 
-fn scope_of(app: &AppState, account: &str) -> Scope {
+pub(super) fn scope_of(app: &AppState, account: &str) -> Scope {
     Scope::new(app.protocol.server_id(&app.db), account).unwrap()
 }
 
 /// A person with this exact ID, signed in.
-async fn person(port: u16, app: &AppState, admin: &str, id: &str) -> String {
+pub(super) async fn person(port: u16, app: &AppState, admin: &str, id: &str) -> String {
     app.db.create_user(Some(id), Some(&format!("{id}@example.com")), id, Role::Member).unwrap();
     signed_in(port, admin, id).await.unwrap()
 }
@@ -49,17 +49,17 @@ fn append(app: &AppState, at: i64, appends: Vec<(Scope, Vec<Value>)>) -> Vec<log
     app.db.with_conn(|c| log::append(c, at, |_| Ok(appends))).unwrap()
 }
 
-fn fill(app: &AppState, scope: &Scope, n: u64) {
+pub(super) fn fill(app: &AppState, scope: &Scope, n: u64) {
     for _ in 0..n {
         append(app, AT, vec![(scope.clone(), vec![filler()])]);
     }
 }
 
-fn head(app: &AppState, scope: &Scope) -> log::Head {
+pub(super) fn head(app: &AppState, scope: &Scope) -> log::Head {
     app.db.with_conn(|c| log::head(c, scope, AT)).unwrap()
 }
 
-async fn snapshot(port: u16, auth: &str) -> Value {
+pub(super) async fn snapshot(port: u16, auth: &str) -> Value {
     let (code, head, body) = call_with(port, "GET", "/api/v1/snapshot", auth, V1, "").await;
     assert_eq!(code, 200, "{body}");
     assert_eq!(header(&head, "cache-control"), Some("no-store"), "{head}");
@@ -83,14 +83,14 @@ fn last_event_id(cursor: &str) -> String {
 }
 
 /// One open `GET /api/v1/events`, read record by record.
-struct Stream {
+pub(super) struct Stream {
     s: TcpStream,
     buf: Vec<u8>,
 }
 
 impl Stream {
     /// Opens the stream, or returns the status, head and body it was refused with.
-    async fn open(port: u16, path: &str, auth: &str, extra: &str) -> Result<Stream, (u16, String, Value)> {
+    pub(super) async fn open(port: u16, path: &str, auth: &str, extra: &str) -> Result<Stream, (u16, String, Value)> {
         let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         let auth = if auth.is_empty() { String::new() } else { format!("Authorization: {auth}\r\n") };
         s.write_all(format!("GET {path} HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\n{auth}{extra}\r\n").as_bytes()).await.unwrap();
@@ -115,12 +115,12 @@ impl Stream {
         Ok(Stream { s, buf: rest })
     }
 
-    async fn resume(port: u16, auth: &str, cursor: &str) -> Stream {
+    pub(super) async fn resume(port: u16, auth: &str, cursor: &str) -> Stream {
         Stream::open(port, "/api/v1/events", auth, &last_event_id(cursor)).await.unwrap_or_else(|e| panic!("{e:?}"))
     }
 
     /// The next record, skipping keep-alive comments; None once the server closes the stream.
-    async fn next(&mut self) -> Option<Value> {
+    pub(super) async fn next(&mut self) -> Option<Value> {
         loop {
             if let Some(i) = self.buf.windows(2).position(|w| w == b"\n\n") {
                 let raw: Vec<u8> = self.buf.drain(..i + 2).collect();
@@ -146,22 +146,22 @@ impl Stream {
         }
     }
 
-    async fn ends(mut self) {
+    pub(super) async fn ends(mut self) {
         let next = self.next().await;
         assert_eq!(next, None, "the stream ends");
     }
 
     /// Nothing arrives for a while: the stream waits at the head.
-    async fn quiet(&mut self) {
+    pub(super) async fn quiet(&mut self) {
         assert!(tokio::time::timeout(Duration::from_millis(300), self.next()).await.is_err(), "nothing more yet");
     }
 }
 
-fn commit_record(scope: &Scope, e: &log::Event) -> Value {
+pub(super) fn commit_record(scope: &Scope, e: &log::Event) -> Value {
     json!({ "event": "commit", "id": scope.cursor(&e.epoch, e.seq), "data": e.envelope() })
 }
 
-fn caught_up(epoch: &str, seq: u64) -> Value {
+pub(super) fn caught_up(epoch: &str, seq: u64) -> Value {
     json!({ "event": "caught_up", "data": { "epoch": epoch, "seq": seq.to_string() } })
 }
 
@@ -451,13 +451,13 @@ async fn an_open_stream_ends_with_update_required_when_the_server_switches() {
 
 /// Fixture names for this run's real epochs and cursors, both ways.
 #[derive(Default)]
-struct Names {
+pub(super) struct Names {
     real: HashMap<String, String>,
     fixture: HashMap<String, String>,
 }
 
 impl Names {
-    fn bind(&mut self, fixture: &str, real: &str) {
+    pub(super) fn bind(&mut self, fixture: &str, real: &str) {
         if let Some(r) = self.real.get(fixture) {
             assert_eq!(r, real, "{fixture} names one thing");
         }
@@ -465,12 +465,17 @@ impl Names {
         self.fixture.insert(real.into(), fixture.into());
     }
 
-    fn real<'a>(&'a self, fixture: &'a str) -> &'a str {
+    /// Names `real` as the fixture does where the fixture reuses the name on another Server.
+    pub(super) fn alias(&mut self, fixture: &str, real: &str) {
+        self.fixture.insert(real.into(), fixture.into());
+    }
+
+    pub(super) fn real<'a>(&'a self, fixture: &'a str) -> &'a str {
         self.real.get(fixture).map_or(fixture, String::as_str)
     }
 
     /// `v` with every real epoch and cursor in it named as the fixture names it.
-    fn as_fixture(&self, v: &Value) -> Value {
+    pub(super) fn as_fixture(&self, v: &Value) -> Value {
         match v {
             Value::String(s) => json!(self.fixture.get(s).unwrap_or(s)),
             Value::Array(a) => a.iter().map(|x| self.as_fixture(x)).collect(),
@@ -509,9 +514,18 @@ async fn check_snapshot(w: &Window, names: &mut Names, want: &Value, note: &str)
     assert_eq!(keys(&got), keys(want), "{note}");
 }
 
-/// Replays `protocol/v1/fixtures/m5-isolation.json` on two real Servers. Snapshots and
-/// streams go through the real router; commands, still off there (they answer 501 past the
-/// gate), commit the trace's envelopes through the ordered log with the trace's command IDs.
+/// `v` without its wall-clock times, which the trace fixes and botd takes from its clock,
+/// and without the changes later slices make (`unread.updated` is R9's).
+pub(super) fn untimed(v: &Value) -> Value {
+    match v {
+        Value::Array(a) => a.iter().filter(|x| x["kind"] != "unread.updated").map(untimed).collect(),
+        Value::Object(o) => o.iter().filter(|(k, _)| !matches!(k.as_str(), "at" | "createdAt" | "updatedAt" | "startedAt" | "endedAt")).map(|(k, x)| (k.clone(), untimed(x))).collect::<serde_json::Map<_, _>>().into(),
+        _ => v.clone(),
+    }
+}
+
+/// Replays `protocol/v1/fixtures/m5-isolation.json` on two real Servers, all through the
+/// real router. The threads and Drafts the trace starts with are seeded first.
 #[tokio::test]
 async fn m5_replays() {
     let trace: Value = serde_json::from_str(M5).unwrap();
@@ -531,6 +545,13 @@ async fn m5_replays() {
             None => person(*port, app, admin, account).await,
         };
         windows.insert(name.clone(), Window { port: *port, app: app.clone(), auth, scope: scope_of(app, account), pending: None, open: None });
+    }
+    // The team thread on alpha is Alice's and Bob's; on beta Alice shares it with Carol,
+    // who has no window. Each of Alice's Drafts is at revision 1.
+    for (server, members) in [("srv_alpha", ["acct_alice", "acct_bob"]), ("srv_beta", ["acct_alice", "acct_carol"])] {
+        let app = &servers[server].1;
+        app.db.with_conn(|c| crate::protocol_chat::open_thread(c, server, AT, "th_team", "bot_team", "Team", &members)).unwrap();
+        app.db.with_conn(|c| crate::protocol_chat::put_draft(c, server, "acct_alice", "th_team", 1, "Shipping today", AT)).unwrap();
     }
     let mut names = Names::default();
     let steps = trace["steps"].as_array().unwrap();
@@ -560,7 +581,7 @@ async fn m5_replays() {
                     assert_eq!(got["id"], w.scope.cursor(names.real(want["data"]["epoch"].as_str().unwrap()), seq), "{note}");
                     names.bind(want["id"].as_str().unwrap(), got["id"].as_str().unwrap());
                 }
-                assert_eq!(&names.as_fixture(&got), want, "{note}");
+                assert_eq!(untimed(&names.as_fixture(&got)), untimed(want), "{note}");
             }
             if matches!(sse.last().unwrap()["event"].as_str(), Some("reset" | "update_required")) {
                 w.open.take().unwrap().ends().await;
@@ -587,32 +608,21 @@ async fn m5_replays() {
                 }
             }
             ("POST", "/api/v1/commands") => {
-                let body = &req["body"];
-                assert_eq!(call_with(w.port, method, path, &w.auth, V1, &body.to_string()).await.0, 501, "{note}: commands are still off past the gate");
                 // The commits this command makes are the trace's next records on this Server.
                 let server = &trace["windows"][name]["server"];
-                let mut appends = Vec::new();
-                let mut at = AT;
                 for later in steps[i + 1..].iter().take_while(|s| s.get("sse").is_some_and(|r| r[0]["event"] == "commit")) {
                     let other = later["window"].as_str().unwrap();
                     assert_eq!(&trace["windows"][other]["server"], server);
-                    let data = &later["sse"][0]["data"];
-                    at = data["at"].as_i64().unwrap();
-                    let scope = windows[other].scope.clone();
-                    assert_eq!(head(&windows[other].app, &scope).seq + 1, data["seq"].as_str().unwrap().parse::<u64>().unwrap(), "{note}");
-                    appends.push(Append { scope, changes: data["changes"].as_array().unwrap().clone() });
+                    let seq: u64 = later["sse"][0]["data"]["seq"].as_str().unwrap().parse().unwrap();
+                    assert_eq!(head(&windows[other].app, &windows[other].scope).seq + 1, seq, "{note}");
                 }
                 let w = &windows[name];
-                let e = &want["body"]["entity"];
-                let entity = EntityRef { kind: e["kind"].as_str().unwrap().into(), id: e["id"].as_str().unwrap().into(), rev: e["rev"].as_str().unwrap().parse().unwrap() };
-                let answer = w.app.db.with_conn(|c| log::submit(c, &w.scope, body, at, |_| Ok(log::Decision::Commit { appends, entity: Some(entity), decision_id: None }))).unwrap();
-                assert_eq!((answer.status, names.as_fixture(&answer.body)), (status, want["body"].clone()), "{note}");
-            }
-            ("GET", p) if p.starts_with("/api/v1/commands/") => {
-                assert_eq!(call_with(w.port, method, path, &w.auth, V1, "").await.0, 501, "{note}: lookup is still off past the gate");
-                assert_eq!(status, 404);
-                let id = p.rsplit('/').next().unwrap();
-                assert_eq!(w.app.db.with_conn(|c| log::lookup(c, &w.scope, id)).unwrap(), None, "{note}");
+                let (code, _, got) = call_with(w.port, method, path, &w.auth, V1, &req["body"].to_string()).await;
+                let got = parse(&got);
+                if code == 200 {
+                    names.alias(want["body"]["entity"]["id"].as_str().unwrap(), got["entity"]["id"].as_str().unwrap());
+                }
+                assert_eq!((code, names.as_fixture(&got)), (status, want["body"].clone()), "{note}");
             }
             _ => {
                 let (code, _, got) = call_with(w.port, method, path, &w.auth, V1, "").await;

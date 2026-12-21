@@ -8,9 +8,15 @@
 //! sent", from the durable log, so the hand-off from replay to live can neither skip nor
 //! repeat a commit. A cursor the log can't resume gets `410 resnapshot_required` before the
 //! stream opens, or a `reset` record that ends it once open.
+//!
+//! Chat (ADR 0376) fills the snapshot's chat sections inside its cut, and the stream sends
+//! streaming replies' chunks as `delta` records, read in the same cut as the commits before
+//! them: only once a read reached the head, so a delta never comes before its reply opened
+//! or after it closed.
 
 use super::Claim;
 use super::gate::until_switched;
+use crate::protocol_chat as chat;
 use crate::protocol_log::{self as log, Page, Resnapshot, Scope};
 use crate::rbac::Principal;
 use crate::users::{Caller, SessionConfig};
@@ -33,8 +39,8 @@ const PAGE: usize = 256;
 type Record = Result<SseEvent, Infallible>;
 
 /// Whose mirror a request reads: a signed-in person's, in this Server's partition for them.
-struct Reader {
-    scope: Scope,
+pub(super) struct Reader {
+    pub(super) scope: Scope,
     user: String,
     session: Option<String>,
     key: Option<String>,
@@ -43,7 +49,8 @@ struct Reader {
 impl Reader {
     /// Only people have a mirror. A Bot or a service account is refused, and so is a
     /// request with no person behind it.
-    fn of(app: &AppState, c: &Caller) -> Result<Reader, Response> {
+    #[allow(clippy::result_large_err)]
+    pub(super) fn of(app: &AppState, c: &Caller) -> Result<Reader, Response> {
         let user = match (&c.principal, &c.user) {
             (Principal::Bot, _) => return Err(error(StatusCode::FORBIDDEN, "forbidden", "Only a signed-in person has a mirror, not a Bot.")),
             (_, Some(u)) if u.service || c.service.is_some() => return Err(error(StatusCode::FORBIDDEN, "forbidden", "Only a signed-in person has a mirror, not a service account.")),
@@ -69,17 +76,17 @@ impl Reader {
     }
 }
 
-fn no_store(mut res: Response) -> Response {
+pub(super) fn no_store(mut res: Response) -> Response {
     res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     res
 }
 
 /// The contract's `BasicError`.
-fn error(status: StatusCode, code: &str, message: &str) -> Response {
+pub(super) fn error(status: StatusCode, code: &str, message: &str) -> Response {
     no_store((status, Json(json!({ "code": code, "error": message }))).into_response())
 }
 
-fn failed(e: impl std::fmt::Display) -> Response {
+pub(super) fn failed(e: impl std::fmt::Display) -> Response {
     crate::obs::log::log_warn!("protocol replay: {e}");
     no_store((StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "The Server couldn't read its log. Try again." }))).into_response())
 }
@@ -91,10 +98,11 @@ fn gone(why: Resnapshot) -> Response {
 
 /// The mirrored sections of a snapshot, read inside its cut. Each slice that commits a kind
 /// of change to the log (R7 chat, R8 Drafts, R9 Read Markers, R10 cards) fills its section
-/// here, from the same connection, so the sections and the cursor always agree. Until then
-/// no change reaches the log and every section is empty.
-fn mirror(_conn: &rusqlite::Connection, _scope: &Scope, _head: &log::Head) -> rusqlite::Result<Map<String, Value>> {
-    let Value::Object(m) = json!({
+/// here, from the same connection, so the sections and the cursor always agree. Chat fills
+/// threads, messages, history, Drafts, Runs, Steps and replies; the rest stay empty until
+/// their slice commits them.
+fn mirror(conn: &rusqlite::Connection, scope: &Scope, _head: &log::Head) -> rusqlite::Result<Map<String, Value>> {
+    let Value::Object(mut m) = json!({
         "bots": [],
         "arrangement": { "rev": "0", "order": [], "pins": [] },
         "threads": [],
@@ -110,6 +118,7 @@ fn mirror(_conn: &rusqlite::Connection, _scope: &Scope, _head: &log::Head) -> ru
     }) else {
         unreachable!("an object")
     };
+    m.extend(chat::sections(conn, &scope.account_id)?);
     Ok(m)
 }
 
@@ -165,8 +174,21 @@ fn requested_cursor(headers: &HeaderMap, query: Option<&str>) -> Result<String, 
     }
 }
 
-fn read(app: &AppState, scope: &Scope, cursor: &str) -> log::Result<Result<Page, Resnapshot>> {
-    app.db.with_conn(|conn| log::events_after(conn, scope, cursor, PAGE))
+/// A page of commits after `cursor` and, when it reaches the head, the streaming replies'
+/// chunks after `sent`, read in the same cut.
+struct Read {
+    page: Page,
+    deltas: Option<(Vec<Value>, chat::Sent)>,
+}
+
+fn read(app: &AppState, scope: &Scope, cursor: &str, sent: &chat::Sent) -> log::Result<Result<Read, Resnapshot>> {
+    let got = app.db.with_conn(|conn| {
+        log::events_after_with(conn, scope, cursor, PAGE, |conn, page| {
+            let reached = page.events.last().map_or(page.head.seq, |e| e.seq);
+            if reached < page.head.seq { Ok(None) } else { chat::deltas(conn, &scope.account_id, sent).map(Some) }
+        })
+    })?;
+    Ok(got.map(|(page, deltas)| Read { page, deltas }))
 }
 
 /// `GET /api/v1/events`.
@@ -182,14 +204,28 @@ pub async fn events(State(app): State<AppState>, Extension(a): Extension<Arc<Aut
     };
     let mut changes = log::watch();
     changes.borrow_and_update();
-    let page = match read(&app, &reader.scope, &cursor) {
+    let page = match read(&app, &reader.scope, &cursor, &chat::Sent::new()) {
         Ok(Ok(p)) => p,
         Ok(Err(why)) => return gone(why),
         Err(e) => return failed(e),
     };
     let mut check = tokio::time::interval(crate::SESSION_RECHECK);
     check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let tail = Tail { app: app.clone(), reader, sessions: a.sessions, cursor, page: Some(page), pending: VecDeque::new(), checked: Instant::now(), live: false, behind: false, ended: false, changes, check };
+    let tail = Tail {
+        app: app.clone(),
+        reader,
+        sessions: a.sessions,
+        cursor,
+        sent: chat::Sent::new(),
+        page: Some(page),
+        pending: VecDeque::new(),
+        checked: Instant::now(),
+        live: false,
+        behind: false,
+        ended: false,
+        changes,
+        check,
+    };
     let records = stream::unfold(tail, Tail::next);
     let sse = Sse::new(until_switched(&app.protocol, client, records)).keep_alive(KeepAlive::default());
     ([("x-accel-buffering", "no")], sse).into_response()
@@ -197,6 +233,11 @@ pub async fn events(State(app): State<AppState>, Extension(a): Extension<Arc<Aut
 
 fn commit(e: &log::Event) -> Record {
     Ok(SseEvent::default().event("commit").id(&e.cursor).data(e.envelope().to_string()))
+}
+
+/// A provisional `delta`: no `id`, so it never moves the cursor.
+fn delta(d: &Value) -> Record {
+    Ok(SseEvent::default().event("delta").data(d.to_string()))
 }
 
 fn caught_up(epoch: &str, seq: u64) -> Record {
@@ -214,8 +255,10 @@ struct Tail {
     sessions: SessionConfig,
     /// The last commit sent, or the cursor the stream opened at.
     cursor: String,
+    /// Where it is in each streaming reply.
+    sent: chat::Sent,
     /// A page already read and not yet sent.
-    page: Option<Page>,
+    page: Option<Read>,
     /// Records of the last page not yet sent.
     pending: VecDeque<Record>,
     /// When the caller's credentials were last checked.
@@ -262,7 +305,7 @@ impl Tail {
                     }
                     self.checked = Instant::now();
                     self.changes.borrow_and_update();
-                    match read(&self.app, &self.reader.scope, &self.cursor) {
+                    match read(&self.app, &self.reader.scope, &self.cursor, &self.sent) {
                         Ok(Ok(p)) => p,
                         Ok(Err(why)) => {
                             self.ended = true;
@@ -276,12 +319,17 @@ impl Tail {
                     }
                 }
             };
+            let Read { page, deltas } = page;
             let mut out: VecDeque<Record> = page.events.iter().map(commit).collect();
             let reached = page.events.last().map_or(page.head.seq, |e| e.seq);
             if let Some(e) = page.events.last() {
                 self.cursor = e.cursor.clone();
             }
             self.behind = reached < page.head.seq;
+            if let Some((chunks, sent)) = deltas {
+                out.extend(chunks.iter().map(delta));
+                self.sent = sent;
+            }
             if !self.live && !self.behind {
                 out.push_back(caught_up(&page.head.epoch, page.head.seq));
                 self.live = true;

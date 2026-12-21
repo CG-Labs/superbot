@@ -4,8 +4,9 @@
 //! (ADR 0366, Q20) are in [`cohort`]. Sign-in for Window Clients
 //! (`/api/auth/session*`, ADR 0367) is mounted here too, outside the gate, and v1 writes on
 //! the session cookie need its CSRF token. Snapshots and the event stream (ADR 0369) are in
-//! [`replay`].
+//! [`replay`]; chat commands, receipts and replies (ADR 0376) in [`chat`].
 
+pub mod chat;
 pub mod cohort;
 pub mod csrf;
 pub mod gate;
@@ -184,9 +185,9 @@ pub fn routes(app: AppState) -> Router<AppState> {
         .route("/v1/snapshot", get(replay::snapshot))
         .route("/v1/history", get(off))
         .route("/v1/events", get(replay::events))
-        .route("/v1/replies/{reply_id}", get(off))
-        .route("/v1/commands", post(off))
-        .route("/v1/commands/{command_id}", get(off))
+        .route("/v1/replies/{reply_id}", get(chat::reply))
+        .route("/v1/commands", post(chat::command))
+        .route("/v1/commands/{command_id}", get(chat::lookup))
         .route("/v1/cards/{card_id}/challenges", post(off))
         .route("/v1", any(not_found))
         .route("/v1/", any(not_found))
@@ -243,6 +244,8 @@ async fn not_found() -> Response {
     (StatusCode::NOT_FOUND, Json(json!({ "code": "not_found", "error": "Not found." }))).into_response()
 }
 
+#[cfg(test)]
+mod chat_http_tests;
 #[cfg(test)]
 mod cohort_http_tests;
 #[cfg(test)]

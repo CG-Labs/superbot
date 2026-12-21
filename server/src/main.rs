@@ -181,6 +181,10 @@ mod price_check;
 #[cfg(test)]
 mod price_check_http_tests;
 mod protocol;
+// Protocol v1's chat events (ADR 0376). The Bot-side API (`commit`, `append_delta`) is
+// driven by tests until a runner drives it.
+#[allow(dead_code)]
+mod protocol_chat;
 // Protocol v1's ordered log (ADR 0363), read by `protocol::replay` (ADR 0369).
 #[allow(dead_code)]
 mod protocol_log;
