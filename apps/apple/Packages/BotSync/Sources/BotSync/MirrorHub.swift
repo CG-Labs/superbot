@@ -5,7 +5,8 @@ import Foundation
 /// The app's mirrors: one ``MirrorSync`` per partition, shared by every window showing it, so
 /// two windows on one Account never hold two streams or two copies. A window that switches
 /// Account detaches from one partition and attaches to another; the last window to leave stops
-/// that partition's stream, and its stored mirror stays for next time. Signing out purges.
+/// that partition's stream, and its stored mirror stays for next time. Signing out purges; the
+/// windows still showing the partition keep their engine, which reconnects once signed in.
 ///
 /// Each new engine takes over its partition's lease, so an engine that was stopped but is still
 /// finishing a snapshot or commit can't overwrite what its replacement wrote.
@@ -95,21 +96,35 @@ public actor MirrorHub {
 
     /// Deletes every mirror the scope covers and stops their streams. The store is purged
     /// first, so a write still on its way is refused rather than resurrecting the Account.
-    /// Windows stay attached and see no mirror until they move or the Account signs in again.
-    /// If the stored records can't be deleted, the store hides them and the hub keeps retrying.
+    /// Windows stay attached to the same engine and see no mirror until they move or the
+    /// Account signs in again and ``resume()`` reconnects it. If the stored records can't be
+    /// deleted, the store hides them and the hub keeps retrying.
     public func purge(_ scope: MirrorScope) async throws(MirrorError) {
-        defer {
-            for (partition, engine) in engines where scope.covers(partition) {
-                engine.task?.cancel()
-                engines[partition] = Engine(sync: makeSync(for: partition), windows: engine.windows)
-            }
-        }
+        var failure: MirrorError?
         do {
             try await store.purge(scope)
         } catch {
+            failure = error
             retryPurgesLater()
-            throw error
         }
+        var resets: [Task<Void, Never>] = []
+        for (partition, var engine) in engines where scope.covers(partition) {
+            let sync = engine.sync
+            let previous = engine.task ?? engine.draining
+            previous?.cancel()
+            // The next run waits for the reset as well as the old run, so it never reuses the
+            // purged Account's lease.
+            let reset = Task { await sync.reset() }
+            engine.task = nil
+            engine.draining = Task {
+                await reset.value
+                return await previous?.value ?? .cancelled
+            }
+            engines[partition] = engine
+            resets.append(reset)
+        }
+        for reset in resets { await reset.value }
+        if let failure { throw failure }
     }
 
     /// The partitions with a running stream.

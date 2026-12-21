@@ -131,6 +131,20 @@ public actor MirrorSync {
         halted = true
     }
 
+    /// Forgets the purged Account so this engine can serve the next one to sign in: drops its
+    /// lease, so the next ``connect()`` takes over a fresh one, and goes back to disconnected
+    /// with actions off. Like ``halt()``, it ignores whatever the current connection still
+    /// reports until the next ``connect()``.
+    public func reset() {
+        lease = nil
+        retryHint = nil
+        let before = gate.phase
+        gate = SyncGate(partition: partition)
+        halted = true
+        guard gate.phase != before else { return }
+        for continuation in watchers.values { continuation.yield(gate.phase) }
+    }
+
     private func stream() async throws -> Ending {
         let lease = await currentLease()
         guard await store.isValid(lease) else { return .purged }

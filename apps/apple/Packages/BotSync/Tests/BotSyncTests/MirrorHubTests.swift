@@ -30,6 +30,15 @@ actor Latch {
     }
 }
 
+/// Whether the Account has a session the connector can use.
+actor Session {
+    private(set) var signedIn = true
+
+    func set(_ signedIn: Bool) {
+        self.signedIn = signedIn
+    }
+}
+
 @Suite struct MirrorHubTests {
     let alice = try! Fixtures.partition(server: "srv_alpha", account: "acct_alice")
     let bob = try! Fixtures.partition(server: "srv_alpha", account: "acct_bob")
@@ -196,6 +205,54 @@ actor Latch {
         await hub.reconnect(alice)
         await eventually("the reconnect reached botd") { server.sent.count == 2 }
         await eventually("the guidance cleared") { await sync.phase == .disconnected }
+    }
+
+    /// A window still showing an Account that signs out keeps its engine: once the Account
+    /// signs in again and the hub resumes, the window sees the stream come back and can act.
+    @Test func aWindowLeftOnASignedOutAccountReconnectsAfterSignIn() async throws {
+        let snapshot = try Fixtures.json(try Wire.snapshot(server: "srv_alpha", account: "acct_alice"))
+        let caughtUp = try Fixtures.sse([Wire.caughtUp(seq: 10)])
+        let server = ScriptedBotd([
+            .init(method: "GET", route: "/api/v1/snapshot", cursor: nil) { ScriptedBotd.response(status: 200, json: snapshot) },
+            .init(method: "GET", route: "/api/v1/events", cursor: "cur_ep_1_10") { ScriptedBotd.openStream(caughtUp) },
+            .init(method: "GET", route: "/api/v1/snapshot", cursor: nil) { ScriptedBotd.response(status: 200, json: snapshot) },
+            .init(method: "GET", route: "/api/v1/events", cursor: "cur_ep_1_10") { ScriptedBotd.openStream(caughtUp) },
+        ])
+        let session = Session()
+        let alice = self.alice
+        let hub = MirrorHub(store: MirrorStore(persistence: InMemoryMirrorPersistence()), policy: .immediate) { partition in
+            guard partition == alice, await session.signedIn else { throw BotAPIError.unauthorized(message: "no session") }
+            return try BotClient.scripted(server, partition: partition)
+        }
+        let window = await hub.attach(UUID(), to: alice)
+        var phases = await window.phases().makeAsyncIterator()
+        await eventually("Alice is live") { await window.allowsActions }
+
+        await session.set(false)
+        try await hub.purge(.partition(alice))
+        #expect(await !window.allowsActions)
+        #expect(await hub.sync(for: alice) === window, "the window keeps the engine it holds")
+        await hub.resume()
+        await eventually("the signed-out resume stopped") { await hub.running.isEmpty }
+        #expect(await !window.allowsActions)
+
+        await session.set(true)
+        await hub.resume()
+        await eventually("the window can act again") { await window.allowsActions }
+        // Every phase up to now is buffered only once the window is live again.
+        guard await window.allowsActions else { return }
+        var lives = 0
+        var droppedAfterLive = false
+        while lives < 2, let phase = await phases.next() {
+            if case .live = phase {
+                lives += 1
+            } else if lives == 1, phase == .disconnected {
+                droppedAfterLive = true
+            }
+        }
+        #expect(droppedAfterLive && lives == 2, "the window's phase stream saw the sign-out and the reconnect")
+        #expect(server.sent.count == 4, "a fresh snapshot and stream after signing in again")
+        #expect(await hub.store.mirror(for: alice)?.sequence == 10)
     }
 
     /// A purge whose records can't be deleted hides them and keeps retrying until they're gone.
