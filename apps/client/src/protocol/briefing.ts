@@ -415,6 +415,8 @@ export type BriefingNotice =
 
 export interface BriefingSnapshot {
   view: MirrorView;
+  /** Changes on every sign-in, sign-out, switch and lock: anything a screen holds for the old value is void. */
+  session: number;
   status: BriefingStatus;
   /** `daily_briefing_v1` for this person's cohort; null until the mirror holds capabilities. */
   flag: boolean | null;
@@ -430,7 +432,10 @@ export interface BriefingSnapshot {
   busy: BriefingAction | null;
   /** Connect, schedule and resume: only while live, with the flag on and versions matching. */
   canStart: boolean;
-  /** Pause, disconnect and turning it off: whenever signed in and unlocked, flag on, off or unknown. */
+  /**
+   * Pause, disconnect and turning it off: whenever signed in and unlocked, flag on, off or
+   * unknown, and even when one read failed: each still needs its own resource loaded.
+   */
   canStop: boolean;
   threadId: string | null;
   /** The briefing thread, newest first. */
@@ -990,6 +995,7 @@ export class DailyBriefing {
     const step: SetupStep = !source?.connected ? "connect" : !routine ? "schedule" : "done";
     return {
       view,
+      session: this.generation,
       status,
       flag: this.flag,
       source,
@@ -1000,7 +1006,7 @@ export class DailyBriefing {
       connecting: show ? this.connecting : null,
       busy: this.busy,
       canStart: show && view.canAct && !view.updateRequired && this.busy === null,
-      canStop: signedIn && this.busy === null && (status === "ready" || status === "off" || status === "unavailable" || status === "limited"),
+      canStop: signedIn && this.busy === null && status !== "loading",
       threadId,
       entries,
       coverage: entries.find((e) => e.kind === "briefing")?.coverage ?? null,

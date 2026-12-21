@@ -544,6 +544,46 @@ for (const mode of MODES) {
         expect(botd.disconnects).toBe(1);
       });
 
+      it("keeps stopping what loaded when the other read fails", async () => {
+        botd.consentDone();
+        botd.routine = { time: "07:30", timezone: "Europe/London", pausedAt: null };
+        const broken = { status: 500, body: { code: "internal", error: "Broken." } };
+        botd.override = (_w, req) => (req.method === "GET" && req.path === "/api/sources" ? broken : undefined);
+        const first = await windowOn(botd, mode);
+        expect(first.b.snapshot).toMatchObject({ status: "error", canStop: true, canStart: false, source: null, routine: { paused: false } });
+        expect(await first.b.disconnect()).toBe("refused");
+        expect(await first.b.pause()).toBe("ok");
+        expect(await first.b.removeRoutine()).toBe("ok");
+        expect(botd).toMatchObject({ disconnects: 0, routine: null });
+
+        botd.routine = { time: "07:30", timezone: "Europe/London", pausedAt: null };
+        botd.override = (_w, req) => (req.method === "GET" && req.path === "/api/briefing/routine" ? broken : undefined);
+        const second = await windowOn(botd, mode);
+        expect(second.b.snapshot).toMatchObject({ status: "error", canStop: true, source: { connected: true }, routine: null });
+        expect(await second.b.pause()).toBe("refused");
+        expect(await second.b.removeRoutine()).toBe("refused");
+        expect(await second.b.disconnect()).toBe("ok");
+        expect(botd.disconnects).toBe(1);
+      });
+
+      it("names each session, so a screen can drop what it held for the last one", async () => {
+        const { rig, b } = await windowOn(botd, mode);
+        const seen = [b.snapshot.session];
+        rig.lock();
+        await settle();
+        seen.push(b.snapshot.session);
+        rig.unlock();
+        await settle();
+        seen.push(b.snapshot.session);
+        botd.accountId = "acct_bob";
+        await rig.switchAccount("acct_bob");
+        await settle();
+        seen.push(b.snapshot.session);
+        expect(seen[1]).not.toBe(seen[0]);
+        expect(seen[3]).not.toBe(seen[2]);
+        expect(b.snapshot.status).toBe("ready");
+      });
+
       it("shuts the version gate on a 426 so nothing new starts", async () => {
         const { b, rig } = await windowOn(botd, mode);
         botd.override = (_w, req) => (req.path === "/api/sources/m365/connect" ? { status: 426, body: UPDATE } : undefined);

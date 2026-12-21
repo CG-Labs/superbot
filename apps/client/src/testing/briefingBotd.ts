@@ -66,6 +66,8 @@ export class BriefingBotd {
   now = T0;
   flag = true;
   capRevision = 1;
+  /** Whose snapshot this is; a test switching accounts changes it, and the source and Routine with it. */
+  accountId = "acct_ana";
   /** This Server reads Microsoft 365 inboxes (R12's app registration). */
   available = true;
   account: Account | null = null;
@@ -127,7 +129,7 @@ export class BriefingBotd {
   snapshot(): Json {
     return {
       protocolVersion: "1.0",
-      scope: { serverId: "srv_rig", accountId: "acct_ana" },
+      scope: { serverId: "srv_rig", accountId: this.accountId },
       epoch: EPOCH,
       head: String(this.seq),
       cursor: cursorAt(this.seq),

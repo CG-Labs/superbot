@@ -171,13 +171,28 @@ type Confirm = "disconnect" | "remove" | null;
 /** How many entries show before "Show earlier"; keeps the tab order short. */
 export const RECENT = 3;
 
+const ids = new WeakMap<DailyBriefing, number>();
+let lastId = 0;
+function idOf(briefing: DailyBriefing): number {
+  let id = ids.get(briefing);
+  if (id === undefined) ids.set(briefing, (id = ++lastId));
+  return id;
+}
+
 /**
  * The Daily Briefing for Windows and the web (ADR 0390): setup, coverage, pause and resume,
  * disconnect, and the briefing thread with its source links. Every control is a button or a
  * field in reading order; confirmations take focus and close with Escape, and focus returns to
- * what opened them. Notices are live regions.
+ * what opened them. Notices are live regions. A new session (sign-in, switch, lock) or
+ * controller starts the panel afresh, so nothing opened for one account acts on another.
  */
 export function DailyBriefingPanel({ briefing }: { briefing: DailyBriefing }) {
+  const { session, status } = useDailyBriefing(briefing);
+  const away = status === "locked" || status === "signed_out";
+  return <SessionPanel key={`${idOf(briefing)}:${session}:${away ? "away" : "here"}`} briefing={briefing} session={session} />;
+}
+
+function SessionPanel({ briefing, session }: { briefing: DailyBriefing; session: number }) {
   const s = useDailyBriefing(briefing);
   const styles = useStyles();
   const ui = useUi();
@@ -198,6 +213,18 @@ export function DailyBriefingPanel({ briefing }: { briefing: DailyBriefing }) {
     remove: useRef<ViewHandle>(null),
     cancel: useRef<ViewHandle>(null),
     notice: useRef<ViewHandle>(null),
+  };
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+  /** A press or a reply from before the session changed is dropped. */
+  const live = () => alive.current && briefing.snapshot.session === session;
+  const guarded = (fn: () => unknown) => () => {
+    if (live()) void fn();
   };
   const want = useRef<FocusTarget | null>(null);
   const [, rerender] = useState(0);
@@ -248,7 +275,9 @@ export function DailyBriefingPanel({ briefing }: { briefing: DailyBriefing }) {
   };
   const confirmed = async () => {
     const kind = confirm;
+    if (!live()) return;
     const ok = kind === "disconnect" ? await briefing.disconnect() : await briefing.removeRoutine();
+    if (!live()) return;
     want.current = ok === "ok" ? (kind === "disconnect" ? "connect" : "notice") : kind === "remove" ? "remove" : "disconnect";
     setConfirm(null);
   };
@@ -259,7 +288,9 @@ export function DailyBriefingPanel({ briefing }: { briefing: DailyBriefing }) {
     setEditing(true);
   };
   const save = async () => {
+    if (!live()) return;
     const ok = await briefing.schedule(time.trim(), zone.trim());
+    if (!live()) return;
     if (ok === "ok" && editing) {
       want.current = "change";
       setEditing(false);
@@ -276,7 +307,7 @@ export function DailyBriefingPanel({ briefing }: { briefing: DailyBriefing }) {
       testID="briefing-notice"
     >
       <Text style={ui.text}>{notice}</Text>
-      <PillButton label="Dismiss" small name="Dismiss notice" onPress={() => briefing.dismissNotice()} />
+      <PillButton label="Dismiss" small name="Dismiss notice" onPress={guarded(() => briefing.dismissNotice())} />
     </View>
   ) : null;
 
@@ -304,7 +335,7 @@ export function DailyBriefingPanel({ briefing }: { briefing: DailyBriefing }) {
   const stops = (
     <View style={ui.actions} role="group" aria-label="Stop the Daily Briefing">
       {s.routine && !s.routine.paused ? (
-        <PillButton ref={refs.pause} label="Pause" disabled={!s.canStop} busy={s.busy === "pause"} busyLabel="Pausing…" onPress={() => void briefing.pause()} hint="No briefings come until you resume." />
+        <PillButton ref={refs.pause} label="Pause" disabled={!s.canStop} busy={s.busy === "pause"} busyLabel="Pausing…" onPress={guarded(() => briefing.pause())} hint="No briefings come until you resume." />
       ) : null}
       {s.source?.connected || s.connecting ? (
         <PillButton ref={refs.disconnect} label="Disconnect inbox" disabled={!s.canStop || confirm !== null} onPress={() => ask("disconnect")} hint="Asks before deleting SuperBot's access to your inbox." />
@@ -342,10 +373,17 @@ export function DailyBriefingPanel({ briefing }: { briefing: DailyBriefing }) {
         ) : (
           <View style={[styles.notice, ui.noticeWarn]} role="alert">
             <Text style={ui.text}>Couldn't load your Daily Briefing.</Text>
-            <PillButton label="Try again" onPress={() => void briefing.reload()} />
+            <PillButton label="Try again" onPress={guarded(() => briefing.reload())} />
           </View>
         )}
         {noticeBox}
+        {s.status === "error" && (s.source?.connected || s.routine) ? (
+          <>
+            <Text style={ui.dim}>You can still stop what did load.</Text>
+            {stops}
+            {confirmBox}
+          </>
+        ) : null}
       </View>
     );
   }
@@ -398,8 +436,8 @@ export function DailyBriefingPanel({ briefing }: { briefing: DailyBriefing }) {
             <View style={styles.step} testID="briefing-connecting">
               <Text style={ui.text}>Finish in your browser. The link works until {when(s.connecting.expiresAt, undefined)}.</Text>
               <View style={ui.actions}>
-                <PillButton ref={refs.finished} label="I've finished" tone="primary" onPress={() => briefing.checkConnection()} hint="Checks now instead of waiting." />
-                <PillButton label="Cancel" name="Cancel connecting" onPress={() => briefing.cancelConnect()} />
+                <PillButton ref={refs.finished} label="I've finished" tone="primary" onPress={guarded(() => briefing.checkConnection())} hint="Checks now instead of waiting." />
+                <PillButton label="Cancel" name="Cancel connecting" onPress={guarded(() => briefing.cancelConnect())} />
               </View>
             </View>
           ) : (
@@ -415,7 +453,7 @@ export function DailyBriefingPanel({ briefing }: { briefing: DailyBriefing }) {
                   disabled={!s.canStart}
                   busy={s.busy === "connect"}
                   busyLabel="Opening…"
-                  onPress={() => void briefing.connect()}
+                  onPress={guarded(() => briefing.connect())}
                 />
               </View>
               {!s.view.canAct ? <Text style={ui.faint}>{s.view.updateRequired ? "Update SuperBot to connect." : "Catching up with the Server…"}</Text> : null}
@@ -530,7 +568,7 @@ export function DailyBriefingPanel({ briefing }: { briefing: DailyBriefing }) {
         {s.coverage ? <CoverageNotes coverage={s.coverage} /> : null}
         {s.routine?.paused ? (
           <View style={ui.actions}>
-            <PillButton ref={refs.resume} label="Resume" tone="primary" disabled={!s.canStart} busy={s.busy === "resume"} busyLabel="Resuming…" onPress={() => void briefing.resume()} />
+            <PillButton ref={refs.resume} label="Resume" tone="primary" disabled={!s.canStart} busy={s.busy === "resume"} busyLabel="Resuming…" onPress={guarded(() => briefing.resume())} />
           </View>
         ) : null}
         {stops}
@@ -546,7 +584,7 @@ export function DailyBriefingPanel({ briefing }: { briefing: DailyBriefing }) {
         ) : (
           <View role="list" aria-label="Briefings, newest first" style={styles.list}>
             {shown.map((e) => (
-              <Entry key={e.id} entry={e} zone={zoneOf} onOpen={(c) => void briefing.openSource(e.id, c.id)} />
+              <Entry key={e.id} entry={e} zone={zoneOf} onOpen={(c) => guarded(() => briefing.openSource(e.id, c.id))()} />
             ))}
           </View>
         )}

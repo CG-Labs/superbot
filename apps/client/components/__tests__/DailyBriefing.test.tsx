@@ -210,6 +210,94 @@ for (const mode of MODES) {
       expect(button("Connect inbox")).toBeOnTheScreen();
     });
 
+    it("keeps Pause and Turn off when the inbox couldn't be read", async () => {
+      const user = userEvent.setup();
+      botd.consentDone();
+      botd.routine = { time: "07:30", timezone: "Europe/London", pausedAt: null };
+      botd.override = (_w, req) => (req.method === "GET" && req.path === "/api/sources" ? { status: 500, body: { code: "internal", error: "Broken." } } : undefined);
+      await windowOn(botd, mode);
+      expect(screen.getByText("Couldn't load your Daily Briefing.")).toBeOnTheScreen();
+      expect(button("Try again")).toBeOnTheScreen();
+      noButton("Disconnect inbox");
+      await user.press(button("Pause"));
+      await flush();
+      expect(botd.routine?.pausedAt).not.toBeNull();
+      await user.press(button("Turn off"));
+      await user.press(within(dialog()!).getByRole("button", { name: "Turn off" }));
+      await flush();
+      expect(botd.routine).toBeNull();
+    });
+
+    describe("when another account takes over", () => {
+      const toBob = async (rig: Rig, routine: BriefingBotd["routine"]) => {
+        botd.accountId = "acct_bob";
+        botd.consentDone("bob@contoso.example");
+        botd.routine = routine;
+        await act(() => rig.switchAccount("acct_bob"));
+        await flush();
+      };
+
+      it("closes a confirmation opened for the last one, so it can't act on this one", async () => {
+        const user = userEvent.setup();
+        botd.consentDone();
+        botd.routine = { time: "07:30", timezone: "Europe/London", pausedAt: null };
+        const { rig } = await windowOn(botd, mode);
+        await user.press(button("Disconnect inbox"));
+        expect(dialog()).not.toBeNull();
+        await toBob(rig, { time: "06:00", timezone: "Europe/Zurich", pausedAt: null });
+        expect(dialog()).toBeNull();
+        noButton("Disconnect");
+        expect(screen.getByTestId("briefing-connected")).toHaveTextContent("Connected as bob@contoso.example.", { exact: false });
+        expect(botd.disconnects).toBe(0);
+      });
+
+      it("drops the last one's time editor and typed values", async () => {
+        const user = userEvent.setup();
+        botd.consentDone();
+        botd.routine = { time: "07:30", timezone: "Europe/London", pausedAt: null };
+        const { rig } = await windowOn(botd, mode);
+        await user.press(button("Change time"));
+        const time = screen.getByLabelText("Time (24-hour, such as 08:00)");
+        await user.clear(time);
+        await user.type(time, "09:15");
+        await toBob(rig, { time: "06:00", timezone: "Europe/Zurich", pausedAt: null });
+        expect(screen.queryByLabelText("Time (24-hour, such as 08:00)")).toBeNull();
+        expect(screen.getByTestId("briefing-schedule")).toHaveTextContent("Every day at 06:00 (Europe/Zurich).");
+        await user.press(button("Change time"));
+        expect(screen.getByLabelText("Time (24-hour, such as 08:00)")).toHaveProp("value", "06:00");
+        expect(rig.requests.filter((r) => r.method === "PUT")).toEqual([]);
+      });
+
+      it("starts a new schedule from the defaults, not what the last one typed", async () => {
+        const user = userEvent.setup();
+        botd.consentDone();
+        const { rig } = await windowOn(botd, mode);
+        const time = screen.getByLabelText("Time (24-hour, such as 08:00)");
+        await user.clear(time);
+        await user.type(time, "09:15");
+        await toBob(rig, null);
+        expect(screen.getByLabelText("Time (24-hour, such as 08:00)")).toHaveProp("value", "08:00");
+      });
+
+      it("drops a disconnect still in flight from the last one", async () => {
+        const user = userEvent.setup();
+        botd.consentDone();
+        botd.routine = { time: "07:30", timezone: "Europe/London", pausedAt: null };
+        const { rig } = await windowOn(botd, mode);
+        let release!: () => void;
+        const held = new Promise<void>((r) => (release = r));
+        botd.override = (_w, req) => (req.method === "DELETE" ? held.then(() => ({ status: 200, body: { disconnected: true } })) : undefined);
+        await user.press(button("Disconnect inbox"));
+        await user.press(button("Disconnect"));
+        await toBob(rig, { time: "06:00", timezone: "Europe/Zurich", pausedAt: null });
+        release();
+        await flush();
+        expect(screen.queryByTestId("briefing-notice")).toBeNull();
+        expect(dialog()).toBeNull();
+        expect(screen.getByTestId("briefing-connected")).toHaveTextContent("Connected as bob@contoso.example.", { exact: false });
+      });
+    });
+
     it("turns the Daily Briefing off after asking", async () => {
       const user = userEvent.setup();
       botd.consentDone();

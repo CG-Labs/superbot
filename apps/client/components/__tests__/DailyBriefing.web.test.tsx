@@ -206,6 +206,35 @@ for (const mode of MODES) {
         expect(notice()?.getAttribute("role")).toBe("status");
       });
 
+      it("keeps Pause and Turn off in the tab order when the inbox couldn't be read", async () => {
+        botd.override = (_w, req) => (req.method === "GET" && req.path === "/api/sources" ? { status: 500, body: { code: "internal", error: "Broken." } } : undefined);
+        await windowOn(botd, mode);
+        expect(document.querySelector('[role="region"] [role="alert"]')?.textContent).toMatch(/^Couldn't load your Daily Briefing\./);
+        expect(tabNames()).toEqual(["Try again", "Pause", "Turn off"]);
+        await focus("Turn off");
+        await key("Enter");
+        expect(focused()).toBe("Cancel");
+        await key("Escape");
+        expect(focused()).toBe("Turn off");
+      });
+
+      it("closes a confirmation when another account takes over, and Escape no longer reaches it", async () => {
+        const { rig } = await windowOn(botd, mode);
+        await focus("Disconnect inbox");
+        await key("Enter");
+        expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
+        botd.accountId = "acct_bob";
+        botd.consentDone("bob@contoso.example");
+        await act(() => rig.switchAccount("acct_bob"));
+        await flush();
+        expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+        expect(tabNames()).toEqual(["Change time", "Pause", "Disconnect inbox", "Turn off"]);
+        await focus("Pause");
+        await key("Escape");
+        expect(focused()).toBe("Pause");
+        expect(botd.disconnects).toBe(0);
+      });
+
       it("disconnects by keyboard, and focus lands on Connect", async () => {
         await windowOn(botd, mode);
         await focus("Disconnect inbox");
