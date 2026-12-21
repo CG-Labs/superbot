@@ -585,7 +585,9 @@ export class DraftComposer {
       this.outbox.splice(this.outbox.indexOf(o), 1);
       if (failure === "offline") this.restored.set(o.commandId, o.text);
       this.text = o.text;
-      if (failure === "conflict" && newest.text !== o.text && compareCounters(newest.rev, o.draftRev) > 0) {
+      // A newer Draft from elsewhere (seen by a rejection, or followed while the send was lost)
+      // is never saved over by the restored text: it is a conflict over the send's own base.
+      if (newest.text !== o.text && compareCounters(newest.rev, o.draftRev) > 0) {
         this.base = { rev: o.draftRev, text: o.baseText };
         this.conflict = { theirs: newest };
       } else {

@@ -365,6 +365,34 @@ for (const [label, A, B] of PAIRS) {
       for (const w of [a, b]) expect(world.texts(w)).toEqual(["Ship it"]);
     });
 
+    it("restores a send that never arrived as a conflict over a newer Draft another window saved meanwhile", async () => {
+      const [a, b] = await world.pair(A, B);
+      const [ca, cb] = [a.c(), b.c()];
+      ca.setText("Ship it");
+      await ca.flush();
+      await world.idle();
+      const lost = { kind: "message.send", when: "before" } as const;
+      world.botd.fail(lost, lost, lost);
+      expect(await ca.send()).toMatchObject({ ok: true, message: { state: "unknown" } });
+      cb.setText("Newer words");
+      await cb.flush();
+      await world.idle();
+      expect(ca.view).toMatchObject({ text: "Newer words", rev: "2", status: "synced", outgoing: [expect.objectContaining({ state: "unknown" })] });
+      world.timers.advance(1000);
+      await world.idle();
+      expect(a.rig.requests.filter((r) => r.path === "/api/v1/commands/cmd_a_0002")).toHaveLength(1);
+      expect(ca.view).toMatchObject({ text: "Ship it", rev: "1", status: "conflict", conflict: { theirs: { rev: "2", text: "Newer words" } }, outgoing: [], canSend: false });
+      world.timers.advance(MAX_WAIT * 5);
+      await world.idle();
+      expect(world.got("draft.save", a)).toEqual([expect.objectContaining({ baseRev: "0", text: "Ship it" })]);
+      expect(cb.view).toMatchObject({ text: "Newer words", rev: "2", status: "synced" });
+      await ca.keepMine();
+      await world.idle();
+      expect(world.got("draft.save", a).at(-1)).toMatchObject({ baseRev: "2", text: "Ship it" });
+      expect(cb.view).toMatchObject({ text: "Ship it", rev: "3", status: "synced" });
+      expect(world.got("message.send")).toEqual([]);
+    });
+
     it("finds a send whose every answer was lost by its ID while the stream holds its commit, and shows it once", async () => {
       const [a, b] = await world.pair(A, B);
       const ca = a.c();
