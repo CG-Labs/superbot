@@ -742,6 +742,8 @@ async fn a_follow_up_another_server_holds_is_left_until_its_lease_runs_out() {
     let server = app.protocol.server_id(&app.db).to_string();
     app.db.with_conn(|c| chat::commit(c, &server, &thread_id(&ana), crate::db::now(), vec![Op::Run { id: run.clone(), state: RunState::Running, waiting_reason: None }])).unwrap();
     with(&app, |c| c.execute("INSERT INTO briefing_claims (run_id, user_id, owner, until) VALUES (?, ?, 'clm_other_server', ?)", params![run, ana, crate::db::now() + 700])).unwrap();
+    // A later question waits behind it, so answers keep their questions' order.
+    queue(&app, &ana, 2, "Anything about lunch?", crate::db::now() + 1);
 
     let reads = fake.requests().len();
     let worker = tokio::spawn({
@@ -750,13 +752,20 @@ async fn a_follow_up_another_server_holds_is_left_until_its_lease_runs_out() {
     });
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(fake.requests().len(), reads, "no read while the other server's lease holds");
-    assert!(answered(&app, &ana)[0].2.is_none());
+    assert!(answered(&app, &ana).iter().all(|a| a.2.is_none()), "nothing answered ahead of the held question");
 
-    // Its lease runs out: that server is gone, and this one answers, once.
+    // Its lease runs out: that server is gone, and this one answers each, once, in order.
     worker.await.unwrap().unwrap();
     let got = answered(&app, &ana);
-    assert_eq!((got.len(), got[0].1.as_str()), (1, "succeeded"));
-    assert!(got[0].2.as_deref().unwrap().contains("Budget review"));
+    assert_eq!(got.iter().map(|a| a.1.as_str()).collect::<Vec<_>>(), ["succeeded", "succeeded"]);
+    let order: Vec<String> = app
+        .db
+        .with_conn(|c| {
+            let mut s = c.prepare("SELECT m.text FROM protocol_chat_messages m JOIN protocol_chat_message_seqs q ON q.message_id = m.id AND q.account_id = ?2 WHERE m.thread_id = ?1 AND m.run_id IS NOT NULL ORDER BY q.seq, q.pos")?;
+            s.query_map(params![thread_id(&ana), ana], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .unwrap();
+    assert!(order[0].contains("Budget review") && order[1].contains("Nothing in that window matches"), "{order:?}");
     assert!(fake.requests().len() > reads);
     let left: i64 = with(&app, |c| c.query_row("SELECT count(*) FROM briefing_claims", [], |r| r.get(0))).unwrap();
     assert_eq!(left, 0);

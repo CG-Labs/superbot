@@ -305,8 +305,8 @@ const LEASE: i64 = 5 * 60_000;
 /// How many times an answer is read again when the inbox is reconnected during the read.
 const REREADS: usize = 3;
 
-/// The follow-up a worker should take next: a queued one, or one claimed by a worker whose
-/// lease ran out. Otherwise, when the earliest live lease ends.
+/// The person's oldest unfinished follow-up, if a worker should take it: queued, or claimed
+/// by a worker whose lease ran out. Otherwise, when its live lease ends.
 enum Next {
     Take { run: String, queued: bool, asked: Option<String> },
     Wait(i64),
@@ -320,16 +320,15 @@ fn next(app: &App, thread: &str, now: i64) -> rusqlite::Result<Next> {
              LEFT JOIN briefing_claims k ON k.run_id = r.id
              WHERE r.thread_id = ?1 AND t.bot_id = ?2 AND r.state IN ('queued', 'running') ORDER BY r.created_at, r.rowid",
         )?;
-        let rows = s.query_map(params![thread, BOT], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<i64>>(3)?)))?;
-        let mut wait: Option<i64> = None;
-        for row in rows {
-            let (run, state, asked, until) = row?;
-            match until {
-                Some(u) if u > now => wait = Some(wait.map_or(u, |w| w.min(u))),
-                _ => return Ok(Next::Take { run, queued: state == "queued", asked }),
-            }
-        }
-        Ok(wait.map_or(Next::Done, Next::Wait))
+        let mut rows = s.query_map(params![thread, BOT], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<i64>>(3)?)))?;
+        // Only the oldest unfinished one: answers keep the order of their questions, so a
+        // later one waits while another worker still holds an earlier one.
+        let Some(row) = rows.next() else { return Ok(Next::Done) };
+        let (run, state, asked, until) = row?;
+        Ok(match until {
+            Some(u) if u > now => Next::Wait(u),
+            _ => Next::Take { run, queued: state == "queued", asked },
+        })
     })
 }
 
