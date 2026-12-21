@@ -1,0 +1,152 @@
+name: entra-checkpoint
+
+# C3, the Entra checkpoint (ADR 0380): two people, two Servers and one shared Bot, signed in
+# through a fake Entra tenant on all four Window Clients. `server` builds botd's test binary
+# once, runs the Server suite and keeps the binary; its ignored `harness` test serves the
+# topology (two real botds and the tenant) for the Windows, web and Apple suites, which run on
+# GitHub's Linux runners on every pull request. `report` checks that every surface proved every
+# invariant protocol/checkpoints/entra.json lists, and keeps report.json and the evidence for C4.
+# The apple workflow's Mac job adds evidence from a real Mac when its runner is on.
+on:
+  push:
+    paths:
+      - 'server/**'
+      - 'apps/client/**'
+      - 'apps/apple/Packages/**'
+      - 'protocol/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/entra-checkpoint.yml'
+  pull_request:
+    paths:
+      - 'server/**'
+      - 'apps/client/**'
+      - 'apps/apple/Packages/**'
+      - 'protocol/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/entra-checkpoint.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  server:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build botd's tests
+        run: |
+          bin="$(protocol/checkpoints/entra.sh bin)"
+          mkdir -p "$RUNNER_TEMP/harness"
+          cp "$bin" "$RUNNER_TEMP/harness/botd-tests"
+      - name: Server suite
+        run: protocol/checkpoints/entra.sh --bin "$RUNNER_TEMP/harness/botd-tests" --out "$RUNNER_TEMP/c3" server
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: entra-checkpoint-harness
+          path: ${{ runner.temp }}/harness
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: entra-checkpoint-evidence-server
+          path: ${{ runner.temp }}/c3/evidence
+          if-no-files-found: error
+          retention-days: 7
+
+  # Windows: the Electron main process (sign-in, credential store, transport). Web: the
+  # BrowserSession in /app/. Both are Node, so they share a job.
+  windows-web:
+    needs: server
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: apps/client/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: apps/client
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: entra-checkpoint-harness
+          path: ${{ runner.temp }}/harness
+      - run: chmod +x "$RUNNER_TEMP/harness/botd-tests"
+      - name: Windows suite
+        run: protocol/checkpoints/entra.sh --bin "$RUNNER_TEMP/harness/botd-tests" --out "$RUNNER_TEMP/c3" windows
+      - name: Web suite
+        run: protocol/checkpoints/entra.sh --bin "$RUNNER_TEMP/harness/botd-tests" --out "$RUNNER_TEMP/c3" web
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: entra-checkpoint-evidence-windows-web
+          path: ${{ runner.temp }}/c3/evidence
+          if-no-files-found: error
+          retention-days: 7
+
+  # iPhone, iPad and Mac: the BotAuth package on Linux, as `ios` and as `macos`.
+  apple:
+    needs: server
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container:
+      image: swift:6.2.4-noble@sha256:0c3cb5ee1d26d362bed002529027e9eda5389bd67319a2bb0734ede78be6e122
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: entra-checkpoint-harness
+          path: harness
+      - run: chmod +x harness/botd-tests
+      - run: swift --version
+      - name: iPhone, iPad and Mac suite
+        run: protocol/checkpoints/entra.sh --bin harness/botd-tests --out c3 apple
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: entra-checkpoint-evidence-apple
+          path: c3/evidence
+          if-no-files-found: error
+          retention-days: 7
+
+  report:
+    needs: [server, windows-web, apple]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: entra-checkpoint-harness
+          path: ${{ runner.temp }}/harness
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: entra-checkpoint-evidence-*
+          path: ${{ runner.temp }}/c3/evidence
+          merge-multiple: true
+      - run: chmod +x "$RUNNER_TEMP/harness/botd-tests"
+      - name: Every surface proved every invariant
+        run: protocol/checkpoints/entra.sh --bin "$RUNNER_TEMP/harness/botd-tests" --out "$RUNNER_TEMP/c3" report
+      - name: Keep the evidence for C4
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: entra-checkpoint-evidence
+          path: |
+            ${{ runner.temp }}/c3/report.json
+            ${{ runner.temp }}/c3/evidence
+          if-no-files-found: error
+          retention-days: 90

@@ -1,7 +1,12 @@
 // Test stand-ins for the desktop sign-in (ADR 0372): an OS credential store, a botd that
 // speaks the R4 session exchange (ADR 0367), and a system browser. Not shipped.
+import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { APP_SCHEME } from "./security.mjs";
 
 const MAGIC = Buffer.from("FAKEOS1:");
 
@@ -145,6 +150,157 @@ export function standInBrowser({ before } = {}) {
     if (before) await before(location, hits);
     const cb = await fetch(location);
     hits.push({ url: location, status: cb.status, body: await cb.text(), headers: Object.fromEntries(cb.headers) });
+  };
+  let last = Promise.resolve();
+  return {
+    hits,
+    open: (url) => {
+      last = visit(url).catch((e) => hits.push({ url, error: String(e) }));
+    },
+    done: () => last,
+  };
+}
+
+/** Just enough of Electron to watch what the app asks of it. */
+export function fakeElectron({ fetch = async () => assert.fail("no network"), openExternal, primary = true } = {}) {
+  const userData = fs.mkdtempSync(path.join(os.tmpdir(), "superbot-desktop-"));
+  const calls = [];
+  const appListeners = {};
+  const windows = [];
+  const handlers = new Map();
+  let ready = false;
+  let protocolHandler;
+  let nextId = 1;
+
+  class BrowserWindow {
+    constructor(options) {
+      this.options = options;
+      this.listeners = {};
+      this.webContents = {
+        id: nextId++,
+        sent: [],
+        send(channel, payload) {
+          this.sent.push([channel, payload]);
+        },
+        isDestroyed: () => false,
+        once: () => {},
+      };
+      windows.push(this);
+    }
+    on(name, fn) {
+      this.listeners[name] = fn;
+    }
+    isMinimized() {
+      return this.minimized === true;
+    }
+    restore() {
+      this.minimized = false;
+    }
+    focus() {
+      this.focused = true;
+    }
+    loadURL(url) {
+      this.loaded = url;
+      return Promise.resolve();
+    }
+    static getAllWindows() {
+      return windows;
+    }
+  }
+
+  const electron = {
+    app: {
+      enableSandbox: () => {
+        assert.equal(ready, false, "the sandbox is forced before the app is ready");
+        calls.push("enableSandbox");
+      },
+      on: (name, fn) => (appListeners[name] = fn),
+      whenReady: () => {
+        ready = true;
+        return Promise.resolve();
+      },
+      quit: () => calls.push("quit"),
+      requestSingleInstanceLock: () => {
+        calls.push("singleInstance");
+        return primary;
+      },
+      getName: () => "SuperBot",
+      getPath: (name) => {
+        assert.equal(name, "userData");
+        return userData;
+      },
+      getVersion: () => "1.2.3",
+    },
+    BrowserWindow,
+    ipcMain: {
+      handle: (channel, fn) => handlers.set(channel, fn),
+      on: () => assert.fail("no fire-and-forget channels"),
+    },
+    net: { fetch: async (url, init) => (String(url).startsWith("file:") ? { fetched: url } : fetch(url, init)) },
+    protocol: {
+      registerSchemesAsPrivileged: (schemes) => {
+        assert.equal(ready, false, "schemes are registered before the app is ready");
+        calls.push(["schemes", schemes]);
+      },
+      handle: (scheme, fn) => {
+        assert.equal(scheme, APP_SCHEME);
+        protocolHandler = fn;
+      },
+    },
+    safeStorage: fakeSafeStorage(),
+    shell: {
+      openExternal: async (url) => {
+        calls.push(["openExternal", url]);
+        await openExternal?.(url);
+      },
+    },
+  };
+  return { electron, calls, appListeners, windows, handlers, userData, protocol: () => protocolHandler };
+}
+
+/**
+ * C3's topology (ADR 0380), when `protocol/checkpoints/entra.sh` serves it: the descriptor
+ * the Rust harness wrote to `SUPERBOT_CHECKPOINT_HARNESS`, or null to skip the suite.
+ */
+export function checkpointHarness() {
+  const file = process.env.SUPERBOT_CHECKPOINT_HARNESS;
+  return file ? JSON.parse(fs.readFileSync(file, "utf8")) : null;
+}
+
+/** Records that `surface` proved `invariants`, for C3's report and C4. */
+export function proveCheckpoint(surface, invariants, suite, test) {
+  const dir = process.env.SUPERBOT_CHECKPOINT_DIR;
+  if (!dir) return;
+  fs.mkdirSync(path.join(dir, surface), { recursive: true });
+  for (const invariant of invariants) {
+    const evidence = { surface, invariant, outcome: "proved", suite, test, runner: os.platform() };
+    fs.writeFileSync(path.join(dir, surface, `${invariant}.json`), `${JSON.stringify(evidence, null, 2)}\n`);
+  }
+}
+
+/**
+ * One person's system browser, already signed in to the fake Entra tenant: it follows botd's
+ * start to Entra and back, stops at the client's redirect and, for a loopback redirect,
+ * delivers it the way a browser would.
+ */
+export function entraBrowser(harness, person) {
+  const hits = [];
+  const cookie = `${harness.entra.cookie}=${person}`;
+  const visit = async (url) => {
+    let next = url;
+    for (let hop = 0; hop < 4; hop++) {
+      const res = await fetch(next, { redirect: "manual", headers: next.startsWith(harness.entra.authority) ? { cookie } : {} });
+      hits.push({ url: next, status: res.status });
+      const location = res.headers.get("location");
+      assert.ok(location, `${next} answered ${res.status}`);
+      if (location.startsWith("http://127.0.0.1:") && new URL(location).pathname === "/superbot/auth") {
+        const cb = await fetch(location);
+        hits.push({ url: location, status: cb.status });
+        return;
+      }
+      next = location;
+    }
+    assert.fail("the sign-in never came back to the app");
   };
   let last = Promise.resolve();
   return {
