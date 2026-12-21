@@ -33,9 +33,14 @@ const sha256url = (s) => crypto.createHash("sha256").update(s, "ascii").digest("
  * `/api/auth/session/exchange` trades it once, checking verifier, client, redirect and state;
  * `DELETE /api/auth/session` records the revoked token.
  */
-export async function standInBotd({ user = { id: "u_alice", email: "alice@example.com", name: "Alice" }, tokenPrefix = "sbs_" } = {}) {
+export async function standInBotd({ user = { id: "u_alice", email: "alice@example.com", name: "Alice" }, tokenPrefix = "sbs_", tokens = [] } = {}) {
   const codes = new Map();
-  const seen = { starts: [], exchanges: [], revoked: [], issued: [] };
+  const seen = { starts: [], exchanges: [], revoked: [], issued: [], requests: [], streams: [] };
+  /**
+   * Protocol v1 (ADR 0375's tests): `version` is what this botd speaks; `hold`, when set, is
+   * awaited before any `/api/v1/` answer, so a test can act while a request is in flight.
+   */
+  const protocol = { version: "1.0", hold: null, users: new Map(tokens.map((t) => [t, user.id])) };
   const server = http.createServer(async (req, res) => {
     const u = new URL(req.url, "http://x");
     const send = (status, body, headers = {}) => {
@@ -68,18 +73,57 @@ export async function standInBotd({ user = { id: "u_alice", email: "alice@exampl
       }
       const token = `${tokenPrefix}${crypto.randomBytes(32).toString("hex")}`;
       seen.issued.push(token);
+      protocol.users.set(token, user.id);
       const session = { id: `s_${seen.issued.length}`, userId: user.id, kind: "token", expiresAt: Date.now() + 3600_000, endsAt: Date.now() + 3600_000 };
       return send(200, { user, session, token, client: "windows" });
     }
+    if (u.pathname === "/api/protocol" || u.pathname.startsWith("/api/v1/")) return serveProtocol(req, res, u, send);
     if (req.method === "DELETE" && u.pathname === "/api/auth/session") {
       seen.revoked.push((req.headers.authorization ?? "").replace(/^Bearer /, ""));
       return send(200, { ok: true });
     }
     send(404, { error: "not found" });
   });
+
+  async function serveProtocol(req, res, u, send) {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    const bearer = (req.headers.authorization ?? "").replace(/^Bearer /, "");
+    seen.requests.push({ method: req.method, path: u.pathname + u.search, headers: { ...req.headers }, body: raw ? JSON.parse(raw) : undefined });
+    if (u.pathname === "/api/protocol") return send(200, { protocolVersion: protocol.version, server: { id: "srv_standin" }, readOnlyFormats: [] });
+    if (protocol.hold) await protocol.hold;
+    if (req.headers["superbot-protocol-version"] !== protocol.version) {
+      return send(426, { code: "update_required", error: "Update SuperBot.", serverVersion: protocol.version, direction: "client_older", action: "update_client", readOnlyFormats: [] });
+    }
+    const who = protocol.users.get(bearer);
+    if (!who || seen.revoked.includes(bearer)) return send(401, { code: "unauthorized", error: "Sign in again." });
+    if (req.method === "GET" && u.pathname === "/api/v1/snapshot") return send(200, { protocolVersion: protocol.version, accountId: who, bearer: bearer.slice(0, 4) });
+    if (req.method === "POST" && u.pathname === "/api/v1/commands") return send(200, { commandId: JSON.parse(raw).commandId, state: "committed" });
+    if (req.method === "GET" && u.pathname === "/api/v1/events") {
+      res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store" });
+      res.flushHeaders();
+      let closed;
+      const stream = {
+        who,
+        lastEventId: req.headers["last-event-id"],
+        closed: new Promise((r) => (closed = r)),
+        isClosed: false,
+        write: (text) => res.write(text),
+        end: () => res.end(),
+      };
+      res.on("close", () => {
+        stream.isClosed = true;
+        closed();
+      });
+      seen.streams.push(stream);
+      return;
+    }
+    send(404, { code: "not_found", error: "not found" });
+  }
+
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   const url = `http://127.0.0.1:${server.address().port}`;
-  return { url, seen, codes, close: () =>
+  return { url, seen, codes, protocol, close: () =>
       new Promise((r) => {
         server.close(r);
         server.closeAllConnections();
