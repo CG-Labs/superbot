@@ -69,9 +69,16 @@ CREATE TABLE IF NOT EXISTS source_consents (
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   provider TEXT NOT NULL,
   verifier TEXT NOT NULL,
+  epoch INTEGER NOT NULL,
   expires_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS source_consents_user ON source_consents(user_id);
+CREATE TABLE IF NOT EXISTS source_epochs (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  provider TEXT NOT NULL,
+  epoch INTEGER NOT NULL,
+  PRIMARY KEY (user_id, provider)
+);
 ";
 
 /// Where an account's tokens are sealed: bound to the row and its person, so tokens copied
@@ -145,6 +152,9 @@ pub fn erase(c: &Connection, user: &str) -> rusqlite::Result<()> {
     if table(c, "source_consents")? {
         c.execute("DELETE FROM source_consents WHERE user_id = ?", [user])?;
     }
+    if table(c, "source_epochs")? {
+        c.execute("DELETE FROM source_epochs WHERE user_id = ?", [user])?;
+    }
     Ok(())
 }
 
@@ -180,6 +190,13 @@ pub fn discard(c: &Connection, opens: &dyn Fn(&str, &str) -> bool) -> rusqlite::
         }
     }
     Ok(n)
+}
+
+/// How many times the person has disconnected. A consent remembers it when it starts, and
+/// its tokens are kept only if it hasn't changed, so a disconnect made while Microsoft is
+/// still answering a consent wins.
+fn epoch(c: &Connection, user: &str) -> rusqlite::Result<i64> {
+    c.query_row("SELECT epoch FROM source_epochs WHERE user_id = ? AND provider = ?", [user, PROVIDER], |r| r.get(0)).optional().map(|e| e.unwrap_or(0))
 }
 
 /// One connected source, as botd keeps it.
@@ -415,9 +432,10 @@ async fn connect(State(app): State<AppState>, Extension(caller): Extension<Calle
     with(&app, |c| {
         let tx = c.unchecked_transaction()?;
         tx.execute("DELETE FROM source_consents WHERE expires_at <= ? OR (user_id = ? AND provider = ?)", params![now, user.id, PROVIDER])?;
+        let epoch = epoch(&tx, &user.id)?;
         tx.execute(
-            "INSERT INTO source_consents (state_hash, user_id, provider, verifier, expires_at) VALUES (?, ?, ?, ?, ?)",
-            params![state_hash, user.id, PROVIDER, sealed_verifier, now + CONSENT_TTL],
+            "INSERT INTO source_consents (state_hash, user_id, provider, verifier, epoch, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
+            params![state_hash, user.id, PROVIDER, sealed_verifier, epoch, now + CONSENT_TTL],
         )?;
         tx.commit()
     })?;
@@ -450,6 +468,7 @@ fn failed_page(reason: &str) -> Response {
         "mailbox_in_use" => (StatusCode::CONFLICT, "This inbox is already connected to another SuperBot account."),
         "another_mailbox" => (StatusCode::CONFLICT, "Another inbox is connected. Disconnect it first."),
         "workflow_disabled" => (StatusCode::FORBIDDEN, "The Daily Briefing is off for your cohort, so nothing was connected."),
+        "disconnected" => (StatusCode::CONFLICT, "You disconnected your inbox while this was connecting, so nothing was kept. Connect again if you meant to."),
         "busy" => (StatusCode::SERVICE_UNAVAILABLE, "Microsoft 365 is busy. Try connecting again shortly."),
         _ => (StatusCode::BAD_GATEWAY, "Microsoft didn't complete the connection. Try again."),
     };
@@ -497,13 +516,13 @@ async fn callback(State(app): State<AppState>, source: Option<Extension<Source>>
     let state_hash = digest(state);
     let now = crate::db::now();
     let taken = with(&app, |c| {
-        c.query_row("DELETE FROM source_consents WHERE state_hash = ? RETURNING user_id, provider, verifier, expires_at", [&state_hash], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?))
+        c.query_row("DELETE FROM source_consents WHERE state_hash = ? RETURNING user_id, provider, verifier, expires_at, epoch", [&state_hash], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?, r.get::<_, i64>(4)?))
         })
         .optional()
     });
-    let (user_id, verifier) = match taken {
-        Ok(Some((u, p, v, exp))) if p == PROVIDER && exp > now => (u, v),
+    let (user_id, verifier, consent_epoch) = match taken {
+        Ok(Some((u, p, v, exp, e))) if p == PROVIDER && exp > now => (u, v, e),
         Ok(_) => return page(StatusCode::BAD_REQUEST, "Link expired", "This consent link was used already or has expired. Start again from SuperBot."),
         Err(e) => {
             crate::obs::log::log_warn!("sources: {e}");
@@ -555,7 +574,7 @@ async fn callback(State(app): State<AppState>, source: Option<Extension<Source>>
         record_failure(&app, &by, "not_your_mailbox");
         return failed_page("not_your_mailbox");
     }
-    match save(&app, &by, &user_id, &mb, &grant) {
+    match save(&app, &by, &user_id, &mb, &grant, consent_epoch) {
         Ok(()) => page(StatusCode::OK, "Inbox connected", "SuperBot can now read your Microsoft 365 inbox for your Daily Briefing. It never sends, moves or deletes mail. You can close this window."),
         Err(Ok(reason)) => {
             record_failure(&app, &by, reason);
@@ -570,8 +589,9 @@ async fn callback(State(app): State<AppState>, source: Option<Extension<Source>>
 
 /// Keeps the grant for the person, sealed, with its `source.connected` event in the same
 /// transaction. Connecting the same mailbox again replaces its tokens; another person's
-/// mailbox, or a second one, is refused with the reason.
-fn save(app: &App, by: &Who, user: &str, mb: &m365::Mailbox, g: &m365::Grant) -> Result<(), Result<&'static str, rusqlite::Error>> {
+/// mailbox, or a second one, is refused with the reason, and so is a consent the person
+/// disconnected since it started (`consent_epoch`).
+fn save(app: &App, by: &Who, user: &str, mb: &m365::Mailbox, g: &m365::Grant, consent_epoch: i64) -> Result<(), Result<&'static str, rusqlite::Error>> {
     let existing = with(app, |c| account_of(c, user)).map_err(Err)?;
     let id = existing.as_ref().map_or_else(|| format!("src_{}", crate::random_hex(12)), |a| a.id.clone());
     let sealed_tokens = seal_tokens(&id, user, &g.access, &g.refresh);
@@ -580,6 +600,9 @@ fn save(app: &App, by: &Who, user: &str, mb: &m365::Mailbox, g: &m365::Grant) ->
     let tables = &app.sources;
     let res = app.db.record_with(&by.event("source.connected").target("source", &id), |c, _, _| {
         tables.install(c)?;
+        if epoch(c, user)? != consent_epoch {
+            return Err(abort("disconnected"));
+        }
         let held: Option<String> =
             c.query_row("SELECT user_id FROM source_accounts WHERE provider = ? AND tenant = ? AND subject = ?", params![PROVIDER, mb.tenant, mb.object_id], |r| r.get(0)).optional()?;
         if held.as_deref().is_some_and(|h| h != user) {
@@ -635,14 +658,19 @@ fn revoke(app: &App, user: &str, a: &Account, reason: &str) {
 }
 
 /// `DELETE /api/sources/m365`: disconnects the caller's inbox. The tokens are deleted at once,
-/// with any pending consent, audited `source.disconnected`. Works whatever the flag says.
+/// with any pending consent, audited `source.disconnected`, and a consent Microsoft is still
+/// answering won't keep its tokens. Works whatever the flag says.
 /// Microsoft keeps the consent until the reader removes SuperBot at My Apps; with the tokens
 /// gone, botd can't use it.
 async fn disconnect(State(app): State<AppState>, Extension(caller): Extension<Caller>, Extension(by): Extension<Who>) -> Out {
     let user = person(&caller)?;
     let Some(a) = with(&app, |c| {
-        c.execute("DELETE FROM source_consents WHERE user_id = ? AND provider = ?", params![user.id, PROVIDER])?;
-        account_of(c, &user.id)
+        let tx = c.unchecked_transaction()?;
+        tx.execute("INSERT INTO source_epochs (user_id, provider, epoch) VALUES (?, ?, 1) ON CONFLICT (user_id, provider) DO UPDATE SET epoch = epoch + 1", params![user.id, PROVIDER])?;
+        tx.execute("DELETE FROM source_consents WHERE user_id = ? AND provider = ?", params![user.id, PROVIDER])?;
+        let a = account_of(&tx, &user.id)?;
+        tx.commit()?;
+        Ok(a)
     })?
     else {
         return ok(json!({ "disconnected": false }));
@@ -672,7 +700,9 @@ async fn access(app: &App, m: &M365, user: &str, force: bool) -> Result<(Account
     let lock = app.sources.lock(user);
     let _held = lock.lock().await;
     let a2 = with(app, |c| account_of(c, user))?.ok_or(Refusal::NotConnected)?;
-    if a2.generation != a.generation {
+    // A refresh landed, or the person reconnected (a new row starts at generation 1 again):
+    // its tokens are newer than the ones read above, which must not touch it.
+    if a2.id != a.id || a2.generation != a.generation {
         let t = open_tokens(&a2, user).ok_or(Refusal::Unreadable)?;
         return Ok((a2, t.access));
     }

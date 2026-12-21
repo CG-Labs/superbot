@@ -1234,7 +1234,7 @@ mod tests {
             .unwrap();
             let state = format!("state{n}");
             c.execute(
-                "INSERT INTO source_consents (state_hash, user_id, provider, verifier, expires_at) VALUES (?1, ?2, 'm365', ?3, 0)",
+                "INSERT INTO source_consents (state_hash, user_id, provider, verifier, epoch, expires_at) VALUES (?1, ?2, 'm365', ?3, 0, 0)",
                 params![state, u.id, cipher.seal(&verifier_context(&state, &u.id), b"verifier")],
             )
             .unwrap();

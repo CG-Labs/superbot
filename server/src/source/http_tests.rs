@@ -30,6 +30,15 @@ const MIN: i64 = 60_000;
 #[derive(Default)]
 struct Fake {
     s: Mutex<World>,
+    /// When set, the next token request waits: `entered` fires as it arrives, and it is
+    /// answered only once `release` fires, with Microsoft's state as it is then.
+    hold: Mutex<Option<Hold>>,
+}
+
+#[derive(Clone, Default)]
+struct Hold {
+    entered: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
 }
 
 #[derive(Default)]
@@ -155,15 +164,26 @@ impl World {
 
 impl Transport for Fake {
     fn send(&self, req: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, String>> {
-        let res = {
+        let hold = if req.method == "POST" { self.hold.lock().unwrap().take() } else { None };
+        Box::pin(async move {
+            if let Some(h) = hold {
+                h.entered.notify_one();
+                h.release.notified().await;
+            }
             let mut s = self.s.lock().unwrap();
             if req.method == "POST" { s.token(&req) } else { s.graph(&req) }
-        };
-        Box::pin(async move { res })
+        })
     }
 }
 
 impl Fake {
+    /// Holds the next token request until the returned `release` fires.
+    fn hold_next_token(&self) -> Hold {
+        let h = Hold::default();
+        *self.hold.lock().unwrap() = Some(h.clone());
+        h
+    }
+
     fn with<T>(&self, f: impl FnOnce(&mut World) -> T) -> T {
         f(&mut self.s.lock().unwrap())
     }
@@ -663,4 +683,67 @@ async fn sealed_source_rows_are_found_for_key_rotation() {
     let rows = p.app.db.with_conn(super::sealed_rows).unwrap();
     let id = &p.rows()[0].0;
     assert!(rows.iter().any(|(_, _, context, _)| *context == tokens_context(id, &ana_id)));
+}
+
+#[tokio::test]
+async fn a_disconnect_while_microsoft_answers_the_consent_keeps_nothing() {
+    let p = pilot().await;
+    let (_, ana) = p.person("ana@example.com", Some(ANA), true).await;
+    let (state, challenge) = p.start(&ana).await;
+    let code = p.fake.approve(&challenge, ANA, READ_ONLY);
+    let hold = p.fake.hold_next_token();
+    let port = p.port;
+    let back = tokio::spawn(async move { call_with(port, "GET", &format!("/api/sources/m365/callback?code={code}&state={state}"), "", "", "").await });
+    hold.entered.notified().await;
+    // The callback has taken its consent and waits on Microsoft; the reader disconnects.
+    let (code, body) = call(p.port, "DELETE", "/api/sources/m365", &ana, "").await;
+    assert_eq!((code, parse(&body)), (200, json!({ "disconnected": false })));
+    hold.release.notify_one();
+    let (status, _, page) = back.await.unwrap();
+    assert_eq!(status, 409, "{page}");
+    assert!(page.contains("disconnected your inbox while this was connecting"));
+    assert!(p.rows().is_empty(), "the disconnect wins: no connection comes back");
+    assert!(p.events().iter().any(|e| e.action == "source.connect_failed" && e.details["reason"] == "disconnected"));
+
+    // Connecting again afterwards works.
+    assert_eq!(p.connect(&ana, ANA, READ_ONLY).await.0, 200);
+    assert_eq!(p.rows().len(), 1);
+}
+
+#[tokio::test]
+async fn a_read_waiting_on_an_old_refresh_never_touches_a_new_connection() {
+    let p = pilot().await;
+    let (_, ana) = p.person("ana@example.com", Some(ANA), true).await;
+    p.fake.with(|s| s.expires_in = 0);
+    assert_eq!(p.connect(&ana, ANA, READ_ONLY).await.0, 200);
+    let old = p.rows()[0].0.clone();
+
+    // The first read refreshes the expired token and waits on Microsoft, holding the lock.
+    let hold = p.fake.hold_next_token();
+    let (port, auth, q) = (p.port, ana.clone(), window(T0, T0 + MIN));
+    let first = tokio::spawn(async move { call(port, "GET", &format!("/api/sources/m365/messages?{q}"), &auth, "").await });
+    hold.entered.notified().await;
+    // The second read has the old row, also expired, and waits for the lock.
+    let (port, auth, q) = (p.port, ana.clone(), window(T0, T0 + MIN));
+    let second = tokio::spawn(async move { call(port, "GET", &format!("/api/sources/m365/messages?{q}"), &auth, "").await });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+    // Meanwhile the reader disconnects and reconnects: a new row, at generation 1 again.
+    call(p.port, "DELETE", "/api/sources/m365", &ana, "").await;
+    p.fake.with(|s| s.expires_in = 3600);
+    assert_eq!(p.connect(&ana, ANA, READ_ONLY).await.0, 200);
+    let rows = p.rows();
+    assert_eq!(rows.len(), 1);
+    assert_ne!(rows[0].0, old);
+    let fresh = rows[0].2.clone();
+
+    hold.release.notify_one();
+    let (code, body) = first.await.unwrap();
+    assert_eq!(code, 404, "the refreshed tokens were for the old connection, now gone: {body}");
+    let (code, body) = second.await.unwrap();
+    assert_eq!(code, 200, "the waiting read uses the new connection's tokens: {body}");
+    let rows = p.rows();
+    assert_eq!(rows.len(), 1, "the new connection survives: the old, spent refresh token never ran against it");
+    assert_eq!(rows[0].2, fresh, "and its tokens are untouched");
+    assert!(p.events().iter().all(|e| e.action != "source.revoked"));
 }
