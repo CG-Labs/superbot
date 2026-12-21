@@ -56,6 +56,8 @@ struct World {
     refresh_scopes: Option<String>,
     refresh_mailbox: Option<String>,
     refuse_next_graph: bool,
+    /// Answer as if botd hadn't asked for `profile`.
+    omit_oid: bool,
     token_calls: u32,
     graph_calls: Vec<String>,
 }
@@ -77,14 +79,20 @@ fn at(ms: i64) -> String {
 }
 
 impl World {
-    fn issue(&mut self, mailbox: &str, scopes: &str, id_token: bool) -> Value {
+    /// Tokens for `mailbox`. Like Microsoft, the ID token names the mailbox (`oid`) only when
+    /// the request asked for `profile`.
+    fn issue(&mut self, mailbox: &str, scopes: &str, id_token: bool, profile: bool) -> Value {
         self.n += 1;
         let (access, refresh) = (format!("at-{}", self.n), format!("rt-{}", self.n));
         self.access.insert(access.clone(), mailbox.into());
         self.refresh.insert(refresh.clone(), (mailbox.into(), scopes.into()));
         let mut v = json!({ "token_type": "Bearer", "access_token": access, "refresh_token": refresh, "expires_in": self.expires_in, "scope": scopes });
         if id_token {
-            v["id_token"] = json!(jwt(json!({ "aud": "app", "tid": TID, "oid": mailbox, "preferred_username": format!("{}@contoso.example", &mailbox[..4]) })));
+            let mut claims = json!({ "aud": "app", "tid": TID, "preferred_username": format!("{}@contoso.example", &mailbox[..4]) });
+            if profile {
+                claims["oid"] = json!(mailbox);
+            }
+            v["id_token"] = json!(jwt(claims));
         }
         v
     }
@@ -94,7 +102,9 @@ impl World {
         assert_eq!(req.url, "https://login.microsoftonline.com/organizations/oauth2/v2.0/token");
         let f: HashMap<&str, &str> = req.form.iter().map(|(k, v)| (*k, v.as_str())).collect();
         assert_eq!((f["client_id"], f["client_secret"]), ("app", "shh"));
-        assert_eq!(f["scope"], "openid offline_access Mail.Read", "never a write or send scope");
+        let asked: Vec<&str> = f["scope"].split_whitespace().collect();
+        assert!(asked.iter().all(|s| ["openid", "profile", "offline_access", "Mail.Read"].contains(s)), "never a write or send scope: {asked:?}");
+        let profile = asked.contains(&"profile") && !self.omit_oid;
         match f["grant_type"] {
             "authorization_code" => {
                 let Some((challenge, mailbox, scopes)) = self.codes.remove(f["code"]) else { return reply(400, json!({ "error": "invalid_grant" })) };
@@ -102,7 +112,7 @@ impl World {
                 if URL_SAFE_NO_PAD.encode(Sha256::digest(f["code_verifier"].as_bytes())) != challenge {
                     return reply(400, json!({ "error": "invalid_grant", "error_description": "PKCE" }));
                 }
-                reply(200, self.issue(&mailbox, &scopes, true))
+                reply(200, self.issue(&mailbox, &scopes, true, profile))
             }
             "refresh_token" => {
                 if let Some(e) = self.refresh_error {
@@ -112,7 +122,7 @@ impl World {
                 let scopes = self.refresh_scopes.clone().unwrap_or(scopes);
                 let mailbox = self.refresh_mailbox.clone().unwrap_or(mailbox);
                 let id_token = self.refresh_mailbox.is_some();
-                reply(200, self.issue(&mailbox, &scopes, id_token))
+                reply(200, self.issue(&mailbox, &scopes, id_token, profile))
             }
             g => panic!("grant {g}"),
         }
@@ -305,7 +315,7 @@ async fn without_an_app_registration_the_source_is_unavailable() {
     let v = parse(&body);
     assert_eq!(v["sources"][0]["provider"], "m365");
     assert_eq!(v["sources"][0]["available"], false);
-    assert_eq!(v["sources"][0]["requestedScopes"], json!(["openid", "offline_access", "Mail.Read"]));
+    assert_eq!(v["sources"][0]["requestedScopes"], json!(["openid", "profile", "offline_access", "Mail.Read"]));
     assert_eq!(v["sources"][0]["account"], Value::Null);
     let (code, body) = call(port, "POST", "/api/sources/m365/connect", &admin, "").await;
     assert_eq!((code, parse(&body)["code"].clone()), (503, json!("source_unavailable")));
@@ -343,7 +353,7 @@ async fn a_reader_connects_their_own_inbox_read_only_and_the_tokens_are_sealed()
     assert_eq!(u.origin().ascii_serialization(), "https://login.microsoftonline.com");
     assert_eq!(u.path(), "/organizations/oauth2/v2.0/authorize");
     let q: HashMap<String, String> = u.query_pairs().into_owned().collect();
-    assert_eq!(q["scope"], "openid offline_access Mail.Read");
+    assert_eq!(q["scope"], "openid profile offline_access Mail.Read", "profile, so the ID token names the mailbox");
     assert_eq!((q["client_id"].as_str(), q["redirect_uri"].as_str(), q["response_type"].as_str()), ("app", REDIRECT, "code"));
     assert_eq!(q["code_challenge_method"], "S256");
     assert!(q["state"].len() >= 43 && q["code_challenge"].len() == 43);
@@ -746,4 +756,21 @@ async fn a_read_waiting_on_an_old_refresh_never_touches_a_new_connection() {
     assert_eq!(rows.len(), 1, "the new connection survives: the old, spent refresh token never ran against it");
     assert_eq!(rows[0].2, fresh, "and its tokens are untouched");
     assert!(p.events().iter().all(|e| e.action != "source.revoked"));
+}
+
+#[tokio::test]
+async fn an_id_token_that_doesnt_name_the_mailbox_keeps_nothing() {
+    let p = pilot().await;
+    let (_, ana) = p.person("ana@example.com", Some(ANA), true).await;
+    let (state, challenge) = p.start(&ana).await;
+    let code = p.fake.approve(&challenge, ANA, READ_ONLY);
+    // As Microsoft answers a request without `profile`: an ID token with no oid.
+    let t = p.fake.with(|s| s.issue(ANA, READ_ONLY, true, false));
+    let claims = t["id_token"].as_str().unwrap().split('.').nth(1).map(|c| serde_json::from_slice::<Value>(&URL_SAFE_NO_PAD.decode(c).unwrap()).unwrap()).unwrap();
+    assert!(claims.get("oid").is_none());
+    p.fake.with(|s| s.omit_oid = true);
+    let (status, page) = p.back(&format!("code={code}&state={state}")).await;
+    assert_eq!(status, 502, "{page}");
+    assert!(p.rows().is_empty());
+    assert!(p.events().iter().any(|e| e.action == "source.connect_failed" && e.details["reason"] == "id_token"));
 }

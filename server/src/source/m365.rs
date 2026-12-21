@@ -16,7 +16,9 @@ pub const AUTHORITY: &str = "https://login.microsoftonline.com";
 /// Microsoft Graph.
 pub const GRAPH: &str = "https://graph.microsoft.com";
 /// What botd asks for: sign-in, a refresh token, and reading mail. Never a write or send scope.
-pub const REQUESTED: [&str; 3] = ["openid", "offline_access", "Mail.Read"];
+/// `profile` because Microsoft puts the `oid` claim, which names the mailbox, in the ID token
+/// only with it.
+pub const REQUESTED: [&str; 4] = ["openid", "profile", "offline_access", "Mail.Read"];
 /// What a grant may hold. `profile`, `email` and `User.Read` (a new app registration's default)
 /// only read who signed in. Anything else, `Mail.ReadWrite`, `Mail.Send` or another mailbox's
 /// `Mail.Read.Shared`, is refused, at consent and at every refresh.
@@ -501,6 +503,13 @@ mod tests {
         ] {
             assert_eq!(safe_next(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn botd_asks_for_what_names_the_mailbox_and_reading_mail_only() {
+        assert!(REQUESTED.contains(&"profile"), "without it the ID token has no oid");
+        let asked: Vec<String> = REQUESTED.iter().map(|s| s.to_string()).collect();
+        assert_eq!(scope_problem(&asked), None, "everything asked for is grantable");
     }
 
     #[test]
