@@ -22,6 +22,7 @@ public final class ChatWorkspace {
     public let hub: MirrorHub
     public let connections: ConnectionBoard
     public private(set) var mirrors: [Partition: SessionMirror] = [:]
+    private var engineChanges: [Partition: Int] = [:]
 
     private struct ComposerKey: Hashable {
         let partition: Partition
@@ -80,6 +81,12 @@ public final class ChatWorkspace {
     }
 
     // MARK: Composing
+
+    /// Changes whenever the partition's engine starts or stops. A composer is tied to the
+    /// engine it was made from, so a view holding one asks for it again when this changes.
+    public func engineGeneration(on partition: Partition) -> Int {
+        engineChanges[partition, default: 0]
+    }
 
     /// The thread's composer, shared by every window showing it. `nil` while no window shows
     /// the partition. With no engine yet, a window still switching to it is waited for: its
@@ -183,6 +190,7 @@ public final class ChatWorkspace {
         guard !windows.values.contains(partition) else { return }
         for task in followers.removeValue(forKey: partition) ?? [] { task.cancel() }
         mirrors[partition] = nil
+        engineChanges[partition, default: 0] += 1
         for (key, model) in composers where key.partition == partition {
             model.stop()
             composers[key] = nil
@@ -191,6 +199,7 @@ public final class ChatWorkspace {
 
     private func follow(_ partition: Partition, sync: MirrorSync) async {
         guard followers[partition] == nil else { return }
+        engineChanges[partition, default: 0] += 1
         let mirrorUpdates = await hub.store.updates(for: partition)
         let phases = await sync.phases()
         followers[partition] = [

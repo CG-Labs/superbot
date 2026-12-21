@@ -219,6 +219,47 @@ private func snapshot(for partition: Partition) throws -> Snapshot {
         await opening.value
     }
 
+    /// A thread opened while its window still switches can get the engine another window is
+    /// leaving. Once that window leaves and the switch attaches a new engine, the generation
+    /// moves on, so the view asks again and gets a composer on the new engine.
+    @Test func aReplacedEngineMovesTheGenerationOn() async throws {
+        let botd = try FakeBotd(cards: [])
+        let transport = botd.transport(for: "mac")
+        let endpoint = try ServerEndpoint("https://srv-home.example")
+        let slow = botd.partition
+        let shown = Partition(server: endpoint.id, account: "acct_other")
+        let hub = MirrorHub(
+            store: MirrorStore(persistence: InMemoryMirrorPersistence()),
+            policy: RetryPolicy(base: .milliseconds(5), maximum: .milliseconds(20), jitter: 1...1),
+            composerPolicy: .init(debounce: .seconds(3600))
+        ) { partition in
+            guard partition == slow else { try await Task.sleep(for: .seconds(3600)); throw BotAPIError.locked }
+            return BotClient(endpoint: endpoint, transport: transport)
+        }
+        let workspace = ChatWorkspace(hub: hub, connections: ConnectionBoard())
+        let (leaving, switching) = (UUID(), UUID())
+        await workspace.show(shown, in: leaving)
+        await workspace.show(slow, in: switching)
+        await eventually("the window is live") { workspace.allowsActions(on: slow) }
+        let gate = Gate()
+        botd.onNextCommand(from: "mac") { await gate.wait() }
+        try #require(await workspace.composer(for: "th_4", on: slow)).type("Saved slowly")
+
+        let switched = Task { await workspace.show(shown, in: switching) }
+        await eventually("the save is on its way") { await gate.isWaiting }
+        let early = try #require(await workspace.composer(for: "th_1", on: shown))
+        let generation = workspace.engineGeneration(on: shown)
+        await workspace.close(leaving)
+        await gate.open()
+        await switched.value
+
+        #expect(workspace.engineGeneration(on: shown) != generation, "the view asks for its composer again")
+        let current = try #require(await hub.composer(for: shown))
+        #expect(early.engine !== current)
+        let again = try #require(await workspace.composer(for: "th_1", on: shown))
+        #expect(again.engine === current)
+    }
+
     /// Switching away drops the Account's cached mirror with its follower, so a later sign-out
     /// can't leave its conversations on screen.
     @Test func anAccountSwitchedAwayFromLeavesNothingCached() async throws {

@@ -83,6 +83,13 @@ struct ThreadKey: Hashable {
     let threadID: String
 }
 
+/// The thread's composer is asked for again when its engine changes: a switch can replace the
+/// engine after the view got its composer, and the old one is stopped.
+private struct ComposerSlot: Hashable {
+    let threadID: String
+    let engine: Int
+}
+
 /// One thread: its transcript, then the composer. While the scene is active and the thread
 /// shown, it reads through the newest message; once the scene isn't, the Draft is saved.
 struct ThreadView: View {
@@ -112,7 +119,7 @@ struct ThreadView: View {
             }
         }
         .navigationTitle(workspace.mirrors[partition]?.threads[threadID]?.title ?? "Thread")
-        .task(id: threadID) {
+        .task(id: ComposerSlot(threadID: threadID, engine: workspace.engineGeneration(on: partition))) {
             composer = await workspace.composer(for: threadID, on: partition)
             await markRead()
         }
