@@ -213,6 +213,51 @@ describe("BrowserSession: CSRF", () => {
     expect(sb.kind === "ok" && sb.body.isClosed).toBe(true);
   });
 
+  test("sign-out whose retry after a rotated token fails still clears every tab", async () => {
+    const server = new FakeServer();
+    const hub = new ChannelHub();
+    const scope: TabScope = { BroadcastChannel: hub.ctor() };
+    server.signIn("ana");
+    const a = track(tab(server, "a", scope));
+    const b = track(tab(server, "b", scope));
+    await Promise.all([a.session.refresh(), b.session.refresh()]);
+    const sa = await a.session.events({ cursor: "cur_1_30" });
+    const sb = await b.session.events({ cursor: "cur_1_30" });
+    server.rotate();
+    let deletes = 0;
+    server.intercept = (s) => {
+      if (s.init.method === "DELETE" && ++deletes === 2) throw new TypeError("Failed to fetch");
+      return undefined;
+    };
+    expect(await a.session.signOut()).toBe(false);
+    expect(deletes).toBe(2);
+    expect(a.session.state).toEqual({ status: "signed_out", reason: "signed_out" });
+    expect(a.ended).toEqual(["signed_out"]);
+    expect(sa.kind === "ok" && sa.body.isClosed).toBe(true);
+    await flush();
+    expect(b.session.state).toEqual({ status: "signed_out", reason: "signed_out" });
+    expect(b.ended).toEqual(["signed_out"]);
+    expect(sb.kind === "ok" && sb.body.isClosed).toBe(true);
+  });
+
+  test("sign-out leaves alone another account it finds while reading a new token", async () => {
+    const server = new FakeServer();
+    server.signIn("ana");
+    const { session, ended, sent } = track(tab(server, "a"));
+    await session.refresh();
+    server.intercept = (s) => {
+      if (s.init.method !== "DELETE") return undefined;
+      server.intercept = null;
+      server.signIn("bob");
+      return respond(403, { code: "forbidden", error: "Missing or wrong CSRF token." });
+    };
+    expect(await session.signOut()).toBe(false);
+    expect(sent().filter((s) => s.init.method === "DELETE")).toHaveLength(1);
+    expect(session.state).toMatchObject({ status: "signed_in", user: { id: "bob" } });
+    expect(ended).toEqual(["switched"]);
+    expect(server.cookie).not.toBeNull();
+  });
+
   test("sign-out sends the CSRF token, and other origins can't read it from storage", async () => {
     const server = new FakeServer();
     const storage = new SharedStorage();

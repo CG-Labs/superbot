@@ -40,6 +40,11 @@ export interface BrowserRequestInit {
 export type BrowserFetch = (url: string, init: BrowserRequestInit) => Promise<ResponseLike>;
 
 /** A request as the protocol client or this module builds it, before the session adds its parts. */
+/** The generation a request's latest attempt was sent for, set before `fetch` so a throw keeps it. */
+interface Attempt {
+  sentFor?: number;
+}
+
 interface SendInit {
   method: HttpMethod;
   headers: Record<string, string>;
@@ -74,8 +79,6 @@ export class SessionError extends Error {}
 
 /** The answer for a request that was never sent because its session ended while it waited. */
 const STALE = new WeakSet<ResponseLike>();
-/** The generation each answer's request was finally sent for, after any CSRF retry. */
-const SENT_FOR = new WeakMap<ResponseLike, number>();
 function stale(): ResponseLike {
   const res: ResponseLike = { status: 401, body: null, json: async () => ({ code: "unauthorized", error: "The session ended before this request was sent." }) };
   STALE.add(res);
@@ -288,18 +291,17 @@ export class BrowserSession {
    * ends locally even when botd can't be reached; the result says whether botd confirmed.
    */
   async signOut(): Promise<boolean> {
-    // The session the DELETE was finally sent for: a CSRF retry may have moved it on to a newer
-    // session of the same account, which it then signed out. A newer, unrelated one is kept.
-    let sentFor: number | undefined = this.generation;
+    // The session the DELETE was last sent for, even if that attempt failed: a CSRF retry may
+    // have moved it on to a newer session of the same account. A newer, unrelated one is kept.
+    const attempt: Attempt = {};
     let confirmed = false;
     try {
-      const res = await this.send(this.url(SESSION_PATH), { method: "DELETE", headers: { Accept: "application/json" } });
+      const res = await this.send(this.url(SESSION_PATH), { method: "DELETE", headers: { Accept: "application/json" } }, attempt);
       confirmed = !STALE.has(res) && ((res.status >= 200 && res.status < 300) || res.status === 401 || res.status === 404);
-      sentFor = SENT_FOR.get(res);
     } catch {
       confirmed = false;
     }
-    if (sentFor === this.generation) this.end("signed_out", true);
+    if (attempt.sentFor !== undefined && attempt.sentFor === this.generation) this.end("signed_out", true);
     return confirmed;
   }
 
@@ -352,7 +354,7 @@ export class BrowserSession {
    * would fix is retried once with it (botd refuses a bad token before the handler runs, so
    * nothing was applied); a `401` on the session's routes ends the session everywhere.
    */
-  private async send(url: string, init: SendInit): Promise<ResponseLike> {
+  private async send(url: string, init: SendInit, attempt: Attempt = {}): Promise<ResponseLike> {
     this.checkOrigin(url);
     const gen = this.generation;
     const mutating = MUTATING.has(init.method);
@@ -364,6 +366,7 @@ export class BrowserSession {
     }
     let sentFor = this.generation;
     const account = this.st.status === "signed_in" ? this.st.user.id : null;
+    attempt.sentFor = sentFor;
     let res = await this.raw(url, init, token);
     if (mutating && res.status === 403 && sentFor === this.generation) {
       const settled = await settle(res);
@@ -375,11 +378,11 @@ export class BrowserSession {
         if (fresh && fresh !== token && same) {
           token = fresh;
           sentFor = this.generation;
+          attempt.sentFor = sentFor;
           res = await this.raw(url, init, token);
         }
       }
     }
-    SENT_FOR.set(res, sentFor);
     // Only a tab that held the session tells the others, so a stray old request can't end a newer one.
     if (res.status === 401 && sentFor === this.generation && this.guarded(url)) this.end("expired", this.st.status === "signed_in");
     return res;
