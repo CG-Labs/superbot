@@ -1,19 +1,23 @@
 #if canImport(SwiftUI)
 import SwiftUI
 
-/// The Mac window: Servers and Accounts in the sidebar, threads, then the open thread.
-/// Each window keeps its own selection.
+/// The Mac window: Servers and Accounts in the sidebar, threads, then the open thread or the
+/// Daily Briefing. Each window keeps its own selection.
 public struct MacRootView: View {
     private let directory: AccountDirectory
     private let connections: ConnectionBoard
+    private let briefings: BriefingBoard
     @State private var window = WindowState()
 
-    public init(directory: AccountDirectory, connections: ConnectionBoard) {
+    public init(directory: AccountDirectory, connections: ConnectionBoard, briefings: BriefingBoard) {
         self.directory = directory
         self.connections = connections
+        self.briefings = briefings
     }
 
     public var body: some View {
+        let briefing = currentEntry.map { briefings.model(for: $0.partition) }
+        let briefingVisible = briefing?.state.isVisible ?? false
         NavigationSplitView {
             List(selection: $window.selection) {
                 ForEach(directory.servers) { group in
@@ -39,14 +43,33 @@ public struct MacRootView: View {
                 }
             }
             .navigationSplitViewColumnWidth(min: 280, ideal: 340)
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    if briefingVisible {
+                        Toggle(isOn: $window.presentation.showsBriefing) {
+                            Label("Daily Briefing", systemImage: "sun.horizon")
+                        }
+                        .accessibilityIdentifier("briefing.show")
+                        .accessibilityHint("Shows the Daily Briefing next to your threads.")
+                        .help("Daily Briefing")
+                    }
+                }
+            }
         } detail: {
-            ContentUnavailableView(
-                "No thread selected",
-                systemImage: "text.bubble",
-                description: Text("Pick a thread to read it here."))
+            if let briefing, window.showsBriefing(briefingVisible: briefingVisible) {
+                NavigationStack { BriefingView(model: briefing) }
+            } else {
+                ContentUnavailableView(
+                    "No thread selected",
+                    systemImage: "text.bubble",
+                    description: Text("Pick a thread to read it here."))
+            }
         }
         .onAppear { window.reconcile(with: directory.entries) }
         .onChange(of: directory.entries) { _, entries in window.reconcile(with: entries) }
+        .onChange(of: briefingVisible) { _, visible in
+            if let partition = window.current { window.briefingVisibility(visible, for: partition) }
+        }
     }
 
     private var currentEntry: AccountEntry? {
@@ -82,7 +105,7 @@ public struct ServersSettingsView: View {
 }
 
 #Preview("Demo accounts") {
-    MacRootView(directory: .demo(), connections: ConnectionBoard())
+    MacRootView(directory: .demo(), connections: ConnectionBoard(), briefings: BriefingBoard())
         .frame(width: 960, height: 600)
 }
 #endif
