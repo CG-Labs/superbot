@@ -91,4 +91,57 @@ struct OutboxStoreTests {
         #expect(await !store.hasUnremovedPurges)
         #expect(await OutboxStore(persistence: persistence).outbox(for: home).composers["th_2"]?.text == "new draft")
     }
+
+    @Test("a record that can't be read is never replaced; the next read tries again")
+    func unreadableRecord() async throws {
+        let persistence = FlakyPersistence()
+        let store = OutboxStore(persistence: persistence)
+        try await write("unsynced words", to: store, await store.takeOver(home))
+
+        let relaunched = OutboxStore(persistence: persistence)
+        persistence.failReads = true
+        #expect(await relaunched.outbox(for: home).isEmpty)
+        let lease = await relaunched.takeOver(home)
+        await #expect(throws: MirrorError.self) {
+            try await relaunched.update(lease) { $0.withComposer("th_9", server: nil) { $0.edit("new", seen: 0) } }
+        }
+        persistence.failReads = false
+        #expect(await relaunched.outbox(for: home).composers["th_2"]?.text == "unsynced words")
+    }
+
+    @Test("a purge that can't delete its records still hides them after a relaunch, then deletes them")
+    func unremovedPurgeAcrossRelaunch() async throws {
+        let persistence = FlakyPersistence()
+        let journal = InMemoryPurgeJournal()
+        let store = OutboxStore(persistence: persistence, journal: journal)
+        try await write("signed-out secret", to: store, await store.takeOver(home))
+        persistence.failRemoves = true
+        await #expect(throws: MirrorError.self) { try await store.purge(.partition(home)) }
+
+        let relaunched = OutboxStore(persistence: persistence, journal: journal)
+        #expect(await relaunched.outbox(for: home).isEmpty, "hidden while the record can't be deleted")
+        persistence.failRemoves = false
+        #expect(await relaunched.outbox(for: home).isEmpty)
+        #expect(persistence.inner.partitions.isEmpty, "deleted once it can be")
+        #expect(try journal.read() == nil)
+    }
+
+    @Test("a write-back that fails after a purge's retry is kept until it succeeds")
+    func failedWriteBack() async throws {
+        let persistence = FlakyPersistence()
+        let store = OutboxStore(persistence: persistence)
+        try await write("old secret", to: store, await store.takeOver(home))
+        persistence.failRemoves = true
+        await #expect(throws: MirrorError.self) { try await store.purge(.partition(home)) }
+        try await write("new draft", to: store, await store.takeOver(home))
+
+        persistence.failRemoves = false
+        persistence.failWrites = true
+        await #expect(throws: MirrorError.self) { try await store.retryPurges() }
+        #expect(await store.hasUnremovedPurges, "the hub keeps retrying")
+        persistence.failWrites = false
+        try await store.retryPurges()
+        #expect(await !store.hasUnremovedPurges)
+        #expect(await OutboxStore(persistence: persistence).outbox(for: home).composers["th_2"]?.text == "new draft")
+    }
 }

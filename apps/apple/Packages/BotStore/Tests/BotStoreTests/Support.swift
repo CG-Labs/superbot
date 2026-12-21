@@ -47,6 +47,7 @@ final class FlakyPersistence: MirrorPersistence, @unchecked Sendable {
     private let lock = NSLock()
     private var failing = false
     private var failingRemoves = false
+    private var failingReads = false
     private var count = 0
 
     var failWrites: Bool {
@@ -59,9 +60,17 @@ final class FlakyPersistence: MirrorPersistence, @unchecked Sendable {
         set { lock.withLock { failingRemoves = newValue } }
     }
 
+    var failReads: Bool {
+        get { lock.withLock { failingReads } }
+        set { lock.withLock { failingReads = newValue } }
+    }
+
     var writes: Int { lock.withLock { count } }
 
-    func read(_ partition: Partition) throws -> Data? { try inner.read(partition) }
+    func read(_ partition: Partition) throws -> Data? {
+        if failReads { throw WriteFailed() }
+        return try inner.read(partition)
+    }
 
     func write(_ record: Data, for partition: Partition) throws {
         try lock.withLock {

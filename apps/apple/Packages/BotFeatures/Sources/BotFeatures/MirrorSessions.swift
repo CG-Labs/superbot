@@ -19,7 +19,9 @@ public enum MirrorSessions {
     /// A hub whose streams and commands use each partition's session, whose mirrors and unsynced
     /// drafts are deleted with every sign-out, and whose streams stop when the app locks and
     /// restart on unlock. The app keeps the outbox in
-    /// `FileMirrorPersistence.applicationSupport("Outbox")`, beside the mirrors.
+    /// `FileMirrorPersistence.applicationSupport("Outbox")`, beside the mirrors, with
+    /// `FilePurgeJournal.applicationSupport("Outbox")` as its journal, so a sign-out whose
+    /// deletion fails still hides the drafts after a relaunch.
     public static func hub(
         store: MirrorStore,
         outbox: OutboxStore = OutboxStore(persistence: InMemoryMirrorPersistence()),
