@@ -289,6 +289,8 @@ Locked by the owner on 20 Dec 2026 ([product decisions](product-decisions.md)): 
 
 **A7 Alerts done** ([ADR 0379](adr/0379-apple-alerts.md)): the Apple apps register their APNs token on the session of each Server's open Account, follow token rotation, remove it when a person switches away or signs out (before the session ends, even while locked) and forget it locally on every purge. A tapped notice is read from its opaque IDs only, held while the app is locked, and routed after the unlock only to the one signed-in, open Account it was registered for, never to an Account switched to. Tested on Linux against a fake botd and the real `SessionManager`; A4 wires it to the screens.
 
+**A8 Briefing done** ([ADR 0391](adr/0391-apple-daily-briefing.md)): the Apple apps show the Daily Briefing as a tab on iPhone and iPad and beside the threads on the Mac, only while `daily_briefing_v1` is on, or while an inbox or schedule is left to stop. A reader connects their Microsoft 365 inbox (opening only Microsoft's consent page), picks a time and zone, sees the schedule, next and last run and whether the latest briefing was partial, pauses, resumes and disconnects. Sources open only botd's exact Outlook on the web link, never while locked. Flag changes, locking and sign-out drop stale state and late answers. Every control carries VoiceOver labels, hints, traits and a focus order, checked on Linux with the model, flag, lock and purge tests.
+
 ---
 
 ## Deployment & hosting
