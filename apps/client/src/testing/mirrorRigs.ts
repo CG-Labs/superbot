@@ -21,6 +21,10 @@ export interface Req {
   /** The cursor an events request resumes from, by header or query. */
   cursor?: string;
   via?: "header" | "query";
+  /** What a POST carried, as botd reads it (the main process adds `protocolVersion` on Windows). */
+  body?: unknown;
+  /** Browser only: the request's headers. */
+  headers?: Record<string, string>;
 }
 
 export type Answer = { status: number; body?: unknown } | "stream";
@@ -182,8 +186,8 @@ async function electronRig(opts: RigOptions): Promise<Rig> {
     protocolState: async () => lifecycle,
     protocolDiscover: (r) => answer(r.generation, { method: "GET", path: "/api/protocol" }),
     protocolGet: (r) => answer(r.generation, { method: "GET", path: paths[r.resource](r.id) }),
-    protocolCommand: (r) => answer(r.generation, { method: "POST", path: "/api/v1/commands" }),
-    protocolChallenge: (r) => answer(r.generation, { method: "POST", path: `/api/v1/cards/${r.cardId}/challenges` }),
+    protocolCommand: (r) => answer(r.generation, { method: "POST", path: "/api/v1/commands", body: { protocolVersion: "1.0", ...r.command } }),
+    protocolChallenge: (r) => answer(r.generation, { method: "POST", path: `/api/v1/cards/${r.cardId}/challenges`, body: { protocolVersion: "1.0", ...r.request } }),
     protocolSubscribe: (r) => answer(r.generation, { method: "GET", path: "/api/v1/events", cursor: r.cursor }, r.subscriptionId),
     protocolUnsubscribe: async ({ subscriptionId }) => {
       const line = subscribed.get(subscriptionId);
@@ -252,7 +256,10 @@ async function browserRig(opts: RigOptions): Promise<Rig> {
       }
       return jar.signedIn ? respond(200, reply()) : respond(404, { code: "not_found", error: "This request has no session." });
     }
-    const req = u.pathname === "/api/v1/events" ? eventsReq(init.method, path, init.headers) : { method: init.method, path };
+    const req: Req =
+      u.pathname === "/api/v1/events"
+        ? eventsReq(init.method, path, init.headers)
+        : { method: init.method, path, headers: { ...init.headers }, ...(typeof init.body === "string" ? { body: JSON.parse(init.body) } : {}) };
     requests.push(req);
     const a = await handler(req);
     if (a === "stream") {
