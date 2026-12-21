@@ -228,10 +228,52 @@ pub struct Message {
 #[derive(Debug)]
 pub struct Page {
     pub messages: Vec<Message>,
-    /// Messages Graph returned outside the window or twice, left out.
+    /// Messages Graph returned outside the window or again, left out.
     pub skipped: usize,
     /// Graph's next link, checked to be the same inbox query on Graph.
     pub next: Option<String>,
+    /// How far the pages so far reached, for the next page's [`M365::list`].
+    pub seen: Seen,
+}
+
+/// The newest time the pages so far returned, and the IDs returned at that time. Graph pages
+/// oldest first by position, so when the inbox changes between pages a message can come
+/// again on the next one; anything at or before this point has been returned already.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Seen {
+    pub at: Option<i64>,
+    /// Short hashes of the IDs, so a cursor stays short.
+    pub ids: Vec<String>,
+}
+
+/// The most IDs `Seen` keeps at one time: Graph's times are whole seconds.
+const MAX_SEEN: usize = 64;
+
+fn tag(id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(id.as_bytes())[..8].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+impl Seen {
+    fn covers(&self, m: &Message) -> bool {
+        self.at.is_some_and(|at| m.received_at < at || (m.received_at == at && self.ids.contains(&tag(&m.id))))
+    }
+
+    fn add(&mut self, m: &Message) {
+        match self.at {
+            Some(at) if m.received_at < at => {}
+            Some(at) if m.received_at == at => {
+                self.ids.push(tag(&m.id));
+                if self.ids.len() > MAX_SEEN {
+                    self.ids.remove(0);
+                }
+            }
+            _ => {
+                self.at = Some(m.received_at);
+                self.ids = vec![tag(&m.id)];
+            }
+        }
+    }
 }
 
 /// A half-open window `[from, to)` in unix ms.
@@ -417,8 +459,9 @@ impl M365 {
     }
 
     /// A page of inbox messages received in `window`, oldest first: the first page, or the
-    /// one Graph's `next` link (from [`Page::next`]) names.
-    pub async fn list(&self, access: &str, window: Window, top: u32, next: Option<&str>) -> Result<Page, Failure> {
+    /// one Graph's `next` link (from [`Page::next`]) names, leaving out what the pages before
+    /// it returned (`seen`, from [`Page::seen`]).
+    pub async fn list(&self, access: &str, window: Window, top: u32, next: Option<&str>, seen: Seen) -> Result<Page, Failure> {
         let url = match next {
             Some(n) => safe_next(n).ok_or_else(|| Failure::Upstream("not a link to the next page of the inbox".into()))?,
             None => {
@@ -430,11 +473,14 @@ impl M365 {
         };
         let body = self.graph(url, access).await?;
         let items = body["value"].as_array().ok_or_else(|| Failure::Upstream("Graph's page has no value".into()))?;
-        let mut seen = std::collections::HashSet::new();
+        let before = seen.clone();
+        let mut seen = seen;
+        let mut here = std::collections::HashSet::new();
         let mut messages = Vec::new();
         let mut skipped = 0;
         for m in items.iter().filter_map(message) {
-            if window.contains(m.received_at) && seen.insert(m.id.clone()) {
+            if window.contains(m.received_at) && !before.covers(&m) && here.insert(m.id.clone()) {
+                seen.add(&m);
                 messages.push(m);
             } else {
                 skipped += 1;
@@ -445,7 +491,7 @@ impl M365 {
             None => None,
             Some(n) => Some(safe_next(n).ok_or_else(|| Failure::Upstream("Graph's next link isn't the inbox on Graph".into()))?),
         };
-        Ok(Page { messages, skipped, next })
+        Ok(Page { messages, skipped, next, seen })
     }
 
     /// One message by its immutable ID.
@@ -503,6 +549,33 @@ mod tests {
         ] {
             assert_eq!(safe_next(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn what_was_returned_is_remembered_by_its_newest_time() {
+        let m = |id: &str, at: i64| Message {
+            id: id.into(),
+            received_at: at,
+            subject: String::new(),
+            from_name: None,
+            from_address: None,
+            preview: String::new(),
+            link: None,
+            internet_message_id: None,
+            conversation_id: None,
+        };
+        let mut s = Seen::default();
+        assert!(!s.covers(&m("a", 1)));
+        for x in [m("a", 1), m("b", 2), m("c", 2)] {
+            s.add(&x);
+        }
+        assert_eq!(s, Seen { at: Some(2), ids: vec![tag("b"), tag("c")] });
+        assert!(s.covers(&m("a", 1)) && s.covers(&m("b", 2)) && s.covers(&m("zzz", 1)));
+        assert!(!s.covers(&m("d", 2)) && !s.covers(&m("e", 3)));
+        for i in 0..100 {
+            s.add(&m(&format!("x{i}"), 2));
+        }
+        assert_eq!(s.ids.len(), MAX_SEEN);
     }
 
     #[test]

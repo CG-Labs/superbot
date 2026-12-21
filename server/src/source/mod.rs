@@ -192,11 +192,19 @@ pub fn discard(c: &Connection, opens: &dyn Fn(&str, &str) -> bool) -> rusqlite::
     Ok(n)
 }
 
-/// How many times the person has disconnected. A consent remembers it when it starts, and
-/// its tokens are kept only if it hasn't changed, so a disconnect made while Microsoft is
-/// still answering a consent wins.
+/// The person's consent version: it goes up when they start a consent and when they
+/// disconnect. A consent remembers the version it started, and its tokens are kept only if it
+/// is still current, so the newest consent or a disconnect made while Microsoft is still
+/// answering an older consent wins.
 fn epoch(c: &Connection, user: &str) -> rusqlite::Result<i64> {
     c.query_row("SELECT epoch FROM source_epochs WHERE user_id = ? AND provider = ?", [user, PROVIDER], |r| r.get(0)).optional().map(|e| e.unwrap_or(0))
+}
+
+/// Moves the person's consent version on, returning the new one.
+fn advance(c: &Connection, user: &str) -> rusqlite::Result<i64> {
+    c.query_row("INSERT INTO source_epochs (user_id, provider, epoch) VALUES (?, ?, 1) ON CONFLICT (user_id, provider) DO UPDATE SET epoch = epoch + 1 RETURNING epoch", params![user, PROVIDER], |r| {
+        r.get(0)
+    })
 }
 
 /// One connected source, as botd keeps it.
@@ -432,7 +440,7 @@ async fn connect(State(app): State<AppState>, Extension(caller): Extension<Calle
     with(&app, |c| {
         let tx = c.unchecked_transaction()?;
         tx.execute("DELETE FROM source_consents WHERE expires_at <= ? OR (user_id = ? AND provider = ?)", params![now, user.id, PROVIDER])?;
-        let epoch = epoch(&tx, &user.id)?;
+        let epoch = advance(&tx, &user.id)?;
         tx.execute(
             "INSERT INTO source_consents (state_hash, user_id, provider, verifier, epoch, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
             params![state_hash, user.id, PROVIDER, sealed_verifier, epoch, now + CONSENT_TTL],
@@ -468,7 +476,7 @@ fn failed_page(reason: &str) -> Response {
         "mailbox_in_use" => (StatusCode::CONFLICT, "This inbox is already connected to another SuperBot account."),
         "another_mailbox" => (StatusCode::CONFLICT, "Another inbox is connected. Disconnect it first."),
         "workflow_disabled" => (StatusCode::FORBIDDEN, "The Daily Briefing is off for your cohort, so nothing was connected."),
-        "disconnected" => (StatusCode::CONFLICT, "You disconnected your inbox while this was connecting, so nothing was kept. Connect again if you meant to."),
+        "superseded" => (StatusCode::CONFLICT, "You disconnected, or started connecting again, while this was connecting, so this attempt kept nothing."),
         "busy" => (StatusCode::SERVICE_UNAVAILABLE, "Microsoft 365 is busy. Try connecting again shortly."),
         _ => (StatusCode::BAD_GATEWAY, "Microsoft didn't complete the connection. Try again."),
     };
@@ -590,7 +598,7 @@ async fn callback(State(app): State<AppState>, source: Option<Extension<Source>>
 /// Keeps the grant for the person, sealed, with its `source.connected` event in the same
 /// transaction. Connecting the same mailbox again replaces its tokens; another person's
 /// mailbox, or a second one, is refused with the reason, and so is a consent the person
-/// disconnected since it started (`consent_epoch`).
+/// disconnected or started another consent since it started (`consent_epoch`).
 fn save(app: &App, by: &Who, user: &str, mb: &m365::Mailbox, g: &m365::Grant, consent_epoch: i64) -> Result<(), Result<&'static str, rusqlite::Error>> {
     let existing = with(app, |c| account_of(c, user)).map_err(Err)?;
     let id = existing.as_ref().map_or_else(|| format!("src_{}", crate::random_hex(12)), |a| a.id.clone());
@@ -601,7 +609,7 @@ fn save(app: &App, by: &Who, user: &str, mb: &m365::Mailbox, g: &m365::Grant, co
     let res = app.db.record_with(&by.event("source.connected").target("source", &id), |c, _, _| {
         tables.install(c)?;
         if epoch(c, user)? != consent_epoch {
-            return Err(abort("disconnected"));
+            return Err(abort("superseded"));
         }
         let held: Option<String> =
             c.query_row("SELECT user_id FROM source_accounts WHERE provider = ? AND tenant = ? AND subject = ?", params![PROVIDER, mb.tenant, mb.object_id], |r| r.get(0)).optional()?;
@@ -666,7 +674,7 @@ async fn disconnect(State(app): State<AppState>, Extension(caller): Extension<Ca
     let user = person(&caller)?;
     let Some(a) = with(&app, |c| {
         let tx = c.unchecked_transaction()?;
-        tx.execute("INSERT INTO source_epochs (user_id, provider, epoch) VALUES (?, ?, 1) ON CONFLICT (user_id, provider) DO UPDATE SET epoch = epoch + 1", params![user.id, PROVIDER])?;
+        advance(&tx, &user.id)?;
         tx.execute("DELETE FROM source_consents WHERE user_id = ? AND provider = ?", params![user.id, PROVIDER])?;
         let a = account_of(&tx, &user.id)?;
         tx.commit()?;
@@ -797,20 +805,27 @@ async fn messages(State(app): State<AppState>, Extension(caller): Extension<Call
     }
     let window = Window { from, to };
     let current = with(&app, |c| account_of(c, &user.id))?.ok_or(Refusal::NotConnected)?;
-    let next = match q.get("cursor").filter(|c| !c.is_empty()) {
-        None => None,
+    let (next, seen) = match q.get("cursor").filter(|c| !c.is_empty()) {
+        None => (None, m365::Seen::default()),
         Some(c) => {
             let v = open_opaque("c1", &cursor_context(&user.id, &current.id), c).filter(|v| v["from"] == from && v["to"] == to && v["limit"] == limit);
-            let next = v.and_then(|v| v["next"].as_str().and_then(m365::safe_next));
-            Some(next.ok_or_else(|| Refusal::Invalid("cursor isn't one of yours for this window".into()))?)
+            let parsed = v.and_then(|v| {
+                let next = v["next"].as_str().and_then(m365::safe_next)?;
+                let ids = v["seenIds"].as_array()?.iter().map(|i| i.as_str().map(str::to_string)).collect::<Option<Vec<_>>>()?;
+                Some((Some(next), m365::Seen { at: v["seenAt"].as_i64(), ids }))
+            });
+            parsed.ok_or_else(|| Refusal::Invalid("cursor isn't one of yours for this window".into()))?
         }
     };
     let (a, page) = reading(&app, &m, &user.id, |token| {
-        let (m, next) = (m.clone(), next.clone());
-        async move { m.list(token.expose(), window, limit as u32, next.as_deref()).await }
+        let (m, next, seen) = (m.clone(), next.clone(), seen.clone());
+        async move { m.list(token.expose(), window, limit as u32, next.as_deref(), seen).await }
     })
     .await?;
-    let next = page.next.as_ref().map(|n| seal_opaque("c1", &cursor_context(&user.id, &a.id), &json!({ "next": n, "from": from, "to": to, "limit": limit })));
+    let next = page.next.as_ref().map(|n| {
+        let cursor = json!({ "next": n, "from": from, "to": to, "limit": limit, "seenAt": page.seen.at, "seenIds": page.seen.ids });
+        seal_opaque("c1", &cursor_context(&user.id, &a.id), &cursor)
+    });
     let items: Vec<Value> = page.messages.iter().map(|msg| message_json(&user.id, &a.id, msg)).collect();
     ok(json!({ "source": { "provider": PROVIDER, "id": a.id }, "window": { "from": from, "to": to }, "messages": items, "skipped": page.skipped, "nextCursor": next }))
 }

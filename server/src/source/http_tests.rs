@@ -21,6 +21,7 @@ const TID: &str = "11111111-2222-3333-4444-555555555555";
 const ANA: &str = "aaaaaaaa-0000-0000-0000-000000000001";
 const BO: &str = "bbbbbbbb-0000-0000-0000-000000000002";
 const CY: &str = "cccccccc-0000-0000-0000-000000000003";
+const DY: &str = "dddddddd-0000-0000-0000-000000000004";
 const REDIRECT: &str = "https://bots.example.com/api/sources/m365/callback";
 /// 2026-12-20T07:00:00Z.
 const T0: i64 = 1_797_750_000_000;
@@ -711,9 +712,9 @@ async fn a_disconnect_while_microsoft_answers_the_consent_keeps_nothing() {
     hold.release.notify_one();
     let (status, _, page) = back.await.unwrap();
     assert_eq!(status, 409, "{page}");
-    assert!(page.contains("disconnected your inbox while this was connecting"));
+    assert!(page.contains("this attempt kept nothing"));
     assert!(p.rows().is_empty(), "the disconnect wins: no connection comes back");
-    assert!(p.events().iter().any(|e| e.action == "source.connect_failed" && e.details["reason"] == "disconnected"));
+    assert!(p.events().iter().any(|e| e.action == "source.connect_failed" && e.details["reason"] == "superseded"));
 
     // Connecting again afterwards works.
     assert_eq!(p.connect(&ana, ANA, READ_ONLY).await.0, 200);
@@ -773,4 +774,71 @@ async fn an_id_token_that_doesnt_name_the_mailbox_keeps_nothing() {
     assert_eq!(status, 502, "{page}");
     assert!(p.rows().is_empty());
     assert!(p.events().iter().any(|e| e.action == "source.connect_failed" && e.details["reason"] == "id_token"));
+}
+
+#[tokio::test]
+async fn a_newer_consent_wins_over_an_older_one_microsoft_is_still_answering() {
+    let p = pilot().await;
+    let (ana_id, ana) = p.person("ana@example.com", Some(ANA), true).await;
+    let issuer = format!("https://login.microsoftonline.com/{TID}/v2.0");
+    let second = crate::db::NewIdentity { provider: "entra-second", issuer: &issuer, subject: DY, tenant: Some(TID), email: None, created_by: Some("test") };
+    p.app.db.link_identity(&ana_id, &second).unwrap();
+
+    let (old_state, old_challenge) = p.start(&ana).await;
+    let old_code = p.fake.approve(&old_challenge, ANA, READ_ONLY);
+    let hold = p.fake.hold_next_token();
+    let port = p.port;
+    let older = tokio::spawn(async move { call_with(port, "GET", &format!("/api/sources/m365/callback?code={old_code}&state={old_state}"), "", "", "").await });
+    hold.entered.notified().await;
+
+    // While Microsoft answers the first, Ana starts again and picks her other mailbox.
+    let (status, page) = p.connect(&ana, DY, READ_ONLY).await;
+    assert_eq!(status, 200, "{page}");
+    hold.release.notify_one();
+    let (status, _, page) = older.await.unwrap();
+    assert_eq!(status, 409, "{page}");
+    assert!(page.contains("this attempt kept nothing"));
+
+    let (_, body) = call(p.port, "GET", "/api/sources", &ana, "").await;
+    assert_eq!(parse(&body)["sources"][0]["account"]["username"], "dddd@contoso.example", "her newer choice stands");
+    assert_eq!(p.rows().len(), 1);
+    assert!(p.events().iter().any(|e| e.action == "source.connect_failed" && e.details["reason"] == "superseded"));
+}
+
+#[tokio::test]
+async fn a_message_graph_repeats_on_the_next_page_is_returned_once() {
+    let p = pilot().await;
+    let (_, ana) = p.person("ana@example.com", Some(ANA), true).await;
+    assert_eq!(p.connect(&ana, ANA, READ_ONLY).await.0, 200);
+    for i in 1..=5 {
+        p.fake.deliver(ANA, &format!("m{i}"), T0 + i * MIN, &format!("Message {i}"));
+    }
+    let w = window(T0, T0 + 10 * MIN);
+    let (code, first) = p.read(&ana, &format!("{w}&limit=2")).await;
+    assert_eq!(code, 200, "{first}");
+    let mut ids: Vec<String> = first["messages"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap().to_string()).collect();
+    assert_eq!(ids, ["m1", "m2"]);
+    let cursor = first["nextCursor"].as_str().unwrap().to_string();
+    assert!(cursor.len() < 2048, "the cursor stays short: {}", cursor.len());
+
+    // A message lands earlier in the window, so Graph's next page starts one place back.
+    p.fake.deliver(ANA, "late", T0 + MIN / 2, "Arrived meanwhile");
+    let (code, second) = p.read(&ana, &format!("{w}&limit=2&cursor={cursor}")).await;
+    assert_eq!(code, 200, "{second}");
+    let page: Vec<String> = second["messages"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap().to_string()).collect();
+    assert_eq!(page, ["m3"], "m2 came again from Graph and is left out");
+    assert_eq!(second["skipped"], 1);
+    ids.extend(page);
+    let mut cursor = second["nextCursor"].as_str().map(str::to_string);
+    while let Some(c) = cursor {
+        let (code, v) = p.read(&ana, &format!("{w}&limit=2&cursor={c}")).await;
+        assert_eq!(code, 200, "{v}");
+        ids.extend(v["messages"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap().to_string()));
+        cursor = v["nextCursor"].as_str().map(str::to_string);
+    }
+    let mut unique = ids.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), ids.len(), "no message twice: {ids:?}");
+    assert!(["m4", "m5"].iter().all(|m| ids.iter().any(|i| i == m)), "{ids:?}");
 }
