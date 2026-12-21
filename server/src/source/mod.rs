@@ -479,6 +479,7 @@ fn failed_page(reason: &str) -> Response {
         "mailbox_in_use" => (StatusCode::CONFLICT, "This inbox is already connected to another SuperBot account."),
         "another_mailbox" => (StatusCode::CONFLICT, "Another inbox is connected. Disconnect it first."),
         "workflow_disabled" => (StatusCode::FORBIDDEN, "The Daily Briefing is off for your cohort, so nothing was connected."),
+        "not_active" => (StatusCode::FORBIDDEN, "This SuperBot account can't connect an inbox, so nothing was connected."),
         "superseded" => (StatusCode::CONFLICT, "You disconnected, or started connecting again, while this was connecting, so this attempt kept nothing."),
         "busy" => (StatusCode::SERVICE_UNAVAILABLE, "Microsoft 365 is busy. Try connecting again shortly."),
         _ => (StatusCode::BAD_GATEWAY, "Microsoft didn't complete the connection. Try again."),
@@ -601,7 +602,9 @@ async fn callback(State(app): State<AppState>, source: Option<Extension<Source>>
 /// Keeps the grant for the person, sealed, with its `source.connected` event in the same
 /// transaction. Connecting the same mailbox again replaces its tokens; another person's
 /// mailbox, or a second one, is refused with the reason, and so is a consent the person
-/// disconnected or started another consent since it started (`consent_epoch`).
+/// disconnected or started another consent since it started (`consent_epoch`). The person must
+/// still be active, with the Daily Briefing on, as the transaction saves: Microsoft may have
+/// taken a while, and an admin may have changed either meanwhile.
 fn save(app: &App, by: &Who, user: &str, mb: &m365::Mailbox, g: &m365::Grant, consent_epoch: i64) -> Result<(), Result<&'static str, rusqlite::Error>> {
     let existing = with(app, |c| account_of(c, user)).map_err(Err)?;
     let id = existing.as_ref().map_or_else(|| format!("src_{}", crate::random_hex(12)), |a| a.id.clone());
@@ -613,6 +616,13 @@ fn save(app: &App, by: &Who, user: &str, mb: &m365::Mailbox, g: &m365::Grant, co
         tables.install(c)?;
         if epoch(c, user)? != consent_epoch {
             return Err(abort("superseded"));
+        }
+        let active: bool = c.query_row("SELECT status = 'active' FROM users WHERE id = ?", [user], |r| r.get(0)).optional()?.unwrap_or(false);
+        if !active {
+            return Err(abort("not_active"));
+        }
+        if !cohort::enabled_in(app, c, user, DAILY_BRIEFING)? {
+            return Err(abort("workflow_disabled"));
         }
         let held: Option<String> =
             c.query_row("SELECT user_id FROM source_accounts WHERE provider = ? AND tenant = ? AND subject = ?", params![PROVIDER, mb.tenant, mb.object_id], |r| r.get(0)).optional()?;

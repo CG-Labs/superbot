@@ -906,3 +906,51 @@ async fn an_old_cursor_waiting_on_a_refresh_never_continues_on_a_new_connection(
     assert_eq!(code, 400, "the old connection's page link isn't followed with the new one's token: {body}");
     assert_eq!(parse(&body)["code"], "invalid_request");
 }
+
+/// Runs a consent whose token exchange waits while `meanwhile` changes Ana's access, and
+/// returns the callback's answer.
+async fn consent_while(p: &Pilot, ana: &str, meanwhile: impl std::future::Future<Output = ()>) -> (u16, String) {
+    let (state, challenge) = p.start(ana).await;
+    let code = p.fake.approve(&challenge, ANA, READ_ONLY);
+    let hold = p.fake.hold_next_token();
+    let port = p.port;
+    let back = tokio::spawn(async move { call_with(port, "GET", &format!("/api/sources/m365/callback?code={code}&state={state}"), "", "", "").await });
+    hold.entered.notified().await;
+    meanwhile.await;
+    hold.release.notify_one();
+    let (status, _, page) = back.await.unwrap();
+    (status, page)
+}
+
+#[tokio::test]
+async fn a_person_disabled_while_microsoft_answers_keeps_no_inbox() {
+    let p = pilot().await;
+    let (ana_id, ana) = p.person("ana@example.com", Some(ANA), true).await;
+    let (status, page) = consent_while(&p, &ana, async {
+        let (code, body) = call(p.port, "PATCH", &format!("/api/users/{ana_id}"), &p.admin, &json!({ "status": "disabled" }).to_string()).await;
+        assert_eq!(code, 200, "{body}");
+    })
+    .await;
+    assert_eq!(status, 403, "{page}");
+    assert!(page.contains("nothing was connected"), "{page}");
+    assert!(p.rows().is_empty(), "no tokens kept");
+    assert!(p.events().iter().all(|e| e.action != "source.connected"));
+    assert!(p.events().iter().any(|e| e.action == "source.connect_failed" && e.details["reason"] == "not_active"));
+}
+
+#[tokio::test]
+async fn the_daily_briefing_turned_off_while_microsoft_answers_keeps_no_inbox() {
+    let p = pilot().await;
+    let (_, ana) = p.person("ana@example.com", Some(ANA), true).await;
+    let (status, page) = consent_while(&p, &ana, async {
+        let path = format!("/api/admin/cohorts/pilot_a/workflows/{}", crate::protocol::cohort::DAILY_BRIEFING);
+        let (code, body) = call(p.port, "PUT", &path, &p.admin, &json!({ "enabled": false, "reason": "pause" }).to_string()).await;
+        assert_eq!(code, 200, "{body}");
+    })
+    .await;
+    assert_eq!(status, 403, "{page}");
+    assert!(page.contains("Daily Briefing is off"), "{page}");
+    assert!(p.rows().is_empty(), "no tokens kept");
+    assert!(p.events().iter().all(|e| e.action != "source.connected"));
+    assert!(p.events().iter().any(|e| e.action == "source.connect_failed" && e.details["reason"] == "workflow_disabled"));
+}
