@@ -331,8 +331,9 @@ public actor ComposerSync {
             }
         case .failure(let error):
             switch Self.disposition(of: error) {
-            case .retry: retry = true
-            case .wait: break
+            // A refused command doesn't always end the stream, so waiting for live again
+            // could wait forever: back off instead, and a save finds the window not live.
+            case .retry, .wait: retry = true
             case .give(let reason):
                 await change { $0.withExisting(threadID) { $0.saveAbandoned(intent.commandID, reason: reason) } }
             }

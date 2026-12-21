@@ -50,6 +50,7 @@ final class FakeBotd: @unchecked Sendable {
     private var losing: [String: Int] = [:]
     private var disconnecting: Set<String> = []
     private var dropping: [String: Int] = [:]
+    private var refusing: Set<String> = []
     private var holding = false
     private var requests: [(device: String, method: String, path: String, body: [String: Any]?)] = []
     private var nextMessage = 1
@@ -86,6 +87,13 @@ final class FakeBotd: @unchecked Sendable {
     /// The device's next `count` commands fail in transit before botd sees them.
     func dropCommands(_ device: String, count: Int = 1) {
         lock.withLock { dropping[device] = count }
+    }
+
+    /// The device's commands are answered `401` while its stream stays up.
+    func refuseCommands(_ device: String, _ refuse: Bool) {
+        lock.withLock {
+            if refuse { refusing.insert(device) } else { refusing.remove(device) }
+        }
     }
 
     /// Sends are recorded and answered `202` until ``commitHeldSends()``.
@@ -192,6 +200,9 @@ final class FakeBotd: @unchecked Sendable {
                 if let count = dropping[device], count > 0 {
                     dropping[device] = count - 1
                     throw TransportFailure()
+                }
+                if refusing.contains(device) {
+                    return Self.response(401, ["code": "unauthorized", "error": "The session ended."])
                 }
                 let result = command(body ?? [:])
                 if let count = losing[device], count > 0 {

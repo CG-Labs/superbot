@@ -33,6 +33,14 @@ private final class GatedPersistence: MirrorPersistence, @unchecked Sendable {
     func remove(_ scope: MirrorScope) throws {}
 }
 
+private final class Flag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+
+    var isSet: Bool { lock.withLock { value } }
+    func set() { lock.withLock { value = true } }
+}
+
 @Suite("Composer sync: edge cases")
 struct ComposerEdgeTests {
     @Test("typing while a send is pending is saved once the send is accepted")
@@ -53,6 +61,27 @@ struct ComposerEdgeTests {
         #expect(botd.messages().map(\.text) == ["First"])
         #expect(botd.strings("iphone", kind: "draft.save", "baseRev") == ["1"])
         await eventually("nothing is left unsynced") { await phone.composer()?.isClean == true }
+    }
+
+    @Test("a save refused while the stream stays up backs off, and a send waiting on it returns")
+    func refusedSaveBacksOff() async throws {
+        let botd = FakeBotd()
+        let phone = try Device("iphone", botd: botd)
+        let sync = await phone.open()
+        botd.refuseCommands("iphone", true)
+        await phone.edit("Hello")
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(botd.commands("iphone", kind: "draft.save").count < 15, "retries back off")
+
+        let sent = Flag()
+        Task {
+            _ = await sync.send("th_2")
+            sent.set()
+        }
+        await eventually("the send returns") { sent.isSet }
+
+        botd.refuseCommands("iphone", false)
+        await eventually("the save lands once botd takes commands again") { botd.draft()?.text == "Hello" }
     }
 
     @Test("an edit that can't be stored says so, and nothing is saved")
