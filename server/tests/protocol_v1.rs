@@ -1233,6 +1233,26 @@ fn fixtures(dir: &Path) -> Vec<(PathBuf, Value)> {
         .collect()
 }
 
+/// protocol/v1/conformance.json (ADR 0368): the fixtures every runtime must cover.
+fn manifest() -> Value {
+    serde_json::from_str(&fs::read_to_string(protocol_dir().join("conformance.json")).expect("protocol/v1/conformance.json"))
+        .expect("conformance.json parses")
+}
+
+fn names(files: &[(PathBuf, Value)]) -> Vec<String> {
+    files.iter().map(|(p, _)| p.file_name().unwrap().to_string_lossy().into_owned()).collect()
+}
+
+/// Notes that this runtime covered a fixture, for the cross-runtime parity check in
+/// `protocol_contracts.rs`. Only when `SUPERBOT_CONFORMANCE_DIR` is set, as `protocol/v1/check.sh`
+/// and CI do.
+fn report(kind: &str, name: &str, outcome: &str) {
+    let Some(root) = std::env::var_os("SUPERBOT_CONFORMANCE_DIR").filter(|r| !r.is_empty()) else { return };
+    let dir = Path::new(&root).join("rust").join(kind);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(name), outcome).unwrap();
+}
+
 fn refs(v: &Value, out: &mut Vec<String>) {
     match v {
         Value::Object(m) => {
@@ -1315,14 +1335,18 @@ fn openapi_is_a_consistent_openapi_3_1_contract() {
 #[test]
 fn every_scenario_has_a_canonical_trace_that_follows_the_contract() {
     let contract = Contract::load();
+    let canonical = fixtures(&protocol_dir().join("fixtures"));
+    let listed: Vec<String> = manifest()["canonical"].as_object().unwrap().keys().cloned().collect();
+    assert_eq!(names(&canonical), listed, "conformance.json lists every canonical fixture, and no others");
     let mut scenarios = HashSet::new();
-    for (path, fixture) in fixtures(&protocol_dir().join("fixtures")) {
+    for (path, fixture) in canonical {
         let name = path.file_name().unwrap().to_string_lossy();
         assert!(fixture.get("violates").is_none(), "{name}: negative traces go under fixtures/invalid/");
         if let Err(v) = Run::new(&contract, &fixture).run() {
             panic!("{name} fails {}: {}", v.check, v.msg);
         }
         scenarios.insert(s(&fixture, "scenario").to_string());
+        report("canonical", &name, "replayed");
     }
     for want in ["M1", "M2", "M3", "M4", "M5", "Q20", "Q21"] {
         assert!(scenarios.contains(want), "a trace for {want}");
@@ -1334,11 +1358,15 @@ fn every_invalid_trace_fails_the_check_it_names() {
     let contract = Contract::load();
     let invalid = fixtures(&protocol_dir().join("fixtures/invalid"));
     assert!(invalid.len() >= 10, "negative traces cover the main checks");
+    let manifest = manifest();
+    let listed: Vec<String> = manifest["invalid"].as_object().unwrap().keys().cloned().collect();
+    assert_eq!(names(&invalid), listed, "conformance.json lists every negative fixture, and no others");
     let mut checks = HashSet::new();
     for (path, fixture) in invalid {
         let name = path.file_name().unwrap().to_string_lossy();
         let want = s(&fixture, "violates");
         assert!(!want.is_empty(), "{name}: says which check it violates");
+        assert_eq!(manifest["invalid"][&*name]["rust"]["refuses"], want, "{name}: conformance.json has Rust refuse it with {want}");
         let mut valid = fixture.clone();
         valid.as_object_mut().unwrap().remove("violates");
         match Run::new(&contract, &valid).run() {
@@ -1346,6 +1374,7 @@ fn every_invalid_trace_fails_the_check_it_names() {
             Err(v) => {
                 assert_eq!(v.check, want, "{name}: failed {} ({}), not {want}", v.check, v.msg);
                 println!("{name}: {want}: {}", v.msg);
+                report("invalid", &name, "refused");
             }
         }
         checks.insert(want.to_string());

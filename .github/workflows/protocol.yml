@@ -1,36 +1,58 @@
 name: protocol
 
-# ADR 0360: the protocol v1 contract holds together, every fixture trace follows it, and the
-# generated TypeScript and Swift bindings stay in step with it.
+# The protocol v1 contract gate (ADR 0360; Phase 1 slice C2, ADR 0368). The contract holds
+# together and the generated bindings haven't drifted from it; every canonical and negative
+# fixture in protocol/v1/fixtures/ replays through Rust (server/), Swift (SuperBotProtocol and
+# apps/apple's BotAPI) and TypeScript (apps/client); and `parity` checks that each runtime
+# reported every fixture with the outcome protocol/v1/conformance.json names, so none skips one.
+# protocol/v1/check.sh runs the same locally.
 on:
   push:
     paths:
       - 'protocol/**'
-      - 'server/tests/protocol_v1.rs'
-      - 'server/Cargo.toml'
+      - 'server/**'
+      - 'apps/apple/**'
+      - 'apps/client/**'
+      - 'Cargo.toml'
       - 'Cargo.lock'
       - '.github/workflows/protocol.yml'
   pull_request:
     paths:
       - 'protocol/**'
-      - 'server/tests/protocol_v1.rs'
-      - 'server/Cargo.toml'
+      - 'server/**'
+      - 'apps/apple/**'
+      - 'apps/client/**'
+      - 'Cargo.toml'
       - 'Cargo.lock'
       - '.github/workflows/protocol.yml'
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  # Rust: the contract, every trace and the checks each negative one names; the bindings'
+  # pins and every runtime's Protocol Version.
   contract:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo test --locked --test protocol_v1
+      - run: echo "SUPERBOT_CONFORMANCE_DIR=$PWD/conformance-out" >> "$GITHUB_ENV"
+      - run: cargo test --locked --test protocol_v1 --test protocol_contracts
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: conformance-rust
+          path: conformance-out
+          if-no-files-found: error
+          retention-days: 7
 
+  # Fails with the regenerate command when generated/typescript/schema.d.ts differs from what
+  # openapi.yaml generates.
   typescript:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -39,21 +61,77 @@ jobs:
         working-directory: protocol/v1/codegen/typescript
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "20"
       - run: npm ci --ignore-scripts --no-audit --no-fund
-      # Fails when generated/typescript/schema.d.ts differs from what openapi.yaml generates.
       - run: npm run check
 
-  swift:
+  # TypeScript: apps/client's protocol client replays every fixture.
+  client:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     defaults:
       run:
-        working-directory: protocol/v1/codegen/swift
+        working-directory: apps/client
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: apps/client/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: echo "SUPERBOT_CONFORMANCE_DIR=$GITHUB_WORKSPACE/conformance-out" >> "$GITHUB_ENV"
+      - run: npx jest --ci src/__tests__/protocol
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: conformance-typescript
+          path: conformance-out
+          if-no-files-found: error
+          retention-days: 7
+
+  # Swift: the generated SuperBotProtocol decodes every fixture, and BotAPI replays them all.
+  # Swift 6.2, as in the apple workflow, because the bindings' generator needs it.
+  swift:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container:
+      image: swift:6.2.4-noble@sha256:0c3cb5ee1d26d362bed002529027e9eda5389bd67319a2bb0734ede78be6e122
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - run: swift --version
-      # Generates the types and client, then decodes every canonical fixture with them.
-      - run: swift test --force-resolved-versions
+      - run: echo "SUPERBOT_CONFORMANCE_DIR=$PWD/conformance-out" >> "$GITHUB_ENV"
+      - run: swift test --package-path protocol/v1/codegen/swift --force-resolved-versions
+      - run: swift test --package-path apps/apple/Packages/BotAPI --force-resolved-versions
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: conformance-swift
+          path: conformance-out
+          if-no-files-found: error
+          retention-days: 7
+
+  # Every runtime covered every fixture, with the outcome conformance.json names.
+  parity:
+    needs: [contract, typescript, client, swift]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: conformance-*
+          path: conformance-out
+          merge-multiple: true
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: echo "SUPERBOT_CONFORMANCE_DIR=$PWD/conformance-out" >> "$GITHUB_ENV"
+      - run: cargo test --locked --test protocol_contracts -- --ignored every_runtime_covered_every_fixture
