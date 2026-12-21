@@ -3,7 +3,7 @@
 // needs; these check the rest against openapi.yaml's schemas and copy only the fields the
 // contract names, so nothing botd didn't promise reaches a screen.
 import { PATTERNS } from "./decode";
-import type { Capabilities, Change, HistoryPage, Message, ReplyState, Snapshot } from "./schema";
+import type { AlreadyResolved, Capabilities, Challenge, Change, HistoryPage, Message, ReplyState, Snapshot, StaleReview } from "./schema";
 
 export class MirrorError extends Error {
   constructor(message: string) {
@@ -258,6 +258,14 @@ export const checkMessage = entity<Message>(MESSAGE, "message");
 export const checkReplyState = entity<ReplyState>(REPLY, "reply");
 export const checkHistoryPage = entity<HistoryPage>(HISTORY_PAGE, "history");
 export const checkCapabilities = entity<Capabilities>(CAPABILITIES, "capabilities");
+
+const CHALLENGE: Fields = { challenge: "token", cardId: "id", rev: "counter", digest: "digest", expiresAt: "timestamp" };
+const ALREADY_RESOLVED: Fields = { code: oneOf("already_resolved"), error: "string", commandId: opt("id"), cardId: "id", rev: "counter", resolution: { obj: RESOLUTION } };
+const STALE_REVIEW: Fields = { code: oneOf("stale_review"), error: "string", commandId: opt("id"), cardId: "id", rev: "counter", digest: "digest" };
+
+export const checkChallenge = entity<Challenge>(CHALLENGE, "challenge");
+export const checkAlreadyResolved = entity<AlreadyResolved>(ALREADY_RESOLVED, "already_resolved");
+export const checkStaleReview = entity<StaleReview>(STALE_REVIEW, "stale_review");
 
 export function checkChange(x: unknown, what: string): Change {
   const kind = (x as { kind?: unknown } | null)?.kind;
