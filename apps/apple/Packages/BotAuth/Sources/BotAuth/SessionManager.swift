@@ -197,6 +197,8 @@ public actor SessionManager {
     private var signInTask: Task<Result<SignInResult, SignInError>, Never>?
     private var observers: [UUID: AsyncStream<LockState>.Continuation] = [:]
     private var epoch = 0
+    /// How many times the app has locked, for ``currentUnlock()``.
+    private var locks = 0
     /// Sign-outs in progress. No sign-in is saved while one runs, so none slips past its revocations.
     private var purges = 0
     /// Bumped each time a partition's stored session is replaced, so a read that spans the
@@ -232,6 +234,7 @@ public actor SessionManager {
     /// Locks now: tokens in memory are wiped, a sign-in in progress is cancelled, observers hear it.
     public func lock() {
         epoch += 1
+        locks += 1
         wipeCache { _ in true }
         endStreams(.locked) { _ in true }
         signInTask?.cancel()
@@ -259,6 +262,14 @@ public actor SessionManager {
     /// For sensitive actions such as approving a card: throws while locked.
     public func requireUnlocked() throws(SignInError) {
         guard lockState == .unlocked else { throw .locked }
+    }
+
+    /// Which unlock this is, while unlocked. It changes every time the app locks, so a review
+    /// that started before a lock can tell, even after the app is unlocked again. Throws while
+    /// locked.
+    public func currentUnlock() throws(SignInError) -> Int {
+        try requireUnlocked()
+        return locks
     }
 
     /// The current state, then every change.

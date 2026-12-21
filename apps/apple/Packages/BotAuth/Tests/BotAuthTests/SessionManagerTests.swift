@@ -53,6 +53,23 @@ struct TwoServers {
         try await servers.manager.requireUnlocked()
     }
 
+    @Test func everyLockStartsANewUnlock() async throws {
+        let servers = try TwoServers()
+        let first = try await servers.manager.currentUnlock()
+        #expect(try await servers.manager.currentUnlock() == first, "the same unlock until the app locks")
+
+        await servers.manager.lock()
+        await #expect(throws: SignInError.locked) { try await servers.manager.currentUnlock() }
+        try await servers.manager.unlock(reason: "Unlock")
+        let second = try await servers.manager.currentUnlock()
+        #expect(second != first, "a review that started before the lock can tell")
+
+        await servers.manager.lock()
+        await servers.manager.lock()
+        try await servers.manager.unlock(reason: "Unlock")
+        #expect(try await servers.manager.currentUnlock() != second)
+    }
+
     @Test func aDeniedUnlockStaysLocked() async throws {
         let servers = try TwoServers(unlocker: .denied, startsLocked: true)
         await #expect(throws: SignInError.unlockDenied) { try await servers.manager.unlock(reason: "Unlock") }
