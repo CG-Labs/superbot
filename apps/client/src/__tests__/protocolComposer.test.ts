@@ -338,6 +338,53 @@ for (const [label, A, B] of PAIRS) {
       for (const w of [a, b]) expect(world.texts(w)).toEqual(["Ship it"]);
     });
 
+    it("looks up a send lost in transit while the stream stays up, again after a lost lookup, and frees the composer", async () => {
+      const [a, b] = await world.pair(A, B);
+      const ca = a.c();
+      ca.setText("Ship it");
+      await ca.flush();
+      await world.idle();
+      const lost = { kind: "message.send", when: "before" } as const;
+      world.botd.fail(lost, lost, lost);
+      world.botd.lostLookups = 1;
+      expect(await ca.send()).toMatchObject({ ok: true, message: { state: "unknown" } });
+      expect(a.rig.sync.view.status).toBe("live");
+      expect(await ca.send()).toEqual({ ok: false, reason: "busy" });
+      const lookups = () => a.rig.requests.filter((r) => r.path === "/api/v1/commands/cmd_a_0002");
+      world.timers.advance(1000);
+      await world.idle();
+      expect(lookups()).toHaveLength(1);
+      expect(ca.view.outgoing).toEqual([expect.objectContaining({ state: "unknown" })]);
+      world.timers.advance(1000);
+      await world.idle();
+      expect(lookups()).toHaveLength(2);
+      expect(ca.view).toMatchObject({ text: "Ship it", rev: "1", status: "synced", outgoing: [], canSend: true });
+      expect(world.got("message.send")).toEqual([]);
+      await ca.send();
+      await world.idle();
+      for (const w of [a, b]) expect(world.texts(w)).toEqual(["Ship it"]);
+    });
+
+    it("finds a send whose every answer was lost by its ID while the stream holds its commit, and shows it once", async () => {
+      const [a, b] = await world.pair(A, B);
+      const ca = a.c();
+      ca.setText("Ship it");
+      await ca.flush();
+      await world.idle();
+      world.botd.holdStream = true;
+      const lost = { kind: "message.send", when: "after" } as const;
+      world.botd.fail(lost, lost, lost);
+      expect(await ca.send()).toMatchObject({ ok: true, message: { state: "unknown" } });
+      world.timers.advance(1000);
+      await world.idle();
+      expect(ca.view.outgoing).toEqual([expect.objectContaining({ state: "accepted", messageId: "msg_1" })]);
+      world.botd.release();
+      await world.idle();
+      expect(ca.view).toMatchObject({ text: "", rev: "2", outgoing: [] });
+      expect(new Set(world.got("message.send").map((x) => JSON.stringify(x))).size).toBe(1);
+      for (const w of [a, b]) expect(world.texts(w)).toEqual(["Ship it"]);
+    });
+
     it("refuses a send over a stale revision, keeps its text, and sends it after Keep mine", async () => {
       const [a, b] = await world.pair(A, B);
       const [ca, cb] = [a.c(), b.c()];
@@ -433,6 +480,27 @@ for (const [label, A, B] of PAIRS) {
         ["cmd_b_0001", "5"],
       ]);
       expect([marker(a), marker(b), unread(a), unread(b)]).toEqual(["5", "5", [0, 0], [0, 0]]);
+    });
+
+    it("tells read listeners when another window's read or a new message changes the marker or the count", async () => {
+      const [a, b] = await world.pair(A, B);
+      const heard = jest.fn();
+      b.chat.reads.subscribe(heard);
+      a.chat.reads.viewed("th_1");
+      await world.idle();
+      expect(heard).toHaveBeenCalled();
+      expect([b.chat.reads.marker("th_1"), unread(b)]).toEqual(["3", [0, 0]]);
+      heard.mockClear();
+      world.botd.say("th_1", "Booked.");
+      await world.idle();
+      expect(heard).toHaveBeenCalled();
+      expect(unread(b)).toEqual([1, 1]);
+      heard.mockClear();
+      a.c().setText("not a read");
+      world.timers.advance(DEBOUNCE);
+      await world.idle();
+      expect(b.c().view.text).toBe("not a read");
+      expect(heard).not.toHaveBeenCalled();
     });
 
     it("never moves back: a late read of an older message is a no-op and the newer marker stands", async () => {
@@ -560,6 +628,41 @@ describe("a window's session ends with what it typed (ADR 0386)", () => {
       world.timers.advance(60_000);
       await world.idle();
       expect(a.rig.requests.filter((r) => r.method === "POST")).toHaveLength(1);
+    });
+
+    it(`${mode}: a 426 in one thread stops retries and lookups in every other, and keeps their text`, async () => {
+      world = new World({ th_1: [], th_2: [], th_3: [] });
+      const a = await world.open(mode, "a");
+      await world.idle();
+      world.botd.sendsPending = true;
+      a.c("th_2").setText("pending one");
+      await a.c("th_2").send();
+      await world.idle();
+      world.botd.sendsPending = false;
+      expect(a.c("th_2").view.outgoing).toEqual([expect.objectContaining({ state: "accepted" })]);
+      // th_3's first attempt is held, then lost in transit: without the gate it would be retried.
+      world.botd.fail({ kind: "message.send", when: "before" });
+      const go = world.botd.stall("message.send");
+      a.c("th_3").setText("held one");
+      const sending = a.c("th_3").send();
+      await world.idle();
+      world.botd.fail({ kind: "draft.save", when: "before", status: 426 });
+      a.c().setText("kept here");
+      world.timers.advance(DEBOUNCE);
+      await world.idle();
+      expect(a.rig.sync.view.updateRequired).toBe(true);
+      const lookups = () => a.rig.requests.filter((r) => r.method === "GET" && r.path.startsWith("/api/v1/commands/")).length;
+      const before = lookups();
+      go();
+      expect(await sending).toMatchObject({ ok: true, message: { state: "unknown", text: "held one" } });
+      world.timers.advance(60_000);
+      await world.idle();
+      expect(posted(a, "cmd_a_0002")).toEqual([expect.objectContaining({ threadId: "th_3", text: "held one" })]);
+      expect(lookups()).toBe(before);
+      expect(world.got("message.send").map((c) => c.threadId)).toEqual(["th_2"]);
+      expect(a.c().view).toMatchObject({ text: "kept here", status: "frozen" });
+      expect(a.c("th_2").view.outgoing).toEqual([expect.objectContaining({ state: "accepted", text: "pending one" })]);
+      expect(a.c("th_3").view.outgoing).toEqual([expect.objectContaining({ state: "unknown", text: "held one" })]);
     });
 
     it(`${mode}: the largest Draft crosses, and a longer one is never sent`, async () => {
