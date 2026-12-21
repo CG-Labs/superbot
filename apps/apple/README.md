@@ -16,12 +16,12 @@ apps/apple/
 
 | Package | Holds | Builds on Linux |
 |---|---|---|
-| `BotAPI` | Identifiers, Server origins, the partition key (one Account on one Server), the protocol v1 client (exact version matching, typed requests over the generated [`SuperBotProtocol`](../../protocol/v1/codegen/swift) package, the event stream parser and resume cursor) and botd's session routes (start URL, one-use code exchange, sign-out) | Yes |
+| `BotAPI` | Identifiers, Server origins, the partition key (one Account on one Server), the protocol v1 client (exact version matching, typed requests over the generated [`SuperBotProtocol`](../../protocol/v1/codegen/swift) package, the event stream parser and resume cursor), botd's session routes (start URL, one-use code exchange, sign-out) and APNs registration (`/api/v1/push/apns`) | Yes |
 | `BotAuth` | Sign-in (`ASWebAuthenticationSession`, PKCE `S256`, state and callback checks), the Keychain session vault per partition, the app lock, per-window session binding, and sign-out that revokes on botd and purges everything local; credentials never print | Yes, with an in-memory Keychain and scripted sheet; the Apple adapters compile out |
 | `BotStore` | A cache kept apart per partition; botd stays the authority | Yes |
 | `BotSync` | The gate: actions only on a live, gap-free stream | Yes |
 | `BotDesign` | Design tokens matching `apps/client/src/tokens.json`, shared SwiftUI pieces such as the inline update banner | Tokens only |
-| `BotFeatures` | Account list, per-window state, update guidance, iPhone and Mac scenes | Model only |
+| `BotFeatures` | Account list, per-window state, update guidance, alerts (APNs registration, rotation, removal and tap routing), iPhone and Mac scenes | Model only; the notification delegate compiles out |
 
 Dependencies point one way: `SuperBotProtocol` ← `BotAPI` ← `BotAuth`, `BotStore`, `BotSync` ← `BotFeatures`; `BotDesign` stands alone. `BotAuth` also uses [`swift-crypto`](https://github.com/apple/swift-crypto) for SHA-256 (CryptoKit on Apple platforms). The apps depend only on `BotFeatures`. Keep server and harness logic out of the client: it presents what botd says.
 
@@ -32,6 +32,10 @@ Each window keeps its own presentation (which Account, which tab). Debug builds 
 ## Sign-in
 
 `SessionManager` signs in through botd's session exchange for Window Clients ([ADR 0367](../../docs/adr/0367-window-client-session-exchange.md)) as `ios` or `macos`. The redirect URI you configure in `SignInConfiguration` must be listed exactly in the Server's `SSO_APP_REDIRECTS`: a custom scheme such as `superbot://auth`, or an `https` universal link (iOS 17.4 and macOS 14.4 or later). The sheet is a private browser session unless you turn `ephemeral` off. Sessions go in the Keychain, one item per Server and Account, `AfterFirstUnlockThisDeviceOnly` and never synced; on the Mac that's the data protection Keychain, so a run that signs in needs a development team in `Config/Local.xcconfig`. The app starts locked and unlocks with Face ID, Touch ID or the passcode. Every cache registers a purge hook, so signing out of an Account, a Server or everywhere leaves nothing behind.
+
+## Alerts
+
+`AlertCenter` ([ADR 0379](../../docs/adr/0379-apple-alerts.md)) registers the APNs token on the session of each Server's open Account, sends it again when Apple rotates it, and removes it when a window switches Account or Server or the person signs out. Nothing is sent while the app is locked. A tapped notice is read only from its opaque IDs (never its text), held while locked, and opened after the unlock only in the Account it was registered for. The app delegates hand tokens and taps to `AlertInbox`, which holds them until a `SessionManager` exists. To receive notifications, add the Push Notifications capability with your development team; the Server needs `PUSH_PROVIDER=apns` and its APNs settings ([ADR 0370](../../docs/adr/0370-direct-apns.md)), with `APNS_ENVIRONMENT=sandbox` for Xcode builds.
 
 ## Build on a Mac
 
@@ -97,4 +101,4 @@ apps/apple/scripts/test-packages.sh
 
 ## Next
 
-The mirrored thread store and sync (which also put sign-in on screen), drafts, approvals and alerts follow as separate pull requests. Until then the scenes say they aren't connected and keep actions off.
+The mirrored thread store and sync (which also put sign-in and alerts on screen), drafts and approvals follow as separate pull requests. Until then the scenes say they aren't connected and keep actions off.

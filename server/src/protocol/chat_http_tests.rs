@@ -492,7 +492,7 @@ async fn bad_or_foreign_sends_are_refused_and_not_kept() {
             "{body}"
         );
     }
-    for kind in ["draft.save", "card.decide", "bots.arrange"] {
+    for kind in ["draft.save", "bots.arrange"] {
         let body =
             json!({ "protocolVersion": "1.0", "commandId": "cmd_ana_kind_0001", "kind": kind });
         assert_eq!(

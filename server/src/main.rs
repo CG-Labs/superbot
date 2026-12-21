@@ -355,7 +355,7 @@ use acl::{Access, Viewer, Visibility};
 use approvals::{DecideError, Remember};
 use audit::{Actor, Event, Outcome, Source, Who};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, Path, Query, Request, State};
-use axum::http::{header, HeaderValue, Method, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -3723,21 +3723,30 @@ async fn list_approvals(State(app): State<AppState>, Extension(c): Extension<Cal
     Ok(Json(json!(visible_approvals(&app, &c, &by, status, bot, limit))))
 }
 
-async fn approve(state: State<AppState>, c: Extension<Caller>, by: Extension<Who>, id: Path<String>, body: axum::body::Bytes) -> Res {
-    decide(state, c, by, id, body, true).await
+async fn approve(state: State<AppState>, c: Extension<Caller>, by: Extension<Who>, id: Path<String>, headers: HeaderMap, body: axum::body::Bytes) -> Res {
+    decide(state, c, by, id, headers, body, true).await
 }
 
-async fn deny(state: State<AppState>, c: Extension<Caller>, by: Extension<Who>, id: Path<String>, body: axum::body::Bytes) -> Res {
-    decide(state, c, by, id, body, false).await
+async fn deny(state: State<AppState>, c: Extension<Caller>, by: Extension<Who>, id: Path<String>, headers: HeaderMap, body: axum::body::Bytes) -> Res {
+    decide(state, c, by, id, headers, body, false).await
 }
 
 /// Body: `{scope?: "once" | "run", remember?: "bot" | "global" | true, note?}`. Remember
 /// saves a rule for this exact call, which is a policy change, so it needs an admin.
 /// `scope: "run"` approves calls of the same kind for the rest of the Bot's run without
 /// saving anything (ADR 0051), so it takes only what approving once takes.
-async fn decide(State(app): State<AppState>, Extension(c): Extension<Caller>, Extension(by): Extension<Who>, Path(id): Path<String>, body: axum::body::Bytes, approve: bool) -> Res {
+///
+/// Fenced by Q8 (ADR 0378): every decision here closes the Approval's card in the same
+/// transaction as its row, so it wins only if no other device decided first, and a Window
+/// Client (any request naming a Protocol Version) must decide with `card.decide` instead,
+/// so its challenge, revision, digest and version checks can't be skipped.
+async fn decide(State(app): State<AppState>, Extension(c): Extension<Caller>, Extension(by): Extension<Who>, Path(id): Path<String>, headers: HeaderMap, body: axum::body::Bytes, approve: bool) -> Res {
     let who = c.principal;
     need_user(who)?;
+    if protocol::decisions::speaks_v1(&headers) {
+        app.db.record(&by.event("access.denied").outcome(Outcome::Denied).details(json!({ "path": format!("/api/approvals/{id}"), "reason": "protocol_v1_client" })));
+        return Err(ApiError(StatusCode::FORBIDDEN, "Decide this card with card.decide on /api/v1/commands.".into()));
+    }
     // Answering lets the Bot act, so it takes operator access to that Bot.
     if let Some(a) = app.db.approval(&id) {
         need_bot_access(&app, &c, &by, &a.bot_id, Access::Operate).map_err(|e| if e.0 == StatusCode::NOT_FOUND { not_found("Approval") } else { e })?;
@@ -3779,6 +3788,7 @@ async fn decide(State(app): State<AppState>, Extension(c): Extension<Caller>, Ex
         Err(DecideError::TooLong) => Err(bad("This call is too long to remember. Approve or deny it without remembering.")),
         Err(DecideError::OnceOnly) => Err(bad("This call can only be approved once. Approve or deny just this call.")),
         Err(DecideError::RunEnded) => Err(ApiError(StatusCode::CONFLICT, "The task this call came from has ended.".into())),
+        Err(DecideError::Failed) => Err(ApiError(StatusCode::INTERNAL_SERVER_ERROR, "The Server couldn't record this decision. Try again.".into())),
     }
 }
 

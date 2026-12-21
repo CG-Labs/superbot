@@ -115,7 +115,7 @@ fn mirror(conn: &rusqlite::Connection, scope: &Scope, _head: &log::Head) -> rusq
         "runs": [],
         "steps": [],
         "replies": [],
-        "cards": [],
+        "cards": super::decisions::open_cards(conn, scope)?,
     }) else {
         unreachable!("an object")
     };

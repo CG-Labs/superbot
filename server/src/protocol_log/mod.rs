@@ -18,7 +18,7 @@
 //! connection's main database. `/api/v1/snapshot` and `/api/v1/events` read it (slice R6,
 //! ADR 0369); every write that changes it bumps `watch`, so open streams read on at once.
 
-mod canonical;
+pub(crate) mod canonical;
 mod cursor;
 pub mod schema;
 #[cfg(test)]
@@ -820,16 +820,27 @@ pub fn compact(c: &Connection, scope: &Scope, through: u64, at: i64) -> Result<u
 }
 
 /// Deletes everything the log holds for the scope (erasure): its commits, receipts and
-/// epochs. Its old cursors then get `cursor_invalid`.
+/// epochs, cards and challenges. Its old cursors then get `cursor_invalid`.
 pub fn purge(c: &Connection, scope: &Scope) -> Result<()> {
     let tx = write_tx(c)?;
-    let p = params![scope.server_id, scope.account_id];
-    tx.execute("DELETE FROM protocol_events WHERE server_id = ?1 AND account_id = ?2", p)?;
-    tx.execute("DELETE FROM protocol_receipts WHERE server_id = ?1 AND account_id = ?2", p)?;
-    tx.execute("DELETE FROM protocol_partitions WHERE server_id = ?1 AND account_id = ?2", p)?;
-    tx.execute("DELETE FROM protocol_epochs WHERE server_id = ?1 AND account_id = ?2", p)?;
+    forget(&tx, "server_id = ?1 AND account_id = ?2", params![scope.server_id, scope.account_id])?;
     tx.commit()?;
     changed();
+    Ok(())
+}
+
+/// Deletes every partition of `account` on any Server ID, inside the caller's transaction
+/// (`Db::erase_user`, ADR 0102): cards and events carry the person's approval text.
+pub fn erase(c: &Connection, account: &str) -> rusqlite::Result<()> {
+    forget(c, "account_id = ?1", params![account])
+}
+
+const TABLES: [&str; 6] = ["protocol_challenges", "protocol_cards", "protocol_events", "protocol_receipts", "protocol_partitions", "protocol_epochs"];
+
+fn forget(c: &Connection, filter: &str, p: impl rusqlite::Params + Copy) -> rusqlite::Result<()> {
+    for t in TABLES {
+        c.execute(&format!("DELETE FROM {t} WHERE {filter}"), p)?;
+    }
     Ok(())
 }
 

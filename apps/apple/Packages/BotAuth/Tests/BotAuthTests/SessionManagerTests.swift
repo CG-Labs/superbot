@@ -280,6 +280,38 @@ struct TwoServers {
         #expect(await servers.purges.scopes == [.everything])
     }
 
+    @Test func signOutHooksRunWithEachLiveSessionBeforeBotdEndsIt() async throws {
+        let servers = try TwoServers()
+        let ada = try await servers.manager.signIn(to: servers.a.endpoint)
+        servers.a.nextUser = "u_bob"
+        let bob = try await servers.manager.signIn(to: servers.a.endpoint)
+        let onB = try await servers.manager.signIn(to: servers.b.endpoint)
+        let a = servers.a
+        let heard = LockedBox<[(Partition, String, Bool)]>([])
+        await servers.manager.addSignOutHook { partition, credential in
+            let token = credential.reveal()
+            heard.set(heard.get() + [(partition, token, a.liveTokens.contains(token))])
+        }
+        await servers.manager.lock()
+
+        await servers.manager.signOut(server: servers.a.endpoint.id)
+        let calls = heard.get().sorted { $0.0.description < $1.0.description }
+        #expect(calls.map(\.0) == [ada.partition, bob.partition].sorted { $0.description < $1.description })
+        #expect(Set(calls.map(\.1)) == [ada.credential.reveal(), bob.credential.reveal()])
+        #expect(calls.allSatisfy { $0.2 }, "the session still worked when the hook ran")
+        #expect(servers.a.liveTokens.isEmpty)
+        #expect(try await servers.vault.partitions() == [onB.partition])
+    }
+
+    @Test func signOutHooksDontRunWithoutASession() async throws {
+        let servers = try TwoServers()
+        let heard = LockedBox(0)
+        await servers.manager.addSignOutHook { _, _ in heard.set(heard.get() + 1) }
+        await servers.manager.signOut(Partition(server: servers.a.endpoint.id, account: "u_nobody"))
+        await servers.manager.forget(Partition(server: servers.a.endpoint.id, account: "u_nobody"))
+        #expect(heard.get() == 0)
+    }
+
     @Test func aSessionBotdAlreadyEndedIsStillPurged() async throws {
         let servers = try TwoServers()
         let signed = try await servers.manager.signIn(to: servers.a.endpoint)
