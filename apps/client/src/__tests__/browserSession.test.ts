@@ -606,6 +606,62 @@ describe("BrowserSession: across tabs", () => {
     expect(server.sent.slice(writes).map((s) => `${s.init.method} ${s.path}`)).toEqual(["POST /api/v1/commands"]);
   });
 
+  test("a session read that finishes during an exchange can't discard the exchange's newer sign-in", async () => {
+    const server = new FakeServer();
+    server.signIn("ana");
+    const { session, ended } = track(tab(server, "a"));
+    await session.refresh();
+    server.rotate();
+    const answer = (server as unknown as { answer(s: unknown): ReturnType<typeof respond> }).answer.bind(server);
+    let readDone: () => void = () => {};
+    let bodyDone: () => void = () => {};
+    server.intercept = (s) => {
+      if (s.path === "/api/auth/session" && s.init.method === "GET") {
+        const res = answer(s);
+        return new Promise((r) => (readDone = () => r(res)));
+      }
+      if (s.path === "/api/auth/session/exchange") {
+        const res = answer(s);
+        const open = new Promise<void>((r) => (bodyDone = r));
+        return { ...res, json: async () => (await open, res.json()) };
+      }
+      return undefined;
+    };
+    const read = session.refresh();
+    await flush();
+    const exchange = session.exchange({ code: "sbh_ana", codeVerifier: "v".repeat(43), redirectUri: `${ORIGIN}/app/auth`, state: "s".repeat(22) });
+    await flush();
+    readDone();
+    await read;
+    bodyDone();
+    expect((await exchange).kind).toBe("ok");
+    const current = server.sessions.get(server.cookie!)!;
+    expect(session.state).toMatchObject({ status: "signed_in", sessionId: current.id });
+    expect((session as unknown as { csrf: string }).csrf).toBe(server.csrfFor(server.cookie!));
+    expect(ended).toEqual([]);
+  });
+
+  test("an exchange answered before a sign-out finishes doesn't sign back in", async () => {
+    const server = new FakeServer();
+    server.signIn("ana");
+    const { session } = track(tab(server, "a"));
+    await session.refresh();
+    const answer = (server as unknown as { answer(s: unknown): ReturnType<typeof respond> }).answer.bind(server);
+    let bodyDone: () => void = () => {};
+    server.intercept = (s) => {
+      if (s.path !== "/api/auth/session/exchange") return undefined;
+      const res = answer(s);
+      const open = new Promise<void>((r) => (bodyDone = r));
+      return { ...res, json: async () => (await open, res.json()) };
+    };
+    const exchange = session.exchange({ code: "sbh_ana", codeVerifier: "v".repeat(43), redirectUri: `${ORIGIN}/app/auth`, state: "s".repeat(22) });
+    await flush();
+    await session.signOut();
+    bodyDone();
+    expect(await exchange).toMatchObject({ kind: "error", code: "superseded" });
+    expect(session.state).toEqual({ status: "signed_out", reason: "signed_out" });
+  });
+
   test("sign-out still clears this tab when botd can't be reached", async () => {
     const server = new FakeServer();
     server.signIn("ana");

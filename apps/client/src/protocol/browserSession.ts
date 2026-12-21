@@ -210,6 +210,8 @@ export class BrowserSession {
   private generation = 0;
   /** Counts exchange answers as their headers arrive; only the latest one's reply is taken. */
   private exchangeSeq = 0;
+  /** Bumped only when the session ends; a session read that installs another doesn't count. */
+  private ends = 0;
   private controller = new AbortController();
   private readonly streams = new Set<EventStream>();
   private readonly listeners = new Set<(s: SessionState) => void>();
@@ -276,13 +278,14 @@ export class BrowserSession {
     // The browser stores each answer's cookie as its headers arrive, so the last 200 to arrive
     // holds the cookie; bodies can finish in any order.
     const seq = head.status === 200 ? ++this.exchangeSeq : 0;
-    const gen = this.generation;
+    const ends = this.ends;
     const res = await settle(head);
     const json = await res.res.json().catch(() => null);
     if (res.res.status === 200) {
       const reply = decodeSessionReply(json);
       if (!reply) return { kind: "error", status: 200, code: "invalid_response", message: "The Server's answer wasn't a browser session." };
-      if (seq !== this.exchangeSeq || gen !== this.generation || this.closed) {
+      // A session read that installed another session meanwhile doesn't count: it read an older cookie.
+      if (seq !== this.exchangeSeq || ends !== this.ends || this.closed) {
         return { kind: "error", status: 200, code: "superseded", message: "A newer sign-in or sign-out replaced this one." };
       }
       return { kind: "ok", state: this.adopt(reply) };
@@ -485,6 +488,7 @@ export class BrowserSession {
 
   private end(reason: SessionEnd, broadcast: boolean): void {
     this.generation++;
+    this.ends++;
     this.csrf = null;
     this.refreshing = null;
     this.clearTimer();
