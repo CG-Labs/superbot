@@ -597,7 +597,8 @@ public actor ComposerSync {
             .retry
         case .unauthorized, .locked, .updateRequired, .resnapshotRequired, .historyExpired, .cancelled:
             .wait
-        case .forbidden, .workflowDisabled, .notFound, .invalidRequest, .invalidTarget, .invalidArgument:
+        // Only the Daily Briefing's source routes answer `.source`; for a command it's a refusal.
+        case .forbidden, .workflowDisabled, .notFound, .invalidRequest, .invalidTarget, .invalidArgument, .source:
             .give("\(error)")
         }
     }
