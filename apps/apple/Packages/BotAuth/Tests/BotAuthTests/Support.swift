@@ -235,16 +235,24 @@ actor CountingVault: SessionVault {
     var failListing = false
     /// Runs before the next store reaches the inner vault, once.
     var beforeStore: (@Sendable () async -> Void)?
+    /// Runs after the next read, before its result is returned, once.
+    var afterRead: (@Sendable () async -> Void)?
 
     init(_ inner: any SessionVault = InMemorySessionVault()) { self.inner = inner }
 
     func setFailRemoval(_ value: Bool) { failRemoval = value }
     func setFailListing(_ value: Bool) { failListing = value }
     func setBeforeStore(_ hook: @escaping @Sendable () async -> Void) { beforeStore = hook }
+    func setAfterRead(_ hook: @escaping @Sendable () async -> Void) { afterRead = hook }
 
     func credential(for partition: Partition) async throws -> SessionCredential? {
         reads += 1
-        return try await inner.credential(for: partition)
+        let credential = try await inner.credential(for: partition)
+        if let hook = afterRead {
+            afterRead = nil
+            await hook()
+        }
+        return credential
     }
     func store(_ credential: SessionCredential, for partition: Partition) async throws {
         if let hook = beforeStore {

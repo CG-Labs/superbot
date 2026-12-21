@@ -178,6 +178,22 @@ struct TwoServers {
         await #expect(throws: BotAPIError.self) { try await stale.token() }
     }
 
+    @Test func aReadSpanningAReSignInNeverRestoresTheOldToken() async throws {
+        let servers = try TwoServers()
+        let manager = servers.manager
+        let first = try await manager.signIn(to: servers.a.endpoint)
+        await manager.lock()
+        try await manager.unlock(reason: "test")
+        let second = LockedBox<SignInResult?>(nil)
+        await servers.vault.setAfterRead { second.set(try? await manager.signIn(to: servers.a.endpoint)) }
+
+        let token = try await manager.token(for: first.partition)
+        let fresh = try #require(second.get())
+        #expect(token == fresh.credential.reveal())
+        #expect(servers.a.revoked == [first.credential.reveal()])
+        #expect(try await manager.token(for: first.partition) == fresh.credential.reveal())
+    }
+
     @Test func reSigningInReplacesTheSessionAndEndsTheOldOne() async throws {
         let servers = try TwoServers()
         let first = try await servers.manager.signIn(to: servers.a.endpoint)
@@ -301,6 +317,27 @@ struct TwoServers {
         await #expect(throws: BotAPIError.self) { try await manager.token(for: first.partition) }
         let retry = try await manager.signIn(to: servers.a.endpoint)
         #expect(servers.a.liveTokens == [retry.credential.reveal()])
+    }
+
+    @Test func noSignInSlipsPastASignOutInProgress() async throws {
+        let servers = try TwoServers()
+        let manager = servers.manager
+        _ = try await manager.signIn(to: servers.a.endpoint)
+        servers.a.nextUser = "u_bob"
+        let refused = LockedBox<SignInError?>(nil)
+        await servers.vault.setAfterRead {
+            do throws(SignInError) {
+                _ = try await manager.signIn(to: servers.a.endpoint)
+            } catch {
+                refused.set(error)
+            }
+        }
+
+        let report = await manager.signOut(server: servers.a.endpoint.id)
+        #expect(refused.get() == .inProgress)
+        #expect(report.endedOnServer)
+        #expect(servers.a.liveTokens.isEmpty)
+        #expect(try await servers.vault.partitions().isEmpty)
     }
 
     @Test func aKeychainThatWontListIsNotReportedAsEndedOnBotd() async throws {

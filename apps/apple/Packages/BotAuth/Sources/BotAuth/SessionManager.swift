@@ -102,6 +102,11 @@ public actor SessionManager {
     private var signInTask: Task<Result<SignInResult, SignInError>, Never>?
     private var observers: [UUID: AsyncStream<LockState>.Continuation] = [:]
     private var epoch = 0
+    /// Sign-outs in progress. No sign-in is saved while one runs, so none slips past its revocations.
+    private var purges = 0
+    /// Bumped each time a partition's stored session is replaced, so a read that spans the
+    /// replacement can't put the old token back in memory.
+    private var generations: [Partition: Int] = [:]
 
     public init(
         vault: any SessionVault,
@@ -172,7 +177,7 @@ public actor SessionManager {
     @discardableResult
     public func signIn(to endpoint: ServerEndpoint) async throws(SignInError) -> SignInResult {
         try requireUnlocked()
-        guard signInTask == nil else { throw .inProgress }
+        guard signInTask == nil, purges == 0 else { throw .inProgress }
         let started = epoch
         let task = Task { [coordinator] () -> Result<SignInResult, SignInError> in
             do throws(SignInError) {
@@ -203,6 +208,7 @@ public actor SessionManager {
             _ = await end(fresh, on: endpoint)
             throw .vault(String(describing: error))
         }
+        generations[partition, default: 0] += 1
         guard isCurrent(started) else {
             // A lock or sign-out ran during the save: take the new session back out and end it,
             // and the one it replaced, which is no longer in the vault either.
@@ -222,7 +228,7 @@ public actor SessionManager {
     }
 
     private func isCurrent(_ started: Int) -> Bool {
-        started == epoch && lockState == .unlocked
+        started == epoch && lockState == .unlocked && purges == 0
     }
 
     private var interruption: SignInError {
@@ -266,19 +272,24 @@ public actor SessionManager {
 
     /// The token for one partition, for signing a request. Never another partition's.
     public func token(for partition: Partition) async throws(BotAPIError) -> String {
-        guard lockState == .unlocked else { throw .locked }
-        if let cached = cache[partition]?.reveal() { return cached }
-        let started = epoch
-        let credential: SessionCredential?
-        do {
-            credential = try await vault.credential(for: partition)
-        } catch {
-            throw .unauthorized(message: "The session couldn't be read from the Keychain. Sign in again.")
+        for _ in 0..<3 {
+            guard lockState == .unlocked else { throw .locked }
+            if let cached = cache[partition]?.reveal() { return cached }
+            let started = epoch
+            let generation = generations[partition, default: 0]
+            let credential: SessionCredential?
+            do {
+                credential = try await vault.credential(for: partition)
+            } catch {
+                throw .unauthorized(message: "The session couldn't be read from the Keychain. Sign in again.")
+            }
+            guard started == epoch, lockState == .unlocked else { throw .locked }
+            guard generation == generations[partition, default: 0] else { continue }
+            guard let credential else { throw .unauthorized(message: "Signed out of this Account. Sign in again.") }
+            cache[partition] = SensitiveBytes(credential.reveal())
+            return credential.reveal()
         }
-        guard started == epoch, lockState == .unlocked else { throw .locked }
-        guard let credential else { throw .unauthorized(message: "Signed out of this Account. Sign in again.") }
-        cache[partition] = SensitiveBytes(credential.reveal())
-        return credential.reveal()
+        throw .unauthorized(message: "The session kept changing while it was read. Try again.")
     }
 
     // MARK: Sign-out and purge
@@ -287,22 +298,19 @@ public actor SessionManager {
     /// registered cache. The local purge happens even when botd can't be reached.
     @discardableResult
     public func signOut(_ partition: Partition) async -> SignOutReport {
-        await purge(.partition(partition), partitions: [partition])
+        await purge(.partition(partition))
     }
 
     /// Signs every Account out of one Server.
     @discardableResult
     public func signOut(server: ServerID) async -> SignOutReport {
-        let (listed, listingFailure) = await listPartitions()
-        let known = Set(listed).union(cache.keys).filter { $0.server == server }
-        return await purge(.server(server), partitions: known, listingFailure: listingFailure)
+        await purge(.server(server))
     }
 
     /// Signs out of everything and leaves no session behind.
     @discardableResult
     public func signOutEverywhere() async -> SignOutReport {
-        let (listed, listingFailure) = await listPartitions()
-        return await purge(.everything, partitions: Set(listed).union(cache.keys), listingFailure: listingFailure)
+        await purge(.everything)
     }
 
     /// Drops a partition locally without asking botd, such as after a `401`: the session is
@@ -320,19 +328,22 @@ public actor SessionManager {
 
     // MARK: Plumbing
 
-    private func listPartitions() async -> ([Partition], String?) {
-        do {
-            return (try await vault.partitions(), nil)
-        } catch {
-            return ([], String(describing: error))
-        }
-    }
-
-    private func purge(
-        _ scope: PurgeScope, partitions: Set<Partition>, listingFailure: String? = nil
-    ) async -> SignOutReport {
+    private func purge(_ scope: PurgeScope) async -> SignOutReport {
+        purges += 1
+        defer { purges -= 1 }
         epoch += 1
+        var partitions = Set(cache.keys.filter(scope.covers))
         wipeCache(scope.covers)
+        var listingFailure: String?
+        if case .partition(let only) = scope {
+            partitions.insert(only)
+        } else {
+            do {
+                partitions.formUnion(try await vault.partitions().filter(scope.covers))
+            } catch {
+                listingFailure = String(describing: error)
+            }
+        }
         var revocations: [Partition: Revocation] = [:]
         for partition in partitions.sorted(by: { $0.description < $1.description }) {
             revocations[partition] = await revoke(partition)
