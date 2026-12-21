@@ -3,6 +3,7 @@ import SwiftUI
 
 @main
 struct SuperBotMacApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var directory = AccountDirectory.launch()
     @State private var connections = ConnectionBoard()
 
