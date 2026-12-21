@@ -903,6 +903,9 @@ async fn main() {
         "push": notifier.push.as_ref().map(|p| p.provider()),
         "bots": notifications.bots.len(),
     });
+    if let Some(p) = &notifier.push {
+        p.set_server_id(app.protocol.server_id(&app.db));
+    }
     let _ = app.notifier.set(Arc::new(notifier));
     // The Daily Briefing's source (ADR 0374): the reader's own Microsoft 365 inbox, read only.
     match source::m365::Settings::from_vars(&|k| std::env::var(k).ok()) {
