@@ -82,35 +82,72 @@ export class DesktopTransportError extends Error {
 
 const sessionChanged = () => new DesktopTransportError("session_changed", "The session changed. Start again.");
 
+/** Stream bytes queued in the page but not yet read; past this the stream is closed as failed. */
+export const MAX_QUEUED_BYTES = 16 * 1024 * 1024;
+
+const dropped = () => new DesktopTransportError("network", "The event stream dropped.");
+
 /**
  * A stream body fed by pushed events. Dropping it discards anything not yet read, even bytes
- * that arrived while a read was waiting: a read only takes a chunk once it runs again.
+ * that arrived while a read was waiting or after the stream ended: a read only takes a chunk
+ * once it runs again. `onSettled` runs once the body is drained, failed, dropped or canceled.
  */
 class PushedBody implements BodyReader {
   private chunks: Uint8Array[] = [];
+  private queued = 0;
   private state: "open" | "done" | "failed" = "open";
+  private settled = false;
   private wake: (() => void) | null = null;
 
-  constructor(private readonly onCancel: () => void) {}
+  constructor(
+    private readonly onCancel: () => void,
+    private readonly onSettled: () => void = () => {},
+    private readonly maxQueued = MAX_QUEUED_BYTES,
+  ) {}
 
-  push(chunk: Uint8Array): void {
-    if (this.state !== "open") return;
+  /** False when the page isn't reading fast enough: the queue is dropped and the body fails. */
+  push(chunk: Uint8Array): boolean {
+    if (this.state !== "open") return true;
+    if (this.queued + chunk.byteLength > this.maxQueued) {
+      this.chunks = [];
+      this.queued = 0;
+      this.fail();
+      return false;
+    }
     this.chunks.push(chunk);
+    this.queued += chunk.byteLength;
     this.signal();
+    return true;
   }
 
-  /** Ends the body: after what's queued, or at once with `drop`. */
-  finish(drop = false): void {
+  /** Ends the body after what's queued. */
+  finish(): void {
     if (this.state !== "open") return;
     this.state = "done";
-    if (drop) this.chunks = [];
     this.signal();
   }
 
   fail(): void {
     if (this.state !== "open") return;
     this.state = "failed";
+    this.chunks = [];
+    this.queued = 0;
     this.signal();
+  }
+
+  /** Ends the body at once and discards its queue, even if it had already ended. */
+  drop(): void {
+    if (this.state === "open") this.state = "done";
+    this.chunks = [];
+    this.queued = 0;
+    this.signal();
+    this.settle();
+  }
+
+  private settle(): void {
+    if (this.settled) return;
+    this.settled = true;
+    this.onSettled();
   }
 
   private signal(): void {
@@ -122,15 +159,24 @@ class PushedBody implements BodyReader {
   async read(): Promise<{ done: boolean; value?: Uint8Array }> {
     for (;;) {
       const value = this.chunks.shift();
-      if (value) return { done: false, value };
-      if (this.state === "done") return { done: true };
-      if (this.state === "failed") throw new DesktopTransportError("network", "The event stream dropped.");
+      if (value) {
+        this.queued -= value.byteLength;
+        return { done: false, value };
+      }
+      if (this.state === "done") {
+        this.settle();
+        return { done: true };
+      }
+      if (this.state === "failed") {
+        this.settle();
+        throw dropped();
+      }
       await new Promise<void>((resolve) => (this.wake = resolve));
     }
   }
 
   cancel(): void {
-    this.finish(true);
+    this.drop();
     this.onCancel();
   }
 }
@@ -167,6 +213,8 @@ function respond(a: Extract<TransportAnswer, { kind: "response" }>): ResponseLik
 export interface DesktopProtocolOptions {
   /** Stream subscription IDs; random by default. */
   newId?: () => string;
+  /** Unread stream bytes a window may queue; `MAX_QUEUED_BYTES` by default. */
+  maxQueuedBytes?: number;
 }
 
 /**
@@ -177,6 +225,8 @@ export interface DesktopProtocolOptions {
 export class DesktopProtocol {
   private current: ProtocolLifecycle | null = null;
   private readonly streams = new Map<string, { generation: number; body: PushedBody }>();
+  /** Every body not yet drained or dropped, ended streams included, so a new generation can discard their queues. */
+  private readonly bodies = new Set<PushedBody>();
   private readonly resetListeners = new Set<(state: ProtocolLifecycle) => void>();
   private readonly changeListeners = new Set<(state: ProtocolLifecycle) => void>();
   private readonly cursors = new Set<StreamCursor>();
@@ -198,10 +248,11 @@ export class DesktopProtocol {
     return this.current as ProtocolLifecycle;
   }
 
+  /** Stops listening and closes this window's streams in the main process too. */
   stop(): void {
     for (const off of this.offs) off();
     this.offs = [];
-    this.teardown();
+    this.teardown(true);
   }
 
   get state(): Readonly<ProtocolLifecycle> | null {
@@ -242,7 +293,7 @@ export class DesktopProtocol {
     const gen = this.generation;
     const fetch: FetchLike = async (url, init) => {
       if (new URL(url).pathname !== "/api/protocol" || init.method !== "GET") throw new DesktopTransportError("invalid", "That request isn't allowed.");
-      return this.response(gen, await this.bridge.protocolDiscover({ generation: gen, server }));
+      return this.response(gen, await abortable(() => this.bridge.protocolDiscover({ generation: gen, server }), init.signal));
     };
     return new ProtocolClient({ baseUrl: server, fetch });
   }
@@ -259,10 +310,22 @@ export class DesktopProtocol {
     for (const fn of this.changeListeners) fn(next);
   }
 
-  private teardown(): void {
-    for (const s of this.streams.values()) s.body.finish(true);
+  /**
+   * Drops every stream body and its unread bytes. On a new generation the main process has
+   * already closed the streams; `unsubscribe` closes them there too, for `stop`.
+   */
+  private teardown(unsubscribe = false): void {
+    if (unsubscribe) for (const subscriptionId of this.streams.keys()) this.unsubscribe(subscriptionId);
     this.streams.clear();
+    for (const body of [...this.bodies]) body.drop();
+    this.bodies.clear();
     for (const c of this.cursors) c.signOut();
+  }
+
+  private unsubscribe(subscriptionId: string): void {
+    void Promise.resolve()
+      .then(() => this.bridge.protocolUnsubscribe({ subscriptionId }))
+      .catch(() => {});
   }
 
   private onEvent(e: unknown): void {
@@ -272,7 +335,16 @@ export class DesktopProtocol {
       this.dropped++;
       return;
     }
-    if (e.type === "data") return s.body.push(e.chunk instanceof Uint8Array ? e.chunk : new Uint8Array((e.chunk as ArrayBufferView).buffer, (e.chunk as ArrayBufferView).byteOffset, (e.chunk as ArrayBufferView).byteLength));
+    if (e.type === "data") {
+      const view = e.chunk as ArrayBufferView;
+      const chunk = e.chunk instanceof Uint8Array ? e.chunk : new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+      if (s.body.push(chunk)) return;
+      // The page fell too far behind: the stream failed, so stop it in the main process.
+      this.streams.delete(e.subscriptionId);
+      this.unsubscribe(e.subscriptionId);
+      return;
+    }
+    // Ended streams leave routing, but their bodies stay in `bodies` until drained.
     this.streams.delete(e.subscriptionId);
     if (e.type === "failed") s.body.fail();
     else s.body.finish();
@@ -298,20 +370,21 @@ export class DesktopProtocol {
       const answer = (a: TransportAnswer) => this.response(gen, a);
       const route = `${init.method} ${u.pathname}`;
       const get = (resource: ProtocolResource, id?: string) =>
-        abortable(this.bridge.protocolGet(id === undefined ? { generation: gen, resource } : { generation: gen, resource, id }), init.signal).then(answer);
+        abortable(() => this.bridge.protocolGet(id === undefined ? { generation: gen, resource } : { generation: gen, resource, id }), init.signal).then(answer);
       let m: RegExpMatchArray | null;
-      if (route === "GET /api/protocol") return abortable(this.bridge.protocolDiscover({ generation: gen }), init.signal).then(answer);
+      if (route === "GET /api/protocol") return abortable(() => this.bridge.protocolDiscover({ generation: gen }), init.signal).then(answer);
       if (route === "GET /api/v1/capabilities") return get("capabilities");
       if (route === "GET /api/v1/snapshot") return get("snapshot");
       if (route === "GET /api/v1/history") return get("history", u.searchParams.get("token") ?? "");
       if ((m = route.match(/^GET \/api\/v1\/replies\/([^/]+)$/))) return get("reply", m[1]);
       if ((m = route.match(/^GET \/api\/v1\/commands\/([^/]+)$/))) return get("command", m[1]);
       if (route === "POST /api/v1/commands") {
-        return abortable(this.bridge.protocolCommand({ generation: gen, command: JSON.parse(init.body ?? "null") }), init.signal).then(answer);
+        return abortable(() => this.bridge.protocolCommand({ generation: gen, command: JSON.parse(init.body ?? "null") }), init.signal).then(answer);
       }
       if ((m = route.match(/^POST \/api\/v1\/cards\/([^/]+)\/challenges$/))) {
         const { rev, digest } = JSON.parse(init.body ?? "{}") as { rev: string; digest: string };
-        return abortable(this.bridge.protocolChallenge({ generation: gen, cardId: m[1], request: { rev, digest } }), init.signal).then(answer);
+        const cardId = m[1];
+        return abortable(() => this.bridge.protocolChallenge({ generation: gen, cardId, request: { rev, digest } }), init.signal).then(answer);
       }
       if (route === "GET /api/v1/events") return this.subscribe(gen, init, u.searchParams.get("cursor"));
       throw new DesktopTransportError("invalid", "That request isn't allowed.");
@@ -322,12 +395,14 @@ export class DesktopProtocol {
     const cursor = Object.entries(init.headers).find(([k]) => k.toLowerCase() === LAST_EVENT_ID_HEADER.toLowerCase())?.[1] ?? queryCursor ?? "";
     const subscriptionId = (this.opts.newId ?? randomId)();
     if (!ID.test(subscriptionId)) throw new DesktopTransportError("invalid", "That request isn't allowed.");
+    if (init.signal?.aborted) throw aborted();
     const close = () => {
       if (this.streams.get(subscriptionId)?.body !== body) return;
       this.streams.delete(subscriptionId);
-      void this.bridge.protocolUnsubscribe({ subscriptionId }).catch(() => {});
+      this.unsubscribe(subscriptionId);
     };
-    const body = new PushedBody(close);
+    const body: PushedBody = new PushedBody(close, () => this.bodies.delete(body), this.opts.maxQueuedBytes);
+    this.bodies.add(body);
     // Registered before asking, so bytes pushed ahead of the answer aren't lost.
     this.streams.set(subscriptionId, { generation: gen, body });
     init.signal?.addEventListener("abort", () => body.cancel(), { once: true });
@@ -340,14 +415,15 @@ export class DesktopProtocol {
         return { status: 200, json: async () => Promise.reject(new SyntaxError("an event stream")), body: { getReader: () => body } };
       }
       if (this.streams.get(subscriptionId)?.body === body) this.streams.delete(subscriptionId);
+      body.drop();
       if (ok.kind !== "response") throw new DesktopTransportError("invalid", "That request isn't allowed.");
       return respond(ok);
     } catch (e) {
       if (this.streams.get(subscriptionId)?.body === body) {
         this.streams.delete(subscriptionId);
-        void this.bridge.protocolUnsubscribe({ subscriptionId }).catch(() => {});
+        this.unsubscribe(subscriptionId);
       }
-      body.finish(true);
+      body.drop();
       throw e;
     }
   }
@@ -359,10 +435,14 @@ function aborted(): Error {
   return e;
 }
 
-/** Gives up waiting when the caller aborts; the main process still finishes or drops the call. */
-function abortable<T>(p: Promise<T>, signal?: AbortSignal): Promise<T> {
+/**
+ * Starts `start` only if the caller hasn't aborted yet, so a cancelled command never reaches
+ * the main process; once started, gives up waiting on abort (the main process finishes or drops it).
+ */
+function abortable<T>(start: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (signal?.aborted) return Promise.reject(aborted());
+  const p = start();
   if (!signal) return p;
-  if (signal.aborted) return Promise.reject(aborted());
   return new Promise((resolve, reject) => {
     const onAbort = () => reject(aborted());
     signal.addEventListener("abort", onAbort, { once: true });

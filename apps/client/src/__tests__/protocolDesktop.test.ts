@@ -112,9 +112,9 @@ function ids() {
   return () => `sub_${String(++n).padStart(8, "0")}`;
 }
 
-async function started(initial?: Partial<ProtocolLifecycle>) {
+async function started(initial?: Partial<ProtocolLifecycle>, opts: { maxQueuedBytes?: number } = {}) {
   const main = fakeMain(initial);
-  const dp = new DesktopProtocol(main.bridge, { newId: ids() });
+  const dp = new DesktopProtocol(main.bridge, { newId: ids(), ...opts });
   await dp.start();
   return { main, dp };
 }
@@ -317,5 +317,69 @@ describe("the desktop protocol bridge (ADR 0375)", () => {
     expect(info.kind).toBe("ok");
     expect(main.calls).toEqual([["discover", { generation: 1, server: "https://new.example.test" }]]);
     await expect(client.snapshot()).rejects.toMatchObject({ code: "invalid" });
+  });
+
+  it("discards bytes of a stream that ended unread when the session changes", async () => {
+    const { main, dp } = await started();
+    const cursor = new StreamCursor();
+    cursor.snapshot(SNAPSHOT);
+    main.answer((_c, req) => ({ kind: "stream", generation: req.generation, subscriptionId: req.subscriptionId as string, status: 200 }));
+    const opened = await dp.client()!.events({ cursor: "cur_1_30" });
+    if (opened.kind !== "ok") throw new Error("no stream");
+    main.push({ subscriptionId: "sub_00000001", generation: 1, type: "data", chunk: wire([commit(31)]) });
+    main.push({ subscriptionId: "sub_00000001", generation: 1, type: "end" });
+    main.lifecycle({ generation: 2, active: WORK, reason: "switch" });
+    const records: SseRecord[] = [];
+    expect(await follow(opened.body, cursor, { onRecord: (r) => records.push(r) })).toBe("ended");
+    expect(records).toEqual([]);
+  });
+
+  it("never sends a call whose signal was already aborted", async () => {
+    const { main, dp } = await started();
+    const client = dp.client()!;
+    const gone = new AbortController();
+    gone.abort();
+    await expect(client.command({ commandId: "cmd_00000001", kind: "read.advance", threadId: "t1", seq: "3" } as never, gone.signal)).rejects.toMatchObject({ name: "AbortError" });
+    await expect(client.challenge("card_1", { rev: "2", digest: `sha256:${"0".repeat(64)}` }, gone.signal)).rejects.toMatchObject({ name: "AbortError" });
+    await expect(client.snapshot(gone.signal)).rejects.toMatchObject({ name: "AbortError" });
+    await expect(client.discover(gone.signal)).rejects.toMatchObject({ name: "AbortError" });
+    await expect(client.events({ cursor: "cur_1_30", signal: gone.signal })).rejects.toMatchObject({ name: "AbortError" });
+    await expect((await dp.discover("https://new.example.test")).discover(gone.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(main.calls).toEqual([]);
+  });
+
+  it("closes its open streams in the main process when stopped", async () => {
+    const { main, dp } = await started();
+    main.answer((_c, req) => ({ kind: "stream", generation: req.generation, subscriptionId: req.subscriptionId as string, status: 200 }));
+    const opened = await dp.client()!.events({ cursor: "cur_1_30" });
+    await dp.client()!.events({ cursor: "cur_1_30" });
+    if (opened.kind !== "ok") throw new Error("no stream");
+    main.push({ subscriptionId: "sub_00000001", generation: 1, type: "data", chunk: wire([commit(31)]) });
+    dp.stop();
+    await tick();
+    expect(main.unsubscribed.sort()).toEqual(["sub_00000001", "sub_00000002"]);
+    const cursor = new StreamCursor();
+    cursor.snapshot(SNAPSHOT);
+    const records: SseRecord[] = [];
+    expect(await follow(opened.body, cursor, { onRecord: (r) => records.push(r) })).toBe("ended");
+    expect(records).toEqual([]);
+  });
+
+  it("fails and closes a stream whose unread bytes pass the limit", async () => {
+    const { main, dp } = await started(undefined, { maxQueuedBytes: 256 });
+    main.answer((_c, req) => ({ kind: "stream", generation: req.generation, subscriptionId: req.subscriptionId as string, status: 200 }));
+    const opened = await dp.client()!.events({ cursor: "cur_1_30" });
+    if (opened.kind !== "ok") throw new Error("no stream");
+    main.push({ subscriptionId: "sub_00000001", generation: 1, type: "data", chunk: wire([commit(31)]) });
+    main.push({ subscriptionId: "sub_00000001", generation: 1, type: "data", chunk: new Uint8Array(300) });
+    await tick();
+    expect(main.unsubscribed).toEqual(["sub_00000001"]);
+    const cursor = new StreamCursor();
+    cursor.snapshot(SNAPSHOT);
+    const records: SseRecord[] = [];
+    expect(await follow(opened.body, cursor, { onRecord: (r) => records.push(r) })).toBe("failed");
+    expect(records).toEqual([]);
+    main.push({ subscriptionId: "sub_00000001", generation: 1, type: "data", chunk: wire([commit(32)]) });
+    expect(dp.dropped).toBe(1);
   });
 });
