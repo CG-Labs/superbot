@@ -1,9 +1,11 @@
 //! The Window Client protocol's version gate (ADR 0362, Q21): public discovery at
 //! `GET /api/protocol`, and an exact Protocol Version match on every `/api/v1/` request.
-//! The contract is `protocol/v1/openapi.yaml` (ADR 0360). Sign-in for Window Clients
+//! The contract is `protocol/v1/openapi.yaml` (ADR 0360). Pilot workflow flags per cohort
+//! (ADR 0366, Q20) are in [`cohort`]. Sign-in for Window Clients
 //! (`/api/auth/session*`, ADR 0367) is mounted here too, outside the gate, and v1 writes on
 //! the session cookie need its CSRF token.
 
+pub mod cohort;
 pub mod csrf;
 pub mod gate;
 
@@ -13,7 +15,7 @@ use crate::sso;
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get, post};
+use axum::routing::{any, get, post, put};
 use axum::{Json, Router, middleware};
 use serde::{Serialize, Serializer};
 use serde_json::json;
@@ -129,15 +131,16 @@ pub enum Action {
     ContactServerAdmin,
 }
 
-/// The version this Server speaks now, and its stable protocol ID.
+/// The version this Server speaks now, its stable protocol ID, and its cohort tables.
 pub struct Gate {
     version: watch::Sender<Version>,
     server_id: OnceLock<String>,
+    cohorts: cohort::Tables,
 }
 
 impl Default for Gate {
     fn default() -> Gate {
-        Gate { version: watch::Sender::new(VERSION), server_id: OnceLock::new() }
+        Gate { version: watch::Sender::new(VERSION), server_id: OnceLock::new(), cohorts: cohort::Tables::default() }
     }
 }
 
@@ -170,12 +173,12 @@ impl Gate {
     }
 }
 
-/// `GET /api/protocol` and everything under `/api/v1/`, to nest under `/api`.
+/// `GET /api/protocol`, everything under `/api/v1/`, and the cohort admin routes, to nest under `/api`.
 pub fn routes(app: AppState) -> Router<AppState> {
-    // Each answers 501 behind the gate until its slice lands (product plan, section 4).
+    // Each `off` one answers 501 behind the gate until its slice lands (product plan, section 4).
     // Full paths, not `nest`, so `/v1/` and unknown paths are routes the gate covers too.
     let v1 = Router::new()
-        .route("/v1/capabilities", get(off))
+        .route("/v1/capabilities", get(cohort::get_capabilities))
         .route("/v1/snapshot", get(off))
         .route("/v1/history", get(off))
         .route("/v1/events", get(off))
@@ -192,6 +195,11 @@ pub fn routes(app: AppState) -> Router<AppState> {
         .layer(middleware::from_fn_with_state(app, gate::check));
     Router::new()
         .route("/protocol", get(discovery))
+        // Admin only (`rbac::classify`), and not behind the version gate: the admin screens
+        // speak the existing API (ADR 0366).
+        .route("/admin/cohorts", get(cohort::list))
+        .route("/admin/cohorts/{cohort}/workflows/{workflow}", put(cohort::set_flag))
+        .route("/admin/cohorts/{cohort}/members/{user}", put(cohort::add_member).delete(cohort::remove_member))
         // Session exchange (ADR 0367): version-independent like discovery, since the start is a
         // browser navigation that can't send the version header.
         .route("/auth/session/start", get(sso::exchange::start))
@@ -233,6 +241,8 @@ async fn not_found() -> Response {
     (StatusCode::NOT_FOUND, Json(json!({ "code": "not_found", "error": "Not found." }))).into_response()
 }
 
+#[cfg(test)]
+mod cohort_http_tests;
 #[cfg(test)]
 mod http_tests;
 

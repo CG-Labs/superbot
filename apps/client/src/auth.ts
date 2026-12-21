@@ -18,11 +18,12 @@ import {
   type ServerList,
   type ServerStores,
 } from "./servers";
+import { isDesktopShell } from "./desktopSession";
 import type { ServerConfig } from "./types";
 
 export { normalizeBaseUrl };
 
-/** The keychain / keystore on phones; `localStorage` on web and Electron. */
+/** The keychain / keystore on phones; `localStorage` on web and Electron (never a token in Electron). */
 export async function storeSet(key: string, value: string): Promise<void> {
   if (Platform.OS === "web") {
     if (typeof localStorage !== "undefined") localStorage.setItem(key, value);
@@ -61,12 +62,17 @@ export function pageServer(
   return os === "web" && !dev && location?.origin && /^https?:$/.test(location.protocol ?? "") ? location.origin : null;
 }
 
-/** Where this device keeps the server list and each server's session (ADR 0353). */
+/**
+ * Where this device keeps the server list and each server's session (ADR 0353). The desktop
+ * app keeps none in page storage: its sessions live in the main process's OS credential
+ * store (ADR 0372).
+ */
 export function serverStores(): ServerStores {
   const page = pageServer();
+  const desktop = isDesktopShell();
   return {
     list: deviceStore,
-    tokenFor: (url) => (tokenBackend(url, Platform.OS, page) === "none" ? noStore : deviceStore),
+    tokenFor: (url) => (desktop || tokenBackend(url, Platform.OS, page) === "none" ? noStore : deviceStore),
     everyTokenStore: [deviceStore],
     keepsPasswords: Platform.OS !== "web",
   };

@@ -8,14 +8,27 @@ import { IPC } from "./security.mjs";
 
 const source = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "preload.cjs"), "utf8");
 
+/** A page's localStorage, as an earlier desktop build left it. */
+function fakeStorage(entries = {}) {
+  const map = new Map(Object.entries(entries));
+  return {
+    map,
+    get length() {
+      return map.size;
+    },
+    key: (i) => [...map.keys()][i] ?? null,
+    removeItem: (k) => void map.delete(k),
+  };
+}
+
 /** Runs preload.cjs the way a sandbox does: CommonJS, with only `electron` to require. */
-function loadPreload() {
+function loadPreload({ localStorage, reply } = {}) {
   const exposed = {};
   const invoked = [];
   const ipcRenderer = {
     invoke: async (channel, ...args) => {
       invoked.push([channel, ...args]);
-      return { channel };
+      return reply ? reply(channel, ...args) : { channel };
     },
     send: () => assert.fail("no fire-and-forget IPC"),
     sendSync: () => assert.fail("no synchronous IPC"),
@@ -34,7 +47,7 @@ function loadPreload() {
     return { contextBridge, ipcRenderer };
   };
   const module = { exports: {} };
-  vm.runInNewContext(source, { require, module, exports: module.exports, Promise, TypeError, Object });
+  vm.runInNewContext(source, { require, module, exports: module.exports, Promise, TypeError, Object, Array, globalThis: { localStorage } });
   return { exposed, invoked, required, ipcRenderer };
 }
 
@@ -44,7 +57,18 @@ describe("preload", () => {
     assert.deepEqual(Object.keys(exposed), ["superbotDesktop"]);
     const api = exposed.superbotDesktop;
     assert.ok(Object.isFrozen(api));
-    assert.deepEqual(Object.keys(api).sort(), ["appInfo", "openExternal"]);
+    assert.deepEqual(Object.keys(api).sort(), [
+      "appInfo",
+      "cancelSignIn",
+      "lockSession",
+      "openExternal",
+      "purgeSessions",
+      "sessionStatus",
+      "signIn",
+      "signOut",
+      "switchAccount",
+      "unlockSession",
+    ]);
     for (const fn of Object.values(api)) assert.equal(typeof fn, "function");
     assert.deepEqual(required, ["electron"]);
   });
@@ -62,9 +86,29 @@ describe("preload", () => {
   it("calls only the channels the main process registers", async () => {
     const { exposed, invoked } = loadPreload();
     const api = exposed.superbotDesktop;
+    const account = { serverId: "a".repeat(32), accountId: "u1" };
     await api.appInfo();
     await api.openExternal("https://example.com");
-    assert.deepEqual(invoked, [[IPC.appInfo], [IPC.openExternal, "https://example.com"]]);
+    await api.sessionStatus();
+    await api.signIn({ server: "https://bots.example.com", provider: "microsoft" });
+    await api.cancelSignIn();
+    await api.switchAccount(account);
+    await api.lockSession();
+    await api.unlockSession();
+    await api.signOut(account);
+    await api.purgeSessions();
+    assert.deepEqual(JSON.parse(JSON.stringify(invoked)), [
+      [IPC.appInfo],
+      [IPC.openExternal, "https://example.com"],
+      [IPC.sessionStatus],
+      [IPC.signIn, { server: "https://bots.example.com", provider: "microsoft" }],
+      [IPC.cancelSignIn],
+      [IPC.switchAccount, account],
+      [IPC.lockSession],
+      [IPC.unlockSession],
+      [IPC.signOut, account],
+      [IPC.purgeSessions],
+    ]);
     assert.deepEqual(new Set(invoked.map(([c]) => c)), new Set(Object.values(IPC)));
   });
 
@@ -75,5 +119,69 @@ describe("preload", () => {
     await assert.rejects(api.openExternal({ toString: () => "https://example.com" }), TypeError);
     await assert.rejects(api.openExternal(undefined), TypeError);
     assert.deepEqual(invoked, [[IPC.appInfo]]);
+  });
+
+  it("copies only the named string fields of session calls and refuses the rest", async () => {
+    const { exposed, invoked } = loadPreload();
+    const api = exposed.superbotDesktop;
+    await api.signIn({ server: "https://b.test", provider: "m", label: "PC", token: "sbs_x", redirectUri: "http://evil.test" });
+    await api.signOut({ serverId: "a".repeat(32), accountId: "u", extra: { toString: () => "x" } });
+    assert.deepEqual(JSON.parse(JSON.stringify(invoked)), [
+      [IPC.signIn, { server: "https://b.test", provider: "m", label: "PC" }],
+      [IPC.signOut, { serverId: "a".repeat(32), accountId: "u" }],
+    ]);
+    for (const bad of [undefined, null, "https://b.test", [], { server: "https://b.test" }, { server: 1, provider: "m" }, { server: "https://b.test", provider: "m", label: 5 }]) {
+      await assert.rejects(api.signIn(bad), TypeError);
+    }
+    for (const bad of [undefined, {}, { serverId: "a" }, { serverId: 1, accountId: "u" }]) {
+      await assert.rejects(api.switchAccount(bad), TypeError);
+      await assert.rejects(api.signOut(bad), TypeError);
+    }
+    assert.equal(invoked.length, 2);
+  });
+
+  it("deletes tokens and passwords an earlier build left in localStorage, and nothing else", () => {
+    const localStorage = fakeStorage({
+      "superbot.token": "sbs_old",
+      "superbot.token.abc": "sbs_old2",
+      "superbot.password": "pw",
+      "superbot.password.abc": "pw2",
+      "superbot.servers": "[]",
+      "superbot.currentServer": "abc",
+      "superbot.signedOut": "1",
+      "other.token": "keep",
+    });
+    loadPreload({ localStorage });
+    assert.deepEqual([...localStorage.map.keys()].sort(), ["other.token", "superbot.currentServer", "superbot.servers", "superbot.signedOut"]);
+  });
+
+  it("starts even when localStorage throws", () => {
+    const localStorage = {
+      get length() {
+        throw new Error("SecurityError");
+      },
+    };
+    const { exposed } = loadPreload({ localStorage });
+    assert.ok(exposed.superbotDesktop);
+  });
+
+  it("holds no session state: it passes the main process's status through as is", async () => {
+    const status = { available: true, locked: false, active: null, accounts: [] };
+    const { exposed } = loadPreload({ reply: () => status });
+    assert.equal(await exposed.superbotDesktop.sessionStatus(), status);
+    const code = source
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/\/\/.*$/gm, "")
+      .replace(/"superbot\.(token|password)\.?"/g, "");
+    assert.doesNotMatch(code, /token|verifier|secret|password/i);
+    assert.doesNotMatch(code, /^(let|var) /m, "no mutable module state");
+  });
+
+  it("matches the page's typed session bridge in src/desktopSession.ts", () => {
+    const ts = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "../src/desktopSession.ts"), "utf8");
+    const calls = JSON.parse(ts.match(/const CALLS: [^=]+= (\[[^\]]+\]);/)[1]);
+    const api = loadPreload().exposed.superbotDesktop;
+    const sessionCalls = Object.keys(api).filter((k) => k !== "appInfo" && k !== "openExternal");
+    assert.deepEqual([...calls].sort(), sessionCalls.sort());
   });
 });

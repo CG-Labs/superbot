@@ -126,9 +126,11 @@ async fn every_v1_route_needs_the_exact_version() {
         let twice = format!("{}{}", sends("1.0"), sends("1.0"));
         assert_eq!(call_with(port, method, path, &admin, &twice, body).await.0, 426, "{method} {path} with two version headers");
         assert_eq!(call_with(port, method, path, &admin, "X-SuperBot-Protocol: 1.0\r\n", body).await.0, 426, "{method} {path}: only the contract's header counts");
+        // Capabilities are served (R3, ADR 0366); the rest are still off.
+        let past = if path == "/api/v1/capabilities" { 200 } else { 501 };
         let (code, _, res) = call_with(port, method, path, &admin, &sends("1.0"), body).await;
-        assert_eq!(code, 501, "{method} {path}: past the gate, to a route that's still off: {res}");
-        assert_eq!(call_with(port, method, path, &admin, "superbot-protocol-version: 1.0\r\n", body).await.0, 501, "header names are case-insensitive");
+        assert_eq!(code, past, "{method} {path}: past the gate: {res}");
+        assert_eq!(call_with(port, method, path, &admin, "superbot-protocol-version: 1.0\r\n", body).await.0, past, "header names are case-insensitive");
     }
 }
 
