@@ -5111,6 +5111,8 @@ impl Db {
             tx.pragma_update(None, "user_version", i as i64 + 1)?;
             tx.commit()?;
         }
+        // Protocol v1's ordered log, versioned on its own (ADR 0363).
+        crate::protocol_log::install(&c)?;
         Ok(Db(Mutex::new(c), std::sync::OnceLock::new(), std::sync::atomic::AtomicBool::new(false), crate::obs::Metrics::default(), crate::obs::trace::Tracer::default(), std::sync::OnceLock::new()))
     }
 

@@ -29,6 +29,15 @@ let package = Package(
             ],
             swiftSettings: strict
         ),
-        .testTarget(name: "BotFeaturesTests", dependencies: ["BotFeatures"], swiftSettings: strict),
+        .testTarget(
+            name: "BotFeaturesTests",
+            dependencies: [
+                "BotFeatures",
+                .product(name: "BotAPI", package: "BotAPI"),
+                .product(name: "BotAuth", package: "BotAuth"),
+                .product(name: "BotSync", package: "BotSync"),
+            ],
+            swiftSettings: strict
+        ),
     ]
 )

@@ -15,8 +15,8 @@
 //! answer `410 resnapshot_required`.
 //!
 //! The atomic unit is one SQLite database: every partition a commit reaches must be in the
-//! connection's main database. Nothing serves this yet; slice R6 wires it to
-//! `/api/v1/snapshot`, `/api/v1/events` and `/api/v1/commands`.
+//! connection's main database. `/api/v1/snapshot` and `/api/v1/events` read it (slice R6,
+//! ADR 0369); every write that changes it bumps `watch`, so open streams read on at once.
 
 mod canonical;
 mod cursor;
@@ -26,6 +26,22 @@ mod tests;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Value, json};
+use std::sync::LazyLock;
+use tokio::sync::watch;
+
+/// Bumped after every transaction that changed a log in this process, whichever database
+/// and partition. Readers re-read their own partition from their cursor, so a bump for
+/// someone else's costs one indexed read and a missed one only a delay.
+static CHANGED: LazyLock<watch::Sender<u64>> = LazyLock::new(|| watch::Sender::new(0));
+
+/// Wakes when a log may have changed. Mark it seen before reading, so no commit slips between.
+pub fn watch() -> watch::Receiver<u64> {
+    CHANGED.subscribe()
+}
+
+fn changed() {
+    CHANGED.send_modify(|n| *n = n.wrapping_add(1));
+}
 
 
 /// Creates or upgrades the log's tables on this connection's database (`schema`).
@@ -601,6 +617,9 @@ where
     let answer = record(&tx, scope, command_id, kind, &digest, decision, at, false)?;
     fault::hit(fault::Point::BeforeCommit)?;
     tx.commit()?;
+    if !answer.committed.is_empty() {
+        changed();
+    }
     Ok(answer)
 }
 
@@ -624,6 +643,9 @@ where
     let answer = record(&tx, scope, command_id, &s.kind, &s.digest, decision, at, true)?;
     fault::hit(fault::Point::BeforeCommit)?;
     tx.commit()?;
+    if !answer.committed.is_empty() {
+        changed();
+    }
     Ok(answer)
 }
 
@@ -644,6 +666,7 @@ where
     let committed = push_all(&tx, None, appends, at)?;
     fault::hit(fault::Point::BeforeCommit)?;
     tx.commit()?;
+    changed();
     Ok(committed)
 }
 
@@ -757,6 +780,7 @@ pub fn new_epoch(c: &Connection, scope: &Scope, why: EpochEnd, at: i64) -> Resul
     )?;
     tx.execute("DELETE FROM protocol_events WHERE epoch = ?1", [&old.epoch])?;
     tx.commit()?;
+    changed();
     Ok(Head { cursor: scope.cursor(&epoch, 0), epoch, seq: 0 })
 }
 
@@ -769,6 +793,7 @@ pub fn compact(c: &Connection, scope: &Scope, through: u64, at: i64) -> Result<u
     tx.execute("DELETE FROM protocol_events WHERE epoch = ?1 AND seq <= ?2", params![p.epoch, floor as i64])?;
     tx.execute("UPDATE protocol_partitions SET floor = ?1 WHERE server_id = ?2 AND account_id = ?3", params![floor as i64, scope.server_id, scope.account_id])?;
     tx.commit()?;
+    changed();
     Ok(floor)
 }
 
@@ -782,6 +807,7 @@ pub fn purge(c: &Connection, scope: &Scope) -> Result<()> {
     tx.execute("DELETE FROM protocol_partitions WHERE server_id = ?1 AND account_id = ?2", p)?;
     tx.execute("DELETE FROM protocol_epochs WHERE server_id = ?1 AND account_id = ?2", p)?;
     tx.commit()?;
+    changed();
     Ok(())
 }
 

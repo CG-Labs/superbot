@@ -37,5 +37,10 @@ public actor PartitionedStore<Value: Sendable> {
         values = values.filter { $0.key.server != server }
     }
 
+    /// Drops every partition, for signing out everywhere.
+    public func purgeAll() {
+        values.removeAll()
+    }
+
     public var partitions: Set<Partition> { Set(values.keys) }
 }

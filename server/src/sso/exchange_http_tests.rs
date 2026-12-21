@@ -304,7 +304,7 @@ async fn the_web_app_gets_an_http_only_cookie_and_every_write_needs_its_csrf_tok
 
     // Reads on the cookie need no token; writes need exactly this session's.
     let csrf_header = format!("SuperBot-CSRF-Token: {csrf}\r\n");
-    assert_eq!(call_with(port, "GET", "/api/v1/snapshot", "", &format!("{cookie}{V1}"), "").await.0, 501);
+    assert_eq!(call_with(port, "GET", "/api/v1/snapshot", "", &format!("{cookie}{V1}"), "").await.0, 200);
     let (status, _, refused) = call_with(port, "POST", "/api/v1/commands", "", &format!("{cookie}{V1}"), COMMAND).await;
     assert_eq!((status, serde_json::from_str::<Value>(&refused).unwrap()["code"].as_str()), (403, Some("forbidden")));
     let another = crate::protocol::csrf::token(&users::new_secret(users::SESSION_PREFIX));

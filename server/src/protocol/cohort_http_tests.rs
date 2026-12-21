@@ -356,9 +356,14 @@ async fn q20_replays() {
                 _ => assert_eq!(&now, want_body, "{note}"),
             }
             answered.insert(now["revision"].as_str().unwrap().to_string(), now);
+        } else if path == "/api/v1/snapshot" {
+            // The trace's Bots and threads come with R7; the flags are this slice's.
+            assert_eq!(code, 200, "{note}: {got}");
+            assert_eq!(parse(&got)["capabilities"], want["body"]["capabilities"], "{note}");
         } else {
-            assert_eq!(want["status"], 200, "{note}");
-            assert_eq!(code, 501, "{note}: past the gate, to a route that's still off (R6): {got}");
+            // The trace's cursor names its own log, not this Server's; replay_http_tests resumes real ones.
+            assert_eq!((path, want["status"].as_u64()), ("/api/v1/events", Some(200)), "{note}");
+            assert_eq!((code, parse(&got)["reason"].as_str()), (410, Some("cursor_invalid")), "{note}: {got}");
         }
         checked += 1;
     }

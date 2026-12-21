@@ -43,6 +43,10 @@ public enum BotAPIError: Error, Equatable, Sendable {
     case invalidRequest(message: String)
     /// `422`: a target doesn't exist, isn't visible, or doesn't match.
     case invalidTarget(message: String)
+    /// `429`: too many failed sign-ins from here. Wait, then sign in again.
+    case rateLimited(retryAfterSeconds: Int?, message: String)
+    /// The app is locked, so nothing was sent. Unlock, then retry.
+    case locked
     /// A status the contract doesn't list for this request.
     case unexpectedStatus(Int)
     /// A body that doesn't match the contract.

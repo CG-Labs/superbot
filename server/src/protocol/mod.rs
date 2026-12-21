@@ -3,11 +3,13 @@
 //! The contract is `protocol/v1/openapi.yaml` (ADR 0360). Pilot workflow flags per cohort
 //! (ADR 0366, Q20) are in [`cohort`]. Sign-in for Window Clients
 //! (`/api/auth/session*`, ADR 0367) is mounted here too, outside the gate, and v1 writes on
-//! the session cookie need its CSRF token.
+//! the session cookie need its CSRF token. Snapshots and the event stream (ADR 0369) are in
+//! [`replay`].
 
 pub mod cohort;
 pub mod csrf;
 pub mod gate;
+pub mod replay;
 
 use crate::AppState;
 use crate::db::Db;
@@ -179,9 +181,9 @@ pub fn routes(app: AppState) -> Router<AppState> {
     // Full paths, not `nest`, so `/v1/` and unknown paths are routes the gate covers too.
     let v1 = Router::new()
         .route("/v1/capabilities", get(cohort::get_capabilities))
-        .route("/v1/snapshot", get(off))
+        .route("/v1/snapshot", get(replay::snapshot))
         .route("/v1/history", get(off))
-        .route("/v1/events", get(off))
+        .route("/v1/events", get(replay::events))
         .route("/v1/replies/{reply_id}", get(off))
         .route("/v1/commands", post(off))
         .route("/v1/commands/{command_id}", get(off))
@@ -245,6 +247,8 @@ async fn not_found() -> Response {
 mod cohort_http_tests;
 #[cfg(test)]
 mod http_tests;
+#[cfg(test)]
+mod replay_http_tests;
 
 #[cfg(test)]
 mod tests {
