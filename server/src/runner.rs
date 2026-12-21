@@ -318,6 +318,8 @@ pub struct App {
     pub protocol: crate::protocol::Gate,
     /// Daily Briefing sources: the reader's own Microsoft 365 inbox, when set up (ADR 0374).
     pub sources: crate::source::Sources,
+    /// The Daily Briefing Routine's scheduler state and briefing hook (ADR 0384).
+    pub routines: crate::daily_routine::Routines,
     closing: AtomicBool,
 }
 
@@ -369,6 +371,7 @@ impl App {
             audit_checkpoints: OnceLock::new(),
             protocol: crate::protocol::Gate::default(),
             sources: crate::source::Sources::default(),
+            routines: crate::daily_routine::Routines::default(),
             closing: AtomicBool::new(false),
         })
     }
