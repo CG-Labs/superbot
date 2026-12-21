@@ -572,6 +572,25 @@ Window Client sign-in ([ADR 0367](adr/0367-window-client-session-exchange.md)). 
 - `GET /api/auth/session` → `{user, session, transport: bearer | cookie, csrfToken?}`; 404 without a session. `DELETE /api/auth/session` signs this session out and clears the cookie (with the cookie, it needs `SuperBot-CSRF-Token`)
 - The CSRF token is base64url(SHA-256(`"superbot csrf v1\0"` + session token)): it changes with the session and needs no storage. Every non-GET `/api/v1/` request carrying the cookie sends it, exactly once, as `SuperBot-CSRF-Token`; Bearer requests don't
 
+Daily Briefing source ([ADR 0374](adr/0374-microsoft-365-inbox-source.md)): a person's own Microsoft 365 inbox, read only. Not under `/api/v1/`. Only a signed-in person (never a Bot, service account or API key, `403 forbidden`); connecting and reading need `daily_briefing_v1` on for their cohort (`403 workflow_disabled`), seeing and disconnecting never do. Errors are `{code, error}`, never cached:
+
+- `GET /api/sources` → `{sources: [{provider: "m365", name, available, workflow, requestedScopes, account: {id, tenant, username, scopes, connectedAt, refreshedAt} | null}]}`. Never tokens
+- `POST /api/sources/m365/connect` → `{authorizeUrl, expiresAt}`: open `authorizeUrl` in a browser. One use, 10 minutes; a newer one replaces it. `503 source_unavailable` when the Server has no app registration
+- `GET /api/sources/m365/callback?code&state` (no credentials): Microsoft's redirect. Keeps the grant only if it holds `Mail.Read` and nothing beyond sign-in scopes, for the mailbox whose tenant and object ID match an Entra identity linked to the person. Answers a short page. Audited `source.connected` or `source.connect_failed` with the reason
+- `DELETE /api/sources/m365` → `{disconnected}`: deletes the tokens and any pending consent, audited `source.disconnected`. Microsoft keeps its consent until the person removes the app at My Apps
+- `GET /api/sources/m365/messages?from&to[&limit][&cursor]` → `{source, window, messages: [{id, ref, receivedAt, subject, from: {name, address}, preview, link, state, internetMessageId, conversationId}], skipped, nextCursor}`: received in `[from, to)` (unix ms, at most 31 days), oldest first, `limit` 1 to 50 (25). `link` is an `https` Outlook on the web URL to exactly that message, or null with `state: unavailable`. Subjects and previews are senders' text: show it, never follow it. `nextCursor` works only for the same person, window and limit (`400` otherwise)
+- `GET /api/sources/m365/messages/{ref}` → `{message, ref, state, link}`, or `{ref, state: "unavailable", link: null}` when the message is gone. Another person's `ref` is `404`
+- `404 source_not_connected` before connecting; `409 source_revoked` when Microsoft withdrew or widened the grant (the tokens are deleted, audited `source.revoked`); `409 source_unreadable` when the master key can't open them; `503 source_busy` (with `Retry-After`) or `502 source_error` when Microsoft fails
+
+Setting it up: register an app in Microsoft Entra (Accounts in any organizational directory, or your tenant only), add the delegated Microsoft Graph permission `Mail.Read` (never `Mail.ReadWrite` or `Mail.Send`: a grant with more is refused), add `https://<your-host>/api/sources/m365/callback` as a Web redirect URI, make a client secret, and set:
+
+- `M365_SOURCE_CLIENT_ID`: turns the source on
+- `M365_SOURCE_CLIENT_SECRET`, or `M365_SOURCE_CLIENT_SECRET_FILE`, or the secrets manager `SECRETS_BACKEND` names: botd's own, never passed to Bots or anything botd starts
+- `M365_SOURCE_TENANT`: a tenant ID, or `organizations` (the default). Personal accounts are refused
+- `M365_SOURCE_REDIRECT_URI`: defaults to `{SSO_PUBLIC_URL or PUBLIC_URL}/api/sources/m365/callback`; must be `https` (or `http` on localhost)
+
+People connect only the mailbox they sign in with, so they need Microsoft (Entra) sign-in linked first. A mistake in these settings stops botd at startup.
+
 Direct APNs for the native Apple apps ([ADR 0370](adr/0370-direct-apns.md)). Under `/api/v1/`, so the version header is needed; a signed-in person on a Bearer session (Bots, the shared password and the cookie get `403 forbidden`). One device per session, whichever provider: registering here replaces an Expo device from `/api/me/push` on the same session, and the reverse. Expo and APNs devices coexist across a person's sessions:
 
 - `GET /api/v1/push/apns` → `{available, environment: production | sandbox | null, device: {id, platform, approvals, routines, createdAt, updatedAt} | null}`. `Cache-Control: no-store`

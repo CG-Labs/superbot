@@ -316,6 +316,8 @@ pub struct App {
     pub audit_checkpoints: OnceLock<Arc<crate::audit_checkpoint::Checkpoints>>,
     /// The Window Client protocol version this Server speaks, and its ID there (ADR 0362).
     pub protocol: crate::protocol::Gate,
+    /// Daily Briefing sources: the reader's own Microsoft 365 inbox, when set up (ADR 0374).
+    pub sources: crate::source::Sources,
     closing: AtomicBool,
 }
 
@@ -366,6 +368,7 @@ impl App {
             audit_export: OnceLock::new(),
             audit_checkpoints: OnceLock::new(),
             protocol: crate::protocol::Gate::default(),
+            sources: crate::source::Sources::default(),
             closing: AtomicBool::new(false),
         })
     }

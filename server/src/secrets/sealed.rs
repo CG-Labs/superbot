@@ -213,6 +213,9 @@ fn any_sealed(c: &Connection) -> rusqlite::Result<Option<(String, String)>> {
     if setting.is_some() {
         return Ok(setting);
     }
+    if let Some((_, _, context, v)) = crate::source::sealed_rows(c)?.into_iter().next() {
+        return Ok(Some((context, v)));
+    }
     c.query_row("SELECT id, input FROM approvals WHERE input LIKE 'sb1:%' LIMIT 1", [], |r| Ok((approval_context(&r.get::<_, String>(0)?), r.get(1)?)))
         .optional()
 }
@@ -259,6 +262,8 @@ fn discard(c: &Connection, keep: Option<&Cipher>) -> rusqlite::Result<usize> {
         let cert = key.replacen(SAML_SP_KEY_SETTING, SAML_SP_CERT_SETTING, 1);
         tx.execute("DELETE FROM settings WHERE key = ?", [cert])?;
     }
+    // A Daily Briefing source's tokens go, so its reader connects again (ADR 0374).
+    n += crate::source::discard(&tx, &opens)?;
     for (id, _) in approvals.iter().filter(|(id, v)| !opens(&approval_context(id), v)) {
         n += tx.execute("UPDATE approvals SET input = '{\"sealed\":\"discarded\"}' WHERE id = ?", [id])?;
     }
@@ -341,6 +346,7 @@ fn sealed_rows(c: &Connection) -> rusqlite::Result<Vec<(&'static str, i64, Strin
         let (id, key, v) = r?;
         out.push(("UPDATE settings SET value = ? WHERE rowid = ?", id, setting_context(&key), v));
     }
+    out.extend(crate::source::sealed_rows(c)?);
     Ok(out)
 }
 
@@ -1208,6 +1214,51 @@ mod tests {
 
     fn copy(k: &MasterKey) -> MasterKey {
         MasterKey::parse(&k.base64()).unwrap()
+    }
+
+    #[test]
+    fn daily_briefing_source_tokens_are_resealed_on_rotation_and_dropped_when_unreadable() {
+        use crate::source::{SCHEMA, tokens_context, verifier_context};
+        let (_, db, c) = fresh();
+        let a = MasterKey::generate();
+        let (cipher_a, _) = bootstrap(&c, Some(copy(&a)), None, no_key, false).unwrap();
+        c.execute_batch(SCHEMA).unwrap();
+        let source = |cipher: &Cipher, n: u8| {
+            let u = db.create_user(None, Some(&format!("s{n}@example.com")), "S", crate::rbac::Role::Member).unwrap();
+            let id = format!("src_{n}");
+            c.execute(
+                "INSERT INTO source_accounts (id, user_id, provider, tenant, subject, scopes, tokens, access_expires_at, generation, connected_at)
+                 VALUES (?1, ?2, 'm365', 't', ?1, 'Mail.Read', ?3, 0, 1, 0)",
+                params![id, u.id, cipher.seal(&tokens_context(&id, &u.id), br#"{"access":"a","refresh":"r"}"#)],
+            )
+            .unwrap();
+            let state = format!("state{n}");
+            c.execute(
+                "INSERT INTO source_consents (state_hash, user_id, provider, verifier, epoch, expires_at) VALUES (?1, ?2, 'm365', ?3, 0, 0)",
+                params![state, u.id, cipher.seal(&verifier_context(&state, &u.id), b"verifier")],
+            )
+            .unwrap();
+        };
+        source(&cipher_a, 1);
+        let opens = |cipher: &Cipher| {
+            let (id, user, tokens): (String, String, String) = c.query_row("SELECT id, user_id, tokens FROM source_accounts WHERE id = 'src_1'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+            let (state, verifier): (String, String) = c.query_row("SELECT state_hash, verifier FROM source_consents WHERE user_id = ?", [&user], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+            cipher.open(&tokens_context(&id, &user), &tokens).is_ok() && cipher.open(&verifier_context(&state, &user), &verifier).is_ok()
+        };
+
+        let b = MasterKey::generate();
+        let (cipher_b, boot) = bootstrap(&c, Some(copy(&b)), Some(copy(&a).into()), no_key, false).unwrap();
+        assert_eq!(boot.rotated.unwrap().resealed, 2, "the tokens and the pending consent's verifier");
+        assert!(opens(&cipher_b) && !opens(&Cipher::new(&a)));
+
+        let other = Cipher::new(&MasterKey::generate());
+        source(&other, 2);
+        c.execute("UPDATE settings SET value = ? WHERE key = ?", params![other.seal("key-check", KEY_CHECK_PLAIN), KEY_CHECK]).unwrap();
+        let (_, boot) = bootstrap(&c, Some(copy(&b)), None, no_key, true).unwrap();
+        assert_eq!(boot.discarded, 2, "only the source this key can't open goes; its reader connects again");
+        let left: Vec<String> = c.prepare("SELECT id FROM source_accounts").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        assert_eq!(left, ["src_1"]);
+        assert!(opens(&cipher_b));
     }
 
     /// One sealed value of each kind: a saved secret, a user's secret, an approval input,
