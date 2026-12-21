@@ -96,6 +96,11 @@ pub fn check(var: &dyn Fn(&str) -> String, names: &[String], process: &dyn Secre
     let sessions = r.judge("Sessions", false, users::SessionConfig::from_env(&var("SESSION_IDLE_TIMEOUT"), &var("SESSION_MAX_AGE")));
     r.judge("Sign-in alerts", true, signin_watch::Settings::from_env(var));
     let sso = r.judge("SSO", true, sso::Sso::from_vars(&|k| Some(var(k))));
+    r.judge(
+        "Microsoft 365 source",
+        true,
+        crate::source::m365::Settings::from_vars(&|k| Some(var(k))).and_then(|s| s.map_or(Ok(()), |_| crate::source::m365::Reqwest::new().map(|_| ()))),
+    );
     let signups = r.judge("Sign-ups", true, signups::Signups::from_env(store, &var("SIGNUPS"), &var("TURNSTILE_SITE_KEY")));
     r.judge("Accounts", true, passwords::Accounts::from_env(var));
     r.judge("API keys", true, api_keys::Settings::from_env(var));
@@ -408,6 +413,7 @@ mod tests {
         for (pairs, area, starts) in [
             (&[("SSO_PROVIDERS", "okta")][..], "SSO", "SSO: SSO_PUBLIC_URL is required with SSO_PROVIDERS"),
             (&[("STATUS_PAGE", "maybe")][..], "Status page", "STATUS_PAGE must be on or off"),
+            (&[("M365_SOURCE_CLIENT_ID", "app")][..], "Microsoft 365 source", "Microsoft 365 source: M365_SOURCE_CLIENT_ID is set, so M365_SOURCE_CLIENT_SECRET is needed too"),
             (&[("SERVER_BACKUP_OFF_HOST", "sometimes")][..], "Server backups", "Server backups: SERVER_BACKUP_OFF_HOST must be auto, on or off"),
             (&[("SUPERBOT_DATABASE_ENCRYPTION", "maybe")][..], "Database encryption", "Database encryption: "),
             (&[("TESTING_MODE", "sometimes")][..], "Testing mode", "TESTING_MODE"),

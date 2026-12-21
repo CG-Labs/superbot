@@ -396,6 +396,13 @@ pub fn classify(method: &Method, path: &str) -> Perm {
 
         ("POST", ["approvals", _, "approve" | "deny"]) => Approve,
 
+        // Daily Briefing sources (ADR 0374): your own inbox only. Handlers refuse Bots, service
+        // accounts and API keys, and check the cohort flag to connect or read; anyone may see
+        // and disconnect theirs, as anyone may sign out.
+        ("GET", ["sources"]) | ("DELETE", ["sources", "m365"]) => Account,
+        ("POST", ["sources", "m365", "connect"]) => Write,
+        ("GET", ["sources", "m365", "messages"] | ["sources", "m365", "messages", _]) => Read,
+
         // The Window Client protocol (ADR 0360, ADR 0362), behind its version gate. Handlers
         // recheck each command, and a challenge only leads to a decision.
         ("GET", ["v1", "capabilities" | "snapshot" | "history" | "events"] | ["v1", "replies" | "commands", _]) => Read,
