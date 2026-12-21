@@ -10,6 +10,9 @@ public struct ReplyPreview: Hashable, Sendable, Codable {
     /// The sequence that opened it (a snapshot's head for one that was already streaming), to
     /// order previews of one thread.
     public let openedAt: UInt64
+    /// When it opened among this mirror's previews: a snapshot's in the order botd lists them
+    /// (the order they opened), later ones after. Orders previews that share `openedAt`.
+    public let opening: UInt64
     public fileprivate(set) var text: String
     /// A hole or a disagreeing overlap was seen. Nothing appends until a refetch repairs it.
     public fileprivate(set) var needsRefetch: Bool
@@ -119,6 +122,8 @@ public struct SessionMirror: Sendable, Equatable, Codable {
     public private(set) var previews: [String: ReplyPreview]
     /// Recently closed replies, as `id#generation`, oldest first.
     private var closedReplies: [String]
+    /// Previews opened so far, for ``ReplyPreview/opening``.
+    private var openings: UInt64
     public private(set) var cards: [String: Card]
     public private(set) var closedCards: [String: CardClosure]
 
@@ -156,6 +161,7 @@ public struct SessionMirror: Sendable, Equatable, Codable {
         self.steps = [:]
         self.previews = [:]
         self.closedReplies = []
+        self.openings = 0
         self.cards = [:]
         self.closedCards = [:]
 
@@ -174,7 +180,7 @@ public struct SessionMirror: Sendable, Equatable, Codable {
             }
             previews[reply.id] = ReplyPreview(
                 id: reply.id, runId: reply.runId, threadId: reply.threadId, generation: reply.generation,
-                openedAt: head, text: reply.text, needsRefetch: false)
+                openedAt: head, opening: nextOpening(), text: reply.text, needsRefetch: false)
         }
         for card in snapshot.cards { try upsert(card) }
     }
@@ -240,7 +246,7 @@ public struct SessionMirror: Sendable, Equatable, Codable {
             if let held = previews[change.replyId], held.generation >= change.generation { return }
             previews[change.replyId] = ReplyPreview(
                 id: change.replyId, runId: change.runId, threadId: change.threadId, generation: change.generation,
-                openedAt: sequence, text: "", needsRefetch: false)
+                openedAt: sequence, opening: nextOpening(), text: "", needsRefetch: false)
         case .reply_closed(let change):
             if let held = previews[change.replyId], held.generation <= change.generation {
                 previews[change.replyId] = nil
@@ -339,6 +345,11 @@ public struct SessionMirror: Sendable, Equatable, Codable {
         return true
     }
 
+    private mutating func nextOpening() -> UInt64 {
+        openings += 1
+        return openings
+    }
+
     // MARK: Reading
 
     /// One thread as every window shows it: committed messages oldest first, then its streaming
@@ -347,7 +358,7 @@ public struct SessionMirror: Sendable, Equatable, Codable {
         let committed = (messages[threadID] ?? []).map(TranscriptItem.message)
         let streaming = previews.values
             .filter { $0.threadId == threadID }
-            .sorted { ($0.openedAt, $0.id) < ($1.openedAt, $1.id) }
+            .sorted { ($0.openedAt, $0.opening) < ($1.openedAt, $1.opening) }
             .map(TranscriptItem.preview)
         return committed + streaming
     }

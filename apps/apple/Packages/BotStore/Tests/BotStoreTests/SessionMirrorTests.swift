@@ -157,6 +157,27 @@ import Testing
         #expect(mirror.transcript(of: "th_1").map(\.id) == ["message:m1", "preview:rpl_2"])
     }
 
+    /// Replies keep the order they opened in, whether a window saw them open or joined from a
+    /// snapshot, which lists them in that order.
+    @Test func previewsKeepTheirOpeningOrderAcrossJoins() throws {
+        func opened(_ reply: String) -> [String: Any] {
+            ["kind": "reply.opened", "replyId": reply, "runId": "run_1", "threadId": "th_1", "generation": 1]
+        }
+        var watched = try mirror()
+        let (first, firstCursor) = try Wire.envelope(seq: 11, [opened("rpl_z")])
+        let (both, bothCursor) = try Wire.envelope(seq: 12, [opened("rpl_m"), opened("rpl_a")])
+        _ = try watched.apply(commit: first, cursor: firstCursor)
+        _ = try watched.apply(commit: both, cursor: bothCursor)
+        let expected = ["preview:rpl_z", "preview:rpl_m", "preview:rpl_a"]
+        #expect(watched.transcript(of: "th_1").map(\.id) == expected)
+
+        var joined = try mirror(replies: [Wire.reply("rpl_z", text: ""), Wire.reply("rpl_m", text: ""), Wire.reply("rpl_a", text: "")])
+        #expect(joined.transcript(of: "th_1").map(\.id) == expected)
+        let (later, laterCursor) = try Wire.envelope(seq: 11, [opened("rpl_b")])
+        _ = try joined.apply(commit: later, cursor: laterCursor)
+        #expect(joined.transcript(of: "th_1").map(\.id) == expected + ["preview:rpl_b"])
+    }
+
     // MARK: History
 
     @Test func historyMergesOnlyTheHeldTokensPage() throws {
