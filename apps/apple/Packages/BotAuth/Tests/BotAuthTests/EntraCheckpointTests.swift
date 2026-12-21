@@ -261,6 +261,65 @@ private func readToEnd(_ client: BotClient, after cursor: String) -> Task<[Strin
     }
 }
 
+/// Reads one stream through its window's ``BoundSession``, noting what it saw and how it ended.
+private final class Watch: @unchecked Sendable {
+    enum End: Equatable {
+        case finished
+        case failed(BotAPIError)
+    }
+
+    private let lock = NSLock()
+    private var seen: [String] = []
+    private var ending: End?
+    private var task: Task<Void, Never>?
+
+    init(_ session: BoundSession, _ client: BotClient, after cursor: String) async throws {
+        let stream = try await session.events(from: client, after: cursor)
+        task = Task { [self] in
+            do {
+                for try await event in stream {
+                    let name = switch event {
+                    case .caughtUp: "caught_up"
+                    case .commit: "commit"
+                    default: "other"
+                    }
+                    lock.withLock { seen.append(name) }
+                }
+                lock.withLock { ending = .finished }
+            } catch let error as BotAPIError {
+                lock.withLock { ending = .failed(error) }
+            } catch {
+                lock.withLock { ending = .failed(.transport("\(error)")) }
+            }
+        }
+        #if canImport(FoundationNetworking)
+            // URLSession on Linux hands over a response body only once it's complete, so the
+            // stream can't be seen catching up here: give it time to reach botd instead.
+            try await Task.sleep(nanoseconds: 500_000_000)
+        #else
+            try await until("the stream caught up") { self.lock.withLock { self.seen.contains("caught_up") || self.ending != nil } }
+        #endif
+        #expect(end == nil, "the stream is open")
+    }
+
+    var end: End? { lock.withLock { ending } }
+
+    func ended() async throws -> End {
+        try await until("the stream ended") { self.end != nil }
+        return try #require(end)
+    }
+
+    func stop() { task?.cancel() }
+}
+
+private func until(_ what: String, _ seconds: Double = 20, _ done: @Sendable () async -> Bool) async throws {
+    let deadline = Date().addingTimeInterval(seconds)
+    while !(await done()) {
+        guard Date() < deadline else { throw FakeError("timed out waiting until \(what)") }
+        try await Task.sleep(nanoseconds: 20_000_000)
+    }
+}
+
 /// `task`'s value, or a failure after `seconds`.
 private func within<T: Sendable>(_ seconds: Double, _ task: Task<T, any Error>) async throws -> T {
     try await withThrowingTaskGroup(of: T?.self) { group in
@@ -386,7 +445,7 @@ struct EntraCheckpointTests {
         try proved(kind, ["shared-bot", "private-isolation"], "shares the Bot's thread but keeps each person's private thread and read state their own")
     }
 
-    @Test("switching Server or person carries no credential across", arguments: [WindowClientKind.ios, .macos])
+    @Test("switching Server or person carries no credential or stream across", arguments: [WindowClientKind.ios, .macos])
     func switching(kind: WindowClientKind) async throws {
         let a = try await signedIn(kind, "a")
         let b = try await signedIn(kind, "b")
@@ -398,12 +457,24 @@ struct EntraCheckpointTests {
         #expect(try await raw(two, onOne).0 == 401)
         #expect(try await raw(one, onTwo).0 == 401)
         #expect(try await raw(one, onOne).0 == 200)
-        try proved(kind, ["server-isolation"], "switching Server or person carries no credential across")
+        try proved(kind, ["server-isolation"], "switching Server or person carries no credential or stream across")
 
-        let window = try await a.manager.switchAccount(from: p2, to: p1)
+        // Two windows on Server 2. The first switches to Server 1: its stream ends with it, the
+        // other window's keeps going.
+        let first = try await a.manager.session(for: p2)
+        let other = try await a.manager.session(for: p2)
+        let firstClient = first.client()
+        let cursor = try #require(try json(try await firstClient.snapshot())["cursor"] as? String)
+        let leaving = try await Watch(first, firstClient, after: cursor)
+        let staying = try await Watch(other, other.client(), after: cursor)
+        let window = try await a.manager.switchAccount(first, to: p1)
+        #expect(try await leaving.ended() == .failed(.cancelled))
         #expect(window.partition == p1)
         #expect(scope(try json(try await window.client().snapshot())) == ["serverId": one.serverId, "accountId": one.people["a"]?.account ?? ""])
-        let back = try await a.manager.switchAccount(from: p1, to: p2)
+        #expect(staying.end == nil)
+        #expect(await a.manager.openStreams == 1)
+        staying.stop()
+        let back = try await a.manager.switchAccount(window, to: p2)
         #expect(scope(try json(try await back.client().snapshot())) == ["serverId": two.serverId, "accountId": two.people["a"]?.account ?? ""])
         // The other person's partition isn't on this device: switching to it fails.
         let theirs = try #require(b.partitions[one.key])
@@ -422,25 +493,39 @@ struct EntraCheckpointTests {
         }
         await a.manager.signOutEverywhere()
         await b.manager.signOutEverywhere()
-        try proved(kind, ["switch-isolation"], "switching Server or person carries no credential across")
+        try proved(kind, ["switch-isolation"], "switching Server or person carries no credential or stream across")
     }
 
-    @Test("lock stops every call until unlock, and touches no one else", arguments: [WindowClientKind.ios, .macos])
+    @Test("lock stops every call and stream until unlock, and touches no one else", arguments: [WindowClientKind.ios, .macos])
     func locking(kind: WindowClientKind) async throws {
         let a = try await signedIn(kind, "a")
         let b = try await signedIn(kind, "b")
-        let client = try await a.client(one)
-        _ = try await client.snapshot()
+        let session = try await a.manager.session(for: try #require(a.partitions[one.key]))
+        let client = session.client()
+        let cursor = try #require(try json(try await client.snapshot())["cursor"] as? String)
+        let stream = try await Watch(session, client, after: cursor)
+        let bSession = try await b.manager.session(for: try #require(b.partitions[one.key]))
+        let bClient = bSession.client()
+        let bStream = try await Watch(bSession, bClient, after: try #require(try json(try await bClient.snapshot())["cursor"] as? String))
+
         await a.manager.lock()
+        #expect(try await stream.ended() == .failed(.locked))
+        #expect(await a.manager.openStreams == 0)
         let locked = await botAPIError { _ = try await client.snapshot() }
         #expect(locked == .locked)
+        let lockedStream = await botAPIError { _ = try await session.events(from: client, after: cursor) }
+        #expect(lockedStream == .locked)
         await #expect(throws: SignInError.locked) { _ = try await a.manager.switchAccount(from: nil, to: try #require(a.partitions[two.key])) }
-        _ = try await (try await b.client(one)).snapshot()
+        _ = try await bClient.snapshot()
+        #expect(bStream.end == nil)
         try await a.manager.unlock(reason: "C3")
         _ = try await client.snapshot()
+        let again = try await Watch(session, client, after: cursor)
+        again.stop()
+        bStream.stop()
         await a.manager.signOutEverywhere()
         await b.manager.signOutEverywhere()
-        try proved(kind, ["lock"], "lock stops every call until unlock, and touches no one else")
+        try proved(kind, ["lock"], "lock stops every call and stream until unlock, and touches no one else")
     }
 
     @Test("sign-out ends that session at the Server and its stream, and nothing else", arguments: [WindowClientKind.ios, .macos])
@@ -452,17 +537,24 @@ struct EntraCheckpointTests {
         let token = try await a.manager.token(for: p2)
         let cursor = try #require(try json(try await client.snapshot())["cursor"] as? String)
         let stream = readToEnd(client, after: cursor)
-        let bClient = try await b.client(two)
+        let window = try await a.manager.session(for: p2)
+        let windowStream = try await Watch(window, window.client(), after: cursor)
+        let bSession = try await b.manager.session(for: try #require(b.partitions[two.key]))
+        let bClient = bSession.client()
         let bCursor = try #require(try json(try await bClient.snapshot())["cursor"] as? String)
-        let bStream = readToEnd(bClient, after: bCursor)
-        // Give both streams time to open before the session ends.
+        let bStream = try await Watch(bSession, bClient, after: bCursor)
+        // Give the plain stream time to open before the session ends.
         try await Task.sleep(nanoseconds: 500_000_000)
 
         let report = await a.manager.signOut(p2)
         #expect(report.endedOnServer)
         #expect(report.purgedLocally)
+        guard case .failed(.unauthorized) = try await windowStream.ended() else {
+            Issue.record("the app kept its stream open after signing out: \(String(describing: windowStream.end))")
+            return
+        }
         let seen = try await within(20, stream)
-        #expect(seen.contains("caught_up"), "the stream was open, then botd ended it")
+        #expect(seen.contains("caught_up"), "a stream the app didn't end was open, then botd ended it")
         #expect(try await raw(two, token).0 == 401)
         #expect(await a.purges.scopes == [.partition(p2)])
         let after = await botAPIError { _ = try await client.snapshot() }
@@ -472,11 +564,14 @@ struct EntraCheckpointTests {
         }
         _ = try await (try await a.client(one)).snapshot()
         _ = try await bClient.snapshot()
-        #expect(!bStream.isCancelled)
+        #expect(bStream.end == nil, "B's stream is still open after A signed out")
+        #expect(await b.manager.openStreams == 1)
 
         await b.manager.signOutEverywhere()
-        let bSeen = try await within(20, bStream)
-        #expect(bSeen.contains("caught_up"))
+        guard case .failed(.unauthorized) = try await bStream.ended() else {
+            Issue.record("B's stream didn't end with B's sign-out: \(String(describing: bStream.end))")
+            return
+        }
         await a.manager.signOutEverywhere()
         try proved(kind, ["sign-out"], "sign-out ends that session at the Server and its stream, and nothing else")
     }
@@ -486,10 +581,22 @@ struct EntraCheckpointTests {
         let a = try await signedIn(kind, "a")
         let b = try await signedIn(kind, "b")
         var tokens: [(CheckpointHarness.Server, String)] = []
+        var streams: [Watch] = []
         for server in harness.servers {
-            tokens.append((server, try await a.manager.token(for: try #require(a.partitions[server.key]))))
+            let partition = try #require(a.partitions[server.key])
+            tokens.append((server, try await a.manager.token(for: partition)))
+            let session = try await a.manager.session(for: partition)
+            let client = session.client()
+            streams.append(try await Watch(session, client, after: try #require(try json(try await client.snapshot())["cursor"] as? String)))
         }
         let report = await a.manager.signOutEverywhere()
+        for stream in streams {
+            guard case .failed(.unauthorized) = try await stream.ended() else {
+                Issue.record("a stream outlived the purge: \(String(describing: stream.end))")
+                return
+            }
+        }
+        #expect(await a.manager.openStreams == 0)
         #expect(report.endedOnServer)
         #expect(report.purgedLocally)
         #expect(report.revocations.count == 2)

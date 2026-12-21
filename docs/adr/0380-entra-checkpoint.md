@@ -22,6 +22,8 @@ Each Window Client's sign-in slice was tested against its own fake botd. Nothing
 7. **CI.** The `entra-checkpoint` workflow runs on every pull request that touches botd, the clients, the Apple packages or `protocol/`: one job builds the binary and runs the Server suite, the Windows and web suites share a Node 20 job, the Apple suite runs in the pinned Swift container, and `report` merges the evidence and keeps `report.json` with it as `entra-checkpoint-evidence` for 90 days. The binary is passed between jobs, so the clients prove against the very botd the Server suite tested.
 8. **The real Mac, when it's on.** The apple workflow's `mac` job (C1) runs a new `checkpoint` step in `ci-mac.sh`: if the runner has `cargo`, it runs the Apple suite on the Mac against botds built there and keeps the evidence as `entra-checkpoint-evidence-mac-*`, with `runner: "macos"`. Without Rust it logs and skips, so the Linux evidence stands alone. The `mac` job's rules (ADR 0361) are unchanged: still only checkout and upload-artifact, no secrets.
 
+9. **Apple streams end with the session.** C3 found that an open event stream in the Apple apps never asks for the token again, so it kept delivering after a lock, a sign-out or a switch. `BoundSession.events(from:after:)` now opens streams the `SessionManager` tracks: locking ends every one (`locked`), signing out, forgetting or purging an Account ends its own (`unauthorized`), and `switchAccount(_:to:)` ends those of the window that switches (`cancelled`), cancelling the request even while it's still opening. Other windows' streams carry on. A4 opens every stream this way.
+
 ## Alternatives considered
 
 - **A live Entra tenant.** It would need secrets and a person to manage it, fail on Microsoft's outages and can't run on forks' pull requests. botd's OIDC client is already tested against Entra's real shapes; what C3 checks is what the clients and botd do with them.
@@ -33,5 +35,5 @@ Each Window Client's sign-in slice was tested against its own fake botd. Nothing
 
 - C4 reads `report.json` from `entra-checkpoint-evidence` for each candidate build, and the Mac's evidence when the runner is on.
 - A new Window Client, or a new invariant, is a manifest change plus the suite that proves it; the report fails until both are there.
-- `URLSession` on Linux stalls on botd's `401` with `WWW-Authenticate: Basic`, so the Apple suite checks refused requests over a plain socket; sign-in, the exchange and revocation use the real client.
+- `URLSession` on Linux stalls on botd's `401` with `WWW-Authenticate: Basic`, so the Apple suite checks refused requests over a plain socket; sign-in, the exchange and revocation use the real client. It also hands over a response body only once it's complete, so on Linux the Apple suite can't see a stream catch up; it checks that each stream ends when it should, and the Mac run sees them catch up too.
 - The Windows suite proves the main process's behaviour, not DPAPI itself; packaging and Windows-only checks stay with W9 and C4.

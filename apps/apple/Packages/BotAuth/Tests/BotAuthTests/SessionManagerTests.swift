@@ -405,3 +405,85 @@ struct TwoServers {
         #expect([a1, a2, b1].allSatisfy(PurgeScope.everything.covers))
     }
 }
+
+/// The first event of a stream that must then end with `expected`.
+private func caughtUpThenEnds(
+    _ stream: AsyncThrowingStream<StreamEvent, any Error>, with expected: BotAPIError, after action: () async -> Void
+) async throws {
+    var events = stream.makeAsyncIterator()
+    guard case .caughtUp = try await events.next() else { throw FakeError("the stream didn't catch up") }
+    await action()
+    do {
+        let next = try await events.next()
+        throw FakeError("the stream went on: \(String(describing: next))")
+    } catch let error as BotAPIError {
+        #expect(error == expected)
+    }
+}
+
+private func until(_ done: @Sendable () async -> Bool) async throws {
+    for _ in 0..<500 {
+        if await done() { return }
+        try await Task.sleep(nanoseconds: 10_000_000)
+    }
+    throw FakeError("timed out")
+}
+
+/// Streams opened through a window's binding end with the lock, a switch away or a sign-out,
+/// since an open stream never asks for the token again (ADR 0380).
+@Suite struct StreamTests {
+    @Test func lockingEndsEveryOpenStreamAndOpensNoNewOne() async throws {
+        let servers = try TwoServers()
+        let signed = try await servers.manager.signIn(to: servers.a.endpoint)
+        let bound = try await servers.manager.session(for: signed.partition)
+        let client = BotClient(endpoint: bound.endpoint, transport: servers.a, session: bound.token)
+        let stream = try await bound.events(from: client, after: "cur_1")
+        #expect(await servers.manager.openStreams == 1)
+        try await caughtUpThenEnds(stream, with: .locked) { await servers.manager.lock() }
+        #expect(await servers.manager.openStreams == 0)
+        try await until { servers.a.openStreams == 0 }
+        await #expect(throws: BotAPIError.locked) { _ = try await bound.events(from: client, after: "cur_1") }
+        #expect(servers.a.openStreams == 0)
+    }
+
+    @Test func switchingAWindowEndsOnlyItsOwnStreams() async throws {
+        let servers = try TwoServers()
+        let onA = try await servers.manager.signIn(to: servers.a.endpoint)
+        let onB = try await servers.manager.signIn(to: servers.b.endpoint)
+        let leaving = try await servers.manager.session(for: onA.partition)
+        let staying = try await servers.manager.session(for: onA.partition)
+        let stayingStream = try await staying.events(
+            from: BotClient(endpoint: staying.endpoint, transport: servers.a, session: staying.token), after: "cur_1")
+        var stayingEvents = stayingStream.makeAsyncIterator()
+        guard case .caughtUp = try await stayingEvents.next() else { throw FakeError("no catch-up") }
+        let stream = try await leaving.events(
+            from: BotClient(endpoint: leaving.endpoint, transport: servers.a, session: leaving.token), after: "cur_1")
+        var moved: BoundSession?
+        try await caughtUpThenEnds(stream, with: .cancelled) {
+            moved = try? await servers.manager.switchAccount(leaving, to: onB.partition)
+        }
+        #expect(moved?.partition == onB.partition)
+        #expect(await servers.manager.openStreams == 1)
+        try await until { servers.a.openStreams == 1 }
+    }
+
+    @Test func signingOutEndsThatAccountsStreamsOnly() async throws {
+        let servers = try TwoServers()
+        let onA = try await servers.manager.signIn(to: servers.a.endpoint)
+        let onB = try await servers.manager.signIn(to: servers.b.endpoint)
+        let other = try await servers.manager.session(for: onB.partition)
+        var otherEvents = try await other.events(
+            from: BotClient(endpoint: other.endpoint, transport: servers.b, session: other.token), after: "cur_1"
+        ).makeAsyncIterator()
+        guard case .caughtUp = try await otherEvents.next() else { throw FakeError("no catch-up") }
+        let bound = try await servers.manager.session(for: onA.partition)
+        let stream = try await bound.events(
+            from: BotClient(endpoint: bound.endpoint, transport: servers.a, session: bound.token), after: "cur_1")
+        try await caughtUpThenEnds(stream, with: .unauthorized(message: "Signed out of this Account. Sign in again.")) {
+            await servers.manager.signOut(onA.partition)
+        }
+        #expect(await servers.manager.openStreams == 1)
+        try await until { servers.a.openStreams == 0 }
+        #expect(servers.b.openStreams == 1)
+    }
+}
