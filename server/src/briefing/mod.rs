@@ -1,0 +1,340 @@
+//! The Daily Briefing (ADR 0385, slice R14): each due occurrence of a person's Routine
+//! (R13, ADR 0384) reads their own Microsoft 365 inbox window (R12, ADR 0374), and commits
+//! one cited message to their private briefing thread through the ordered log (R7), which
+//! counts it unread (R9). Then at most one push (R11) says only that it is ready.
+//!
+//! The briefing thread is botd's own, one per person, with them as its only member. Nothing
+//! else answers it: a follow-up asked there is answered here, read-only, from the same
+//! window read again. There is no model and no tool, so nothing an email says can send,
+//! change, approve or fetch anything; see [`compose`] for how its text is kept inert.
+//!
+//! `briefing_deliveries` keeps one row per occurrence, written in the same transaction as
+//! the message, so a retry or restart never posts twice, and its push state moves
+//! `pending` to `sending` once, so it never pushes twice either.
+
+pub mod compose;
+
+use crate::audit::{Outcome as AuditOutcome, Who};
+use crate::daily_routine::{Briefer, Occurrence, Outcome};
+use crate::db::PushKind;
+use crate::protocol::cohort::{self, DAILY_BRIEFING};
+use crate::protocol_chat::{self as chat, Op, RunState};
+use crate::protocol_log::{self as log, Abort};
+use crate::runner::App;
+use crate::source::{self, ReadFailure};
+use compose::Coverage;
+use futures_util::future::BoxFuture;
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+
+/// The briefing thread's Bot: botd itself, never a hosted Bot or harness.
+pub const BOT: &str = "daily-briefing";
+pub const TITLE: &str = "Daily Briefing";
+/// What a push says, whatever was in the inbox.
+pub const PUSH_TITLE: &str = "Daily Briefing";
+pub const PUSH_BODY: &str = "Your Daily Briefing is ready.";
+/// The most messages one briefing or answer reads.
+pub const MAX_MESSAGES: usize = 100;
+/// How long delivery rows are kept.
+const KEEP: i64 = 60 * 24 * 3_600_000;
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS briefing_deliveries (
+  occurrence_id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  local_date TEXT NOT NULL,
+  timezone TEXT NOT NULL,
+  thread_id TEXT NOT NULL,
+  message_id TEXT NOT NULL UNIQUE,
+  source_id TEXT NOT NULL,
+  window_from INTEGER NOT NULL,
+  window_to INTEGER NOT NULL,
+  messages INTEGER NOT NULL,
+  truncated INTEGER NOT NULL,
+  notice TEXT NOT NULL CHECK (notice IN ('pending', 'sending', 'sent', 'failed', 'none')),
+  notice_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS briefing_deliveries_user ON briefing_deliveries(user_id, window_to);
+";
+
+fn install(c: &Connection) -> rusqlite::Result<()> {
+    c.execute_batch(SCHEMA)
+}
+
+fn with<T>(app: &App, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> rusqlite::Result<T> {
+    app.db.with_conn(|c| {
+        install(c)?;
+        f(c)
+    })
+}
+
+fn digest(s: &str) -> String {
+    Sha256::digest(s.as_bytes())[..16].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The person's briefing thread: the same ID every time, theirs alone.
+pub fn thread_id(user: &str) -> String {
+    format!("brf_{}", digest(&format!("superbot.briefing/{user}")))
+}
+
+/// The message an occurrence posts: one per occurrence, whichever attempt posts it.
+fn message_id(occurrence: &str) -> String {
+    format!("msg_brf_{}", digest(&format!("superbot.briefing.message/{occurrence}")))
+}
+
+/// Erasing a person deletes their briefing thread and delivery records, in the erasure's
+/// transaction (ADR 0102).
+pub fn erase(c: &Connection, user: &str) -> rusqlite::Result<()> {
+    chat::erase_thread(c, &thread_id(user))?;
+    let exists: bool = c.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'briefing_deliveries')", [], |r| r.get(0))?;
+    if exists {
+        c.execute("DELETE FROM briefing_deliveries WHERE user_id = ?", [user])?;
+    }
+    Ok(())
+}
+
+/// Whether the person is active and in the pilot, read in the caller's transaction.
+fn allowed(app: &App, c: &Connection, user: &str) -> rusqlite::Result<bool> {
+    let active: bool = c.query_row("SELECT status = 'active' AND erased_at IS NULL FROM users WHERE id = ?", [user], |r| r.get(0)).optional()?.unwrap_or(false);
+    Ok(active && cohort::enabled_in(app, c, user, DAILY_BRIEFING)?)
+}
+
+/// Opens the person's briefing thread if it isn't there yet.
+fn ensure_thread(app: &App, server: &str, user: &str, at: i64) -> log::Result<String> {
+    let id = thread_id(user);
+    let exists: bool = app.db.with_conn(|c| c.query_row("SELECT EXISTS (SELECT 1 FROM protocol_chat_threads WHERE id = ?)", [&id], |r| r.get(0)))?;
+    if !exists {
+        match app.db.with_conn(|c| chat::open_thread(c, server, at, &id, BOT, TITLE, &[user])) {
+            Ok(_) => {}
+            // Another attempt opened it first.
+            Err(log::Error::Failed(m)) if m.ends_with("already exists") => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(id)
+}
+
+const DUPLICATE: &str = "briefing: already delivered";
+const OFF: &str = "briefing: not allowed";
+
+fn read_outcome(f: ReadFailure) -> Outcome {
+    match f {
+        ReadFailure::NotConnected => Outcome::Skip { reason: "source_not_connected".into() },
+        ReadFailure::Revoked => Outcome::Fail { reason: "source_revoked".into() },
+        ReadFailure::Unreadable => Outcome::Fail { reason: "source_unreadable".into() },
+        ReadFailure::Unconfigured => Outcome::Fail { reason: "source_unavailable".into() },
+        ReadFailure::Busy(after) => Outcome::Retry { reason: "source_busy".into(), after: after.map(|s| s.min(3600) as i64 * 1000) },
+        ReadFailure::Upstream => Outcome::Retry { reason: "source_error".into(), after: None },
+        ReadFailure::Changed => Outcome::Retry { reason: "source_changed".into(), after: None },
+        ReadFailure::Internal => Outcome::Retry { reason: "internal".into(), after: None },
+    }
+}
+
+/// The R13 briefer botd installs at startup.
+pub struct DailyBriefing;
+
+impl Briefer for DailyBriefing {
+    fn brief(&self, app: Arc<App>, o: Occurrence) -> BoxFuture<'static, Outcome> {
+        Box::pin(async move { deliver(&app, &o).await })
+    }
+}
+
+async fn deliver(app: &Arc<App>, o: &Occurrence) -> Outcome {
+    let retry = |e: &dyn std::fmt::Display| {
+        crate::obs::log::log_warn!("briefing {}: {e}", o.id);
+        Outcome::Retry { reason: "internal".into(), after: None }
+    };
+    let done = match with(app, |c| c.query_row("SELECT EXISTS (SELECT 1 FROM briefing_deliveries WHERE occurrence_id = ?)", [&o.id], |r| r.get::<_, bool>(0))) {
+        Ok(d) => d,
+        Err(e) => return retry(&e),
+    };
+    if !done {
+        if let Err(e) = prune(app, crate::db::now()) {
+            crate::obs::log::log_warn!("briefing: pruning: {e}");
+        }
+        let read = match source::read_window(app, &o.user_id, source::m365::Window { from: o.window_from, to: o.window_to }, MAX_MESSAGES).await {
+            Ok(r) => r,
+            Err(f) => return read_outcome(f),
+        };
+        let cov = Coverage { from: o.window_from, to: o.window_to, truncated: read.truncated };
+        let composed = compose::briefing(&read.messages, cov, &o.timezone);
+        let server = app.protocol.server_id(&app.db).to_string();
+        let at = crate::db::now();
+        let thread = match ensure_thread(app, &server, &o.user_id, at) {
+            Ok(t) => t,
+            Err(e) => return retry(&e),
+        };
+        let id = message_id(&o.id);
+        let guard = |c: &Connection| -> Result<(), Abort> {
+            install(c)?;
+            let have: bool = c.query_row("SELECT EXISTS (SELECT 1 FROM briefing_deliveries WHERE occurrence_id = ?)", [&o.id], |r| r.get(0))?;
+            if have {
+                return Err(Abort::Failed(DUPLICATE.into()));
+            }
+            if !allowed(app, c, &o.user_id)? || !source::connected_in(app, c, &o.user_id)? {
+                return Err(Abort::Failed(OFF.into()));
+            }
+            c.execute(
+                "INSERT INTO briefing_deliveries (occurrence_id, user_id, local_date, timezone, thread_id, message_id, source_id, window_from, window_to, messages, truncated, notice, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'pending', ?12)",
+                params![o.id, o.user_id, o.local_date, o.timezone, thread, id, read.source, o.window_from, o.window_to, read.messages.len() as i64, read.truncated, at],
+            )?;
+            Ok(())
+        };
+        let ops = vec![Op::Cited { id: id.clone(), text: composed.text, run_id: None, citations: composed.citations }];
+        match app.db.with_conn(|c| chat::commit_with(c, &server, &thread, at, guard, ops)) {
+            Ok(_) => {
+                let e = Who::system("briefing").event("briefing.delivered").target("user", &o.user_id).outcome(AuditOutcome::Success);
+                app.db.record(&e.details(json!({
+                    "occurrence": o.id, "localDate": o.local_date, "thread": thread, "message": id,
+                    "window": { "from": o.window_from, "to": o.window_to }, "messages": read.messages.len(), "truncated": read.truncated,
+                })));
+            }
+            Err(log::Error::Failed(m)) if m == DUPLICATE => {}
+            Err(log::Error::Failed(m)) if m == OFF => return Outcome::Skip { reason: "workflow_disabled".into() },
+            Err(e) => return retry(&e),
+        }
+    }
+    notify(app, &o.id, &o.user_id).await;
+    Outcome::Delivered
+}
+
+/// The one push for an occurrence, if it hasn't been tried: whoever moves its notice from
+/// `pending` to `sending` sends it, once. A crash after that leaves it `sending`, unsent.
+async fn notify(app: &App, occurrence: &str, user: &str) {
+    let set = |state: &str, from: &str| with(app, |c| c.execute("UPDATE briefing_deliveries SET notice = ?1, notice_at = ?2 WHERE occurrence_id = ?3 AND notice = ?4", params![state, crate::db::now(), occurrence, from]));
+    let push = app.notifier.get().and_then(|n| n.push.clone());
+    let devices = push.as_ref().map(|p| p.devices(&app.db, &[user.to_string()], PushKind::Routines)).unwrap_or_default();
+    let (Some(push), false) = (push, devices.is_empty()) else {
+        let _ = set("none", "pending");
+        return;
+    };
+    match set("sending", "pending") {
+        Ok(1) => {}
+        Ok(_) => return,
+        Err(e) => {
+            crate::obs::log::log_warn!("briefing {occurrence}: {e}");
+            return;
+        }
+    }
+    let sent = push.send(&devices, PUSH_TITLE, PUSH_BODY, &json!({ "type": "briefing", "url": "/home" })).await;
+    crate::notify::push::forget_gone(&app.db, &sent.gone);
+    let ok = sent.delivered > 0;
+    let _ = set(if ok { "sent" } else { "failed" }, "sending");
+    let e = Who::system("briefing").event("briefing.notified").target("user", user).outcome(if ok { AuditOutcome::Success } else { AuditOutcome::Failure });
+    app.db.record(&e.details(json!({ "occurrence": occurrence, "devices": devices.len(), "delivered": sent.delivered, "failed": sent.failed })));
+}
+
+/// Deletes delivery rows older than [`KEEP`].
+fn prune(app: &App, now: i64) -> rusqlite::Result<usize> {
+    with(app, |c| c.execute("DELETE FROM briefing_deliveries WHERE created_at < ?", [now - KEEP]))
+}
+
+// ---- Follow-ups ----
+
+fn locks() -> &'static Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>> {
+    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
+    LOCKS.get_or_init(Default::default)
+}
+
+/// After a `message.send` to the sender's briefing thread: answers its queued Runs.
+pub fn follow_up(app: Arc<App>, user: String) {
+    tokio::spawn(async move {
+        if let Err(e) = answer_queued(&app, &user).await {
+            crate::obs::log::log_warn!("briefing follow-up: {e}");
+        }
+    });
+}
+
+/// Answers each queued Run in the person's briefing thread, oldest first, one person at a
+/// time.
+pub async fn answer_queued(app: &App, user: &str) -> log::Result<()> {
+    let lock = locks().lock().unwrap_or_else(|e| e.into_inner()).entry(user.to_string()).or_default().clone();
+    let _held = lock.lock().await;
+    let thread = thread_id(user);
+    let server = app.protocol.server_id(&app.db).to_string();
+    loop {
+        let next: Option<(String, i64)> = app.db.with_conn(|c| {
+            c.query_row(
+                "SELECT r.id, r.created_at FROM protocol_chat_runs r JOIN protocol_chat_threads t ON t.id = r.thread_id
+                 WHERE r.thread_id = ?1 AND t.bot_id = ?2 AND r.state = 'queued' ORDER BY r.created_at, r.rowid LIMIT 1",
+                params![thread, BOT],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+        })?;
+        let Some((run, asked_at)) = next else { return Ok(()) };
+        let claim = |c: &Connection| -> Result<(), Abort> {
+            let state: Option<String> = c.query_row("SELECT state FROM protocol_chat_runs WHERE id = ?", [&run], |r| r.get(0)).optional()?;
+            if state.as_deref() != Some("queued") { Err(Abort::Failed(DUPLICATE.into())) } else { Ok(()) }
+        };
+        let running = vec![Op::Run { id: run.clone(), state: RunState::Running, waiting_reason: None }];
+        match app.db.with_conn(|c| chat::commit_with(c, &server, &thread, crate::db::now(), claim, running)) {
+            Ok(_) => {}
+            Err(log::Error::Failed(m)) if m == DUPLICATE => continue,
+            Err(e) => return Err(e),
+        }
+        let (text, citations, state) = answer_one(app, user, &thread, asked_at).await;
+        let ops = vec![
+            Op::Cited { id: chat::new_id("msg"), text, run_id: Some(run.clone()), citations },
+            Op::Run { id: run.clone(), state, waiting_reason: None },
+        ];
+        app.db.with_conn(|c| chat::commit(c, &server, &thread, crate::db::now(), ops))?;
+    }
+}
+
+/// The answer to the person's latest message at `asked_at`: text, citations, and how the
+/// Run ends.
+async fn answer_one(app: &App, user: &str, thread: &str, asked_at: i64) -> (String, Vec<serde_json::Value>, RunState) {
+    let refuse = |text: &str| (text.to_string(), Vec::new(), RunState::Failed);
+    let looked = with(app, |c| {
+        let question: Option<String> = c
+            .query_row(
+                "SELECT g.text FROM protocol_chat_messages g JOIN protocol_chat_message_seqs s ON s.message_id = g.id AND s.account_id = ?2
+                 WHERE g.thread_id = ?1 AND g.role = 'user' AND g.author_id = ?2 AND g.created_at <= ?3 ORDER BY s.seq DESC, s.pos DESC LIMIT 1",
+                params![thread, user, asked_at],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let last: Option<(i64, i64, String)> = c
+            .query_row("SELECT window_from, window_to, timezone FROM briefing_deliveries WHERE user_id = ? ORDER BY window_to DESC LIMIT 1", [user], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .optional()?;
+        Ok((question, last, allowed(app, c, user)?, source::connected_in(app, c, user)?))
+    });
+    let (question, last, allowed, connected) = match looked {
+        Ok(v) => v,
+        Err(e) => {
+            crate::obs::log::log_warn!("briefing follow-up: {e}");
+            return refuse("I couldn't read this thread. Ask again in a moment.");
+        }
+    };
+    if !allowed {
+        return refuse("The Daily Briefing is turned off for you, so I can't read your inbox.");
+    }
+    if !connected {
+        return refuse("Your Microsoft 365 inbox isn't connected. Connect it in Settings, then ask again.");
+    }
+    let Some((from, to, zone)) = last else {
+        return refuse("There's no briefing yet. Ask again after your first Daily Briefing arrives.");
+    };
+    let question = question.unwrap_or_default();
+    match source::read_window(app, user, source::m365::Window { from, to }, MAX_MESSAGES).await {
+        Ok(read) => {
+            let c = compose::answer(&question, &read.messages, Coverage { from, to, truncated: read.truncated }, &zone);
+            (c.text, c.citations, RunState::Succeeded)
+        }
+        Err(ReadFailure::Revoked | ReadFailure::Unreadable | ReadFailure::NotConnected) => {
+            refuse("Microsoft no longer lets SuperBot read your inbox. Connect it again in Settings.")
+        }
+        Err(_) => refuse("Microsoft 365 didn't answer just now. Ask again in a moment."),
+    }
+}
+
+#[cfg(test)]
+mod tests;
