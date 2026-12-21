@@ -7,12 +7,20 @@ public struct MacRootView: View {
     private let directory: AccountDirectory
     private let connections: ConnectionBoard
     private let briefings: BriefingBoard
+    private let workspace: ChatWorkspace?
     @State private var window = WindowState()
+    @State private var windowID = UUID()
+    @State private var thread: String?
 
-    public init(directory: AccountDirectory, connections: ConnectionBoard, briefings: BriefingBoard) {
+    /// - Parameter workspace: The signed-in chats. Without one the window shows placeholders.
+    public init(
+        directory: AccountDirectory, connections: ConnectionBoard, briefings: BriefingBoard,
+        workspace: ChatWorkspace? = nil
+    ) {
         self.directory = directory
         self.connections = connections
         self.briefings = briefings
+        self.workspace = workspace
     }
 
     public var body: some View {
@@ -34,7 +42,9 @@ public struct MacRootView: View {
             .navigationSplitViewColumnWidth(min: 200, ideal: 240)
         } content: {
             Group {
-                if let entry = currentEntry {
+                if let entry = currentEntry, let workspace {
+                    ThreadList(entry: entry, workspace: workspace, selection: $thread)
+                } else if let entry = currentEntry {
                     ThreadsPlaceholder(entry: entry, gate: connections.gate(for: entry.partition))
                 } else if directory.entries.isEmpty {
                     NoServersView()
@@ -59,6 +69,9 @@ public struct MacRootView: View {
             if let briefing, window.showsBriefing(briefingVisible: briefingVisible) {
                 NavigationStack { BriefingView(model: briefing) }
                     .id(briefing.partition)
+            } else if let partition = window.current, let thread, let workspace {
+                ThreadView(partition: partition, threadID: thread, workspace: workspace)
+                    .id(ThreadKey(partition: partition, threadID: thread))
             } else {
                 ContentUnavailableView(
                     "No thread selected",
@@ -71,6 +84,9 @@ public struct MacRootView: View {
         .onChange(of: briefingVisible) { _, visible in
             if let partition = window.current { window.briefingVisibility(visible, for: partition) }
         }
+        .onChange(of: window.current) { _, _ in thread = nil }
+        .task(id: window.current) { await workspace?.show(window.current, in: windowID) }
+        .onDisappear { Task { await workspace?.close(windowID) } }
     }
 
     private var currentEntry: AccountEntry? {

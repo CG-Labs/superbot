@@ -54,11 +54,12 @@ public struct FileMirrorPersistence: MirrorPersistence {
         self.directory = directory
     }
 
-    /// `Application Support/SuperBot/Mirrors` in the app's container.
-    public static func applicationSupport() throws -> FileMirrorPersistence {
+    /// `Application Support/SuperBot/<folder>` in the app's container: `Mirrors` for mirrors,
+    /// `Outbox` for ``OutboxStore``.
+    public static func applicationSupport(_ folder: String = "Mirrors") throws -> FileMirrorPersistence {
         let base = try FileManager.default.url(
             for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-        return FileMirrorPersistence(directory: base.appendingPathComponent("SuperBot/Mirrors", isDirectory: true))
+        return FileMirrorPersistence(directory: base.appendingPathComponent("SuperBot/\(folder)", isDirectory: true))
     }
 
     public func read(_ partition: Partition) throws -> Data? {

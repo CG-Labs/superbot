@@ -47,6 +47,7 @@ final class FlakyPersistence: MirrorPersistence, @unchecked Sendable {
     private let lock = NSLock()
     private var failing = false
     private var failingRemoves = false
+    private var failingReads = false
     private var count = 0
 
     var failWrites: Bool {
@@ -59,9 +60,17 @@ final class FlakyPersistence: MirrorPersistence, @unchecked Sendable {
         set { lock.withLock { failingRemoves = newValue } }
     }
 
+    var failReads: Bool {
+        get { lock.withLock { failingReads } }
+        set { lock.withLock { failingReads = newValue } }
+    }
+
     var writes: Int { lock.withLock { count } }
 
-    func read(_ partition: Partition) throws -> Data? { try inner.read(partition) }
+    func read(_ partition: Partition) throws -> Data? {
+        if failReads { throw WriteFailed() }
+        return try inner.read(partition)
+    }
 
     func write(_ record: Data, for partition: Partition) throws {
         try lock.withLock {
@@ -74,6 +83,27 @@ final class FlakyPersistence: MirrorPersistence, @unchecked Sendable {
     func remove(_ scope: MirrorScope) throws {
         if failRemoves { throw WriteFailed() }
         try inner.remove(scope)
+    }
+}
+
+/// A purge journal whose writes fail while `failWrites`.
+final class FlakyJournal: PurgeJournal, @unchecked Sendable {
+    struct WriteFailed: Error {}
+
+    let inner = InMemoryPurgeJournal()
+    private let lock = NSLock()
+    private var failing = false
+
+    var failWrites: Bool {
+        get { lock.withLock { failing } }
+        set { lock.withLock { failing = newValue } }
+    }
+
+    func read() throws -> Data? { try inner.read() }
+
+    func write(_ record: Data?) throws {
+        if failWrites { throw WriteFailed() }
+        try inner.write(record)
     }
 }
 
