@@ -1,0 +1,58 @@
+{
+  "checkpoint": "C3",
+  "name": "Entra checkpoint",
+  "schemaVersion": 1,
+  "adr": "docs/adr/0380-entra-checkpoint.md",
+  "topology": {
+    "people": ["a", "b"],
+    "servers": ["server-1", "server-2"],
+    "bot": "bot_shared",
+    "clients": ["ios", "macos", "windows", "web"]
+  },
+  "invariants": {
+    "version-gate": "Every /api/v1/ request names the exact Protocol Version; any other version gets 426, even with good credentials.",
+    "pkce-exchange": "Sign-in goes through the fake Entra tenant with PKCE S256, state and nonce; botd's one-use code is bound to its verifier, state, client, redirect and Server.",
+    "two-users-two-servers": "Each person signs in to each Server and gets their own Account there, never the other person's.",
+    "shared-bot": "Both people reach the shared Bot's thread in their own mirror on each Server.",
+    "private-isolation": "Neither person can read or move the other's private state: threads, Read Markers, command receipts or stream records.",
+    "server-isolation": "No token, cookie, CSRF token, code or cursor from one Server works on the other.",
+    "switch-isolation": "Switching Account or Server leaves nothing of the old one in use: credentials, streams, answers or cached state.",
+    "lock": "Locking stops every authenticated call and stream without signing out; unlocking resumes.",
+    "sign-out": "Signing out revokes the session at botd, which ends its streams; the other sessions keep working.",
+    "purge": "A purge revokes every session and leaves no session or account on the device.",
+    "csrf": "A cookie write needs exactly its own session's CSRF token; reads need none.",
+    "no-token-exposure": "No session token reaches the page, the renderer, a log or the disk in clear text."
+  },
+  "surfaces": {
+    "server": {
+      "client": "botd, as every client kind",
+      "runner": "linux",
+      "suite": "server/src/checkpoint_http_tests.rs",
+      "invariants": ["version-gate", "pkce-exchange", "two-users-two-servers", "shared-bot", "private-isolation", "server-isolation", "sign-out", "csrf"]
+    },
+    "ios": {
+      "client": "iPhone and iPad (BotAuth, client ios)",
+      "runner": "linux, and the Apple silicon Mac when enabled",
+      "suite": "apps/apple/Packages/BotAuth/Tests/BotAuthTests/EntraCheckpointTests.swift",
+      "invariants": ["version-gate", "pkce-exchange", "two-users-two-servers", "shared-bot", "private-isolation", "server-isolation", "switch-isolation", "lock", "sign-out", "purge"]
+    },
+    "macos": {
+      "client": "Mac (BotAuth, client macos)",
+      "runner": "linux, and the Apple silicon Mac when enabled",
+      "suite": "apps/apple/Packages/BotAuth/Tests/BotAuthTests/EntraCheckpointTests.swift",
+      "invariants": ["version-gate", "pkce-exchange", "two-users-two-servers", "shared-bot", "private-isolation", "server-isolation", "switch-isolation", "lock", "sign-out", "purge"]
+    },
+    "windows": {
+      "client": "Windows (Electron main process)",
+      "runner": "linux",
+      "suite": "apps/client/electron/checkpoint.test.mjs",
+      "invariants": ["version-gate", "pkce-exchange", "two-users-two-servers", "shared-bot", "private-isolation", "server-isolation", "switch-isolation", "lock", "sign-out", "purge", "no-token-exposure"]
+    },
+    "web": {
+      "client": "Web /app/ (BrowserSession)",
+      "runner": "linux",
+      "suite": "apps/client/src/__tests__/entraCheckpoint.test.ts",
+      "invariants": ["version-gate", "pkce-exchange", "two-users-two-servers", "shared-bot", "private-isolation", "server-isolation", "switch-isolation", "sign-out", "csrf", "no-token-exposure"]
+    }
+  }
+}
