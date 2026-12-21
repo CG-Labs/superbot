@@ -463,6 +463,7 @@ fn a_draft_from_before_r8_upgrades_and_still_saves() {
          DROP TRIGGER protocol_chat_drafts_forward;
          ALTER TABLE protocol_chat_drafts DROP COLUMN epoch;
          ALTER TABLE protocol_chat_drafts DROP COLUMN at_seq;
+         ALTER TABLE protocol_chat_messages DROP COLUMN citations;
          UPDATE protocol_log_meta SET value = 1 WHERE key = 'chat';
          INSERT INTO protocol_chat_drafts (account_id, thread_id, rev, text, updated_at) VALUES ('acct_alice', 'thr_solo', 4, 'old', 1);",
     )

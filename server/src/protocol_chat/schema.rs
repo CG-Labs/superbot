@@ -151,7 +151,13 @@ WHEN NEW.rev <= OLD.rev OR NEW.account_id <> OLD.account_id OR NEW.thread_id <> 
 BEGIN SELECT RAISE(ABORT, 'protocol chat: a Draft only moves to newer revisions'); END;
 ";
 
-const MIGRATIONS: [&str; 2] = [V1, V2];
+/// Citations (ADR 0385): a message's links to exact source messages, the contract's
+/// `Citation`s as a JSON array, or NULL for none.
+const V3: &str = "
+ALTER TABLE protocol_chat_messages ADD COLUMN citations TEXT;
+";
+
+const MIGRATIONS: [&str; 3] = [V1, V2, V3];
 
 pub const VERSION: i64 = MIGRATIONS.len() as i64;
 

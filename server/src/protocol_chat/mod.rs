@@ -117,6 +117,33 @@ pub enum Op {
         text: String,
         run_id: Option<String>,
     },
+    /// A Bot's message with `id` and links to exact source messages: the contract's
+    /// `Citation`s (`{id, label, ref, state}`), checked here (ADR 0385).
+    Cited {
+        id: String,
+        text: String,
+        run_id: Option<String>,
+        citations: Vec<Value>,
+    },
+}
+
+const MAX_CITATIONS: usize = 500;
+const MAX_LABEL: usize = 500;
+
+/// The contract's `OpaqueToken`: `^[A-Za-z0-9_.~-]{1,1024}$`.
+pub fn is_opaque(s: &str) -> bool {
+    (1..=1024).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.~-".contains(&b))
+}
+
+/// Whether `v` is one `Citation` exactly as the contract has it, nothing more.
+fn citation_ok(v: &Value) -> bool {
+    let Some(o) = v.as_object() else { return false };
+    let s = |k: &str| o.get(k).and_then(Value::as_str);
+    o.len() == 4
+        && s("id").is_some_and(log::is_id)
+        && s("label").is_some_and(|l| chars_within(l, MAX_LABEL))
+        && s("ref").is_some_and(is_opaque)
+        && matches!(s("state"), Some("available" | "unavailable"))
 }
 
 fn fail(m: impl Into<String>) -> Abort {
@@ -192,14 +219,17 @@ struct Message {
     text: String,
     run_id: Option<String>,
     reply_id: Option<String>,
+    /// The contract's `Citation`s, when the message has any.
+    citations: Option<Vec<Value>>,
     created_at: i64,
 }
 
 impl Message {
     fn insert(&self, c: &Connection) -> rusqlite::Result<()> {
+        let citations = self.citations.as_ref().map(|c| Value::from(c.clone()).to_string());
         c.execute(
-            "INSERT INTO protocol_chat_messages (id, thread_id, bot_id, rev, role, author_id, state, text, run_id, reply_id, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-            params![self.id, self.thread_id, self.bot_id, self.rev, self.role, self.author_id, self.state, self.text, self.run_id, self.reply_id, self.created_at],
+            "INSERT INTO protocol_chat_messages (id, thread_id, bot_id, rev, role, author_id, state, text, run_id, reply_id, created_at, citations) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![self.id, self.thread_id, self.bot_id, self.rev, self.role, self.author_id, self.state, self.text, self.run_id, self.reply_id, self.created_at, citations],
         )?;
         Ok(())
     }
@@ -217,6 +247,9 @@ impl Message {
             if let Some(v) = v {
                 m[k] = json!(v);
             }
+        }
+        if let Some(c) = &self.citations {
+            m["citations"] = json!(c);
         }
         m
     }
@@ -577,6 +610,20 @@ pub fn commit(
     at: i64,
     ops: Vec<Op>,
 ) -> Result<Vec<Committed>> {
+    commit_with(c, server_id, thread_id, at, |_| Ok(()), ops)
+}
+
+/// [`commit`], with `guard` run first in the same transaction: its own rows commit with
+/// the thread's changes, and an `Err` from it keeps nothing (ADR 0385: the Daily
+/// Briefing's delivery record, and claiming a follow-up's Run).
+pub fn commit_with(
+    c: &Connection,
+    server_id: &str,
+    thread_id: &str,
+    at: i64,
+    guard: impl FnOnce(&Connection) -> std::result::Result<(), Abort>,
+    ops: Vec<Op>,
+) -> Result<Vec<Committed>> {
     if ops.is_empty() {
         return Err(log::Error::Invalid(
             "a commit needs at least one change".into(),
@@ -584,12 +631,35 @@ pub fn commit(
     }
     log::append(c, at, |tx| {
         let t = thread(tx, thread_id)?.ok_or_else(|| fail(format!("no thread {thread_id}")))?;
+        guard(tx)?;
         let mut outs = Vec::new();
         for op in ops {
             outs.extend(apply(tx, &t, at, op)?);
         }
         appends(tx, server_id, thread_id, at, &outs)
     })
+}
+
+/// Deletes a thread and everything in it: messages, Runs, Steps, replies, Drafts and the
+/// read index, inside the caller's transaction. For a private thread whose one member is
+/// erased (ADR 0385); their partition's commits go with `protocol_log::erase`.
+pub fn erase_thread(c: &Connection, thread_id: &str) -> rusqlite::Result<()> {
+    for sql in [
+        "DELETE FROM protocol_chat_chunks WHERE reply_id IN (SELECT id FROM protocol_chat_replies WHERE thread_id = ?1)",
+        "DELETE FROM protocol_chat_replies WHERE thread_id = ?1",
+        "DELETE FROM protocol_chat_steps WHERE run_id IN (SELECT id FROM protocol_chat_runs WHERE thread_id = ?1)",
+        "DELETE FROM protocol_chat_runs WHERE thread_id = ?1",
+        "DELETE FROM protocol_chat_drafts WHERE thread_id = ?1",
+        "DELETE FROM protocol_chat_message_seqs WHERE message_id IN (SELECT id FROM protocol_chat_messages WHERE thread_id = ?1)",
+        "DELETE FROM protocol_chat_messages WHERE thread_id = ?1",
+        "DELETE FROM protocol_read_markers WHERE thread_id = ?1",
+        "DELETE FROM protocol_read_messages WHERE thread_id = ?1",
+        "DELETE FROM protocol_chat_members WHERE thread_id = ?1",
+        "DELETE FROM protocol_chat_threads WHERE id = ?1",
+    ] {
+        c.execute(sql, [thread_id])?;
+    }
+    Ok(())
 }
 
 fn apply(c: &Connection, t: &Thread, at: i64, op: Op) -> std::result::Result<Vec<Out>, Abort> {
@@ -745,6 +815,7 @@ fn apply(c: &Connection, t: &Thread, at: i64, op: Op) -> std::result::Result<Vec
                 text,
                 run_id: Some(r.run_id.clone()),
                 reply_id: Some(id.clone()),
+                citations: None,
                 created_at: at,
             });
             if let Some(m) = &message {
@@ -787,6 +858,39 @@ fn apply(c: &Connection, t: &Thread, at: i64, op: Op) -> std::result::Result<Vec
                 text,
                 run_id,
                 reply_id: None,
+                citations: None,
+                created_at: at,
+            };
+            m.insert(c)?;
+            Ok(vec![Out::Message(m)])
+        }
+        Op::Cited { id, text, run_id, citations } => {
+            check_id(&id, "message")?;
+            if let Some(r) = &run_id {
+                live_run(c, &t.id, r)?;
+            }
+            if !chars_within(&text, MAX_TEXT) {
+                return Err(fail("a message is at most 100000 characters"));
+            }
+            if citations.len() > MAX_CITATIONS || !citations.iter().all(citation_ok) {
+                return Err(fail("citations are at most 500 of the contract's Citation"));
+            }
+            let exists: bool = c.query_row("SELECT EXISTS (SELECT 1 FROM protocol_chat_messages WHERE id = ?1)", [&id], |r| r.get(0))?;
+            if exists {
+                return Err(fail(format!("message {id} already exists")));
+            }
+            let m = Message {
+                id,
+                thread_id: t.id.clone(),
+                bot_id: t.bot_id.clone(),
+                rev: 1,
+                role: "bot",
+                author_id: None,
+                state: "final",
+                text,
+                run_id,
+                reply_id: None,
+                citations: (!citations.is_empty()).then_some(citations),
                 created_at: at,
             };
             m.insert(c)?;
@@ -842,7 +946,7 @@ pub fn sections(c: &Connection, account: &str) -> rusqlite::Result<Map<String, V
     };
     let messages: Vec<Value> = {
         let mut st = c.prepare(
-            "SELECT g.id, g.thread_id, g.bot_id, g.rev, g.role, g.author_id, g.state, g.text, g.run_id, g.reply_id, g.created_at, s.seq
+            "SELECT g.id, g.thread_id, g.bot_id, g.rev, g.role, g.author_id, g.state, g.text, g.run_id, g.reply_id, g.created_at, s.seq, g.citations
              FROM protocol_chat_messages g
              JOIN protocol_chat_message_seqs s ON s.message_id = g.id AND s.account_id = ?1
              JOIN protocol_chat_members m ON m.thread_id = g.thread_id AND m.account_id = ?1
@@ -862,6 +966,7 @@ pub fn sections(c: &Connection, account: &str) -> rusqlite::Result<Map<String, V
                 text: r.get(7)?,
                 run_id: r.get(8)?,
                 reply_id: r.get(9)?,
+                citations: r.get::<_, Option<String>>(12)?.and_then(|c| serde_json::from_str(&c).ok()),
                 created_at: r.get(10)?,
             };
             Ok(m.json(r.get::<_, i64>(11)? as u64))
@@ -1024,6 +1129,7 @@ pub fn send(ctx: &Ctx<'_>, version: &str, body: &Value) -> std::result::Result<D
         text: text.into(),
         run_id: None,
         reply_id: None,
+        citations: None,
         created_at: ctx.at,
     };
     message.insert(ctx.conn)?;
