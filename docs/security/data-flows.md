@@ -128,7 +128,7 @@ sequenceDiagram
 
 ### Push notifications
 
-Off until `PUSH_PROVIDER=expo`; then each person opts in per phone ([ADR 0080](../adr/0080-client-push-notifications.md)).
+Off until `PUSH_PROVIDER=expo`; then each person opts in per phone ([ADR 0080](../adr/0080-client-push-notifications.md)). With `PUSH_PROVIDER=apns`, botd sends to the native Apple apps through APNs directly, with only a fixed sentence and opaque IDs ([ADR 0370](../adr/0370-direct-apns.md)).
 
 ```mermaid
 sequenceDiagram

@@ -44,6 +44,11 @@ pub fn view(app: &App) -> Value {
         "push": {
             "provider": app.notifier.get().and_then(|n| n.push.as_ref()).map(|p| p.provider()),
             "accessTokenSet": secret_set(super::push::EXPO_ACCESS_TOKEN),
+            // Direct APNs (ADR 0370): its endpoint and whether its key is saved, never the key.
+            "apns": app.notifier.get().and_then(|n| n.push.as_ref()).and_then(|p| p.apns()).map(|a| json!({
+                "environment": a.environment.as_str(),
+                "keySet": secret_set(super::apns::KEY),
+            })),
         },
         "links": links_view(app),
         "bots": s.bots.keys().collect::<Vec<_>>(),

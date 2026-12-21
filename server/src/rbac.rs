@@ -401,6 +401,9 @@ pub fn classify(method: &Method, path: &str) -> Perm {
         ("GET", ["v1", "capabilities" | "snapshot" | "history" | "events"] | ["v1", "replies" | "commands", _]) => Read,
         ("POST", ["v1", "commands"]) => Write,
         ("POST", ["v1", "cards", _, "challenges"]) => Approve,
+        // This session's Apple device for direct APNs (ADR 0370), as `me/push` above.
+        ("PUT", ["v1", "push", "apns"]) => Write,
+        ("GET" | "DELETE", ["v1", "push", "apns"]) => Account,
 
         _ => Admin,
     }
@@ -730,6 +733,10 @@ mod tests {
             ("PUT", "/api/me/push", Perm::Write),
             ("DELETE", "/api/me/push", Perm::Account),
             ("POST", "/api/me/push", Perm::Admin),
+            ("GET", "/api/v1/push/apns", Perm::Account),
+            ("PUT", "/api/v1/push/apns", Perm::Write),
+            ("DELETE", "/api/v1/push/apns", Perm::Account),
+            ("POST", "/api/v1/push/apns", Perm::Admin),
             // Teams (ADR 0087): your own, and every team for admins.
             ("GET", "/api/team", Perm::Account),
             ("POST", "/api/team/leave", Perm::Write),

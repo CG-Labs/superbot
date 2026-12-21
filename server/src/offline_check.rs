@@ -36,6 +36,7 @@ const INTERNET: &[(&str, &str)] = &[
     ("stripe.com", "Stripe"),
     ("exp.host", "Expo's push service"),
     ("expo.dev", "Expo"),
+    ("push.apple.com", "Apple's push service (APNs)"),
     ("challenges.cloudflare.com", "Cloudflare Turnstile"),
     ("r2.cloudflarestorage.com", "Cloudflare R2"),
     ("linode.com", "Linode"),
@@ -680,9 +681,18 @@ impl<'a> Judge<'a> {
             Ok(false) => self.ok(Area::Billing, "off"),
             Err(e) => self.push(Area::Billing, Status::Check, Some("BILLING"), None, e),
         }
-        if self.get(crate::notify::push::PROVIDER).eq_ignore_ascii_case("expo") {
-            self.address(Area::Push, crate::notify::push::PROVIDER, crate::notify::push::EXPO_URL, "Push notifications", "Leave PUSH_PROVIDER unset: approvals still go by email and webhook");
-        } else {
+        let providers = self.get(crate::notify::push::PROVIDER).to_ascii_lowercase();
+        let providers: Vec<&str> = providers.split(',').map(str::trim).collect();
+        let push_fix = "Leave PUSH_PROVIDER unset: approvals still go by email and webhook";
+        if providers.contains(&crate::notify::push::EXPO) {
+            self.address(Area::Push, crate::notify::push::PROVIDER, crate::notify::push::EXPO_URL, "Push notifications", push_fix);
+        }
+        if providers.contains(&crate::notify::apns::NAME) {
+            let sandbox = matches!(self.get(crate::notify::apns::ENVIRONMENT).trim().to_ascii_lowercase().as_str(), "sandbox" | "development");
+            let url = if sandbox { crate::notify::apns::SANDBOX_URL } else { crate::notify::apns::PRODUCTION_URL };
+            self.address(Area::Push, crate::notify::push::PROVIDER, url, "Push notifications through APNs", push_fix);
+        }
+        if !providers.contains(&crate::notify::push::EXPO) && !providers.contains(&crate::notify::apns::NAME) {
             self.ok(Area::Push, "off");
         }
         if self.set("TURNSTILE_SITE_KEY") {
@@ -1355,6 +1365,20 @@ mod tests {
         assert_eq!(statuses(&f, Status::Check), ["models"]);
         assert!(of(&f, Area::Models)[0].detail.contains("no model endpoint"));
         assert!(of(&f, Area::License)[0].detail.contains("never calls home"));
+    }
+
+    #[test]
+    fn push_through_apns_names_apples_endpoint() {
+        let f = findings(&[("PUSH_PROVIDER", "Expo, APNs"), ("APNS_ENVIRONMENT", "sandbox")], &[]);
+        let push = of(&f, Area::Push);
+        assert_eq!(push.len(), 2, "{push:#?}");
+        assert!(push.iter().all(|x| x.status == Status::Internet), "{push:#?}");
+        assert!(push[0].detail.contains("exp.host") && push[1].detail.contains("api.sandbox.push.apple.com"), "{push:#?}");
+        let f = findings(&[("PUSH_PROVIDER", "apns")], &[]);
+        let push = of(&f, Area::Push);
+        assert_eq!(push.len(), 1);
+        assert!(push[0].detail.contains("api.push.apple.com: Apple's push service (APNs), on the internet"), "{push:#?}");
+        assert_eq!(of(&findings(&[("PUSH_PROVIDER", "off")], &[]), Area::Push)[0].detail, "off");
     }
 
     #[test]
