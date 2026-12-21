@@ -288,7 +288,7 @@ public struct SessionMirror: Sendable, Equatable, Codable {
             previews[delta.replyId] = preview
             return .appended
         }
-        if delta.offset >= 0, delta.offset + incoming.count <= held.count,
+        if delta.offset >= 0, delta.offset <= held.count, incoming.count <= held.count - delta.offset,
             held.dropFirst(delta.offset).prefix(incoming.count).elementsEqual(incoming)
         {
             return .ignored(.exactRepeat)

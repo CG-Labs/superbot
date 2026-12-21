@@ -101,6 +101,15 @@ import Testing
         #expect(disagreeing.apply(delta: try Wire.delta(offset: 1, "X")) == .refetch(replyID: "rpl_1"))
     }
 
+    /// An offset no preview can reach asks for a refetch instead of overflowing.
+    @Test func anOutOfRangeOffsetRefetchesWithoutOverflowing() throws {
+        for offset in [Int.max, Int.max - 1, Int.min] {
+            var mirror = try mirror(replies: [Wire.reply("rpl_1", text: "abc")])
+            #expect(mirror.apply(delta: try Wire.delta(offset: offset, "d")) == .refetch(replyID: "rpl_1"), "offset \(offset)")
+            #expect(mirror.previews["rpl_1"]?.text == "abc")
+        }
+    }
+
     @Test func deltasOfOtherGenerationsOrUnknownRepliesAreIgnored() throws {
         var mirror = try mirror(replies: [Wire.reply("rpl_1", text: "abc", generation: 2)])
         #expect(mirror.apply(delta: try Wire.delta(offset: 3, "d", generation: 1)) == .ignored(.otherGeneration))
