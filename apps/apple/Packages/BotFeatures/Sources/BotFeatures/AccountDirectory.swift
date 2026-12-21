@@ -1,4 +1,5 @@
 import BotAPI
+import BotAuth
 import Observation
 
 /// One signed-in Account on one Server, as this device lists it. Holds no secrets: sessions live
@@ -18,6 +19,16 @@ public struct AccountEntry: Identifiable, Hashable, Sendable {
 
     public var partition: Partition { Partition(server: endpoint.id, account: account) }
     public var id: Partition { partition }
+}
+
+extension AccountEntry {
+    /// The entry for a finished sign-in, labelled with what botd said about the person.
+    public init(signedIn result: SignInResult, serverName: String? = nil) {
+        self.init(
+            endpoint: result.endpoint, account: result.partition.account,
+            serverName: serverName ?? result.endpoint.baseURL.host ?? result.endpoint.id.origin,
+            accountLabel: result.user.email ?? result.user.name ?? result.user.id)
+    }
 }
 
 public struct ServerGroup: Identifiable, Hashable, Sendable {
@@ -50,6 +61,12 @@ public final class AccountDirectory {
 
     public func remove(_ partition: Partition) {
         entries.removeAll { $0.partition == partition }
+    }
+
+    /// Drops every Account a sign-out covers. Register it as a ``SessionManager`` purge hook;
+    /// windows then move off removed Accounts with ``WindowState/reconcile(with:)``.
+    public func purge(_ scope: PurgeScope) {
+        entries.removeAll { scope.covers($0.partition) }
     }
 
     public func entry(for partition: Partition) -> AccountEntry? {

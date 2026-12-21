@@ -2519,7 +2519,7 @@ fn audit_row(r: &Row) -> rusqlite::Result<AuditEvent> {
 
 /// Schema changes after the first release, in order. `PRAGMA user_version` is how many ran.
 /// Each gets `fresh`: true when this database was just created.
-const MIGRATIONS: [fn(&Connection, bool) -> rusqlite::Result<()>; 78] = [
+const MIGRATIONS: [fn(&Connection, bool) -> rusqlite::Result<()>; 79] = [
     migrate_approvals,
     migrate_audit_events,
     migrate_users,
@@ -2598,7 +2598,38 @@ const MIGRATIONS: [fn(&Connection, bool) -> rusqlite::Result<()>; 78] = [
     migrate_team_plans,
     migrate_password_accounts,
     migrate_api_keys,
+    migrate_push_device_macos,
 ];
+
+/// The native Mac app registers for APNs too (ADR 0370): `push_devices.platform` takes
+/// `macos`. SQLite can't change a CHECK, so the table is rebuilt with its rows, ids and
+/// sealed tokens as they were. Regional stores' copies have no CHECK (ADR 0283).
+fn migrate_push_device_macos(c: &Connection, _fresh: bool) -> rusqlite::Result<()> {
+    let sql: String = c.query_row("SELECT sql FROM main.sqlite_master WHERE type = 'table' AND name = 'push_devices'", [], |r| r.get(0))?;
+    if sql.contains("'macos'") {
+        return Ok(());
+    }
+    c.execute_batch(
+        "CREATE TABLE push_devices_macos (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          session_id TEXT NOT NULL UNIQUE REFERENCES sessions(id) ON DELETE CASCADE,
+          provider TEXT NOT NULL,
+          token_hash TEXT NOT NULL UNIQUE,
+          token TEXT NOT NULL,
+          platform TEXT NOT NULL CHECK (platform IN ('ios', 'android', 'macos')),
+          approvals INTEGER NOT NULL DEFAULT 1,
+          routines INTEGER NOT NULL DEFAULT 1,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        INSERT INTO push_devices_macos (id, user_id, session_id, provider, token_hash, token, platform, approvals, routines, created_at, updated_at)
+          SELECT id, user_id, session_id, provider, token_hash, token, platform, approvals, routines, created_at, updated_at FROM push_devices;
+        DROP TABLE push_devices;
+        ALTER TABLE push_devices_macos RENAME TO push_devices;
+        CREATE INDEX IF NOT EXISTS push_devices_user ON push_devices(user_id, updated_at);",
+    )
+}
 
 /// People's API keys, for botctl and scripts (ADR 0353).
 fn migrate_api_keys(c: &Connection, _fresh: bool) -> rusqlite::Result<()> {
@@ -14465,5 +14496,31 @@ mod tests {
         let mut want = vec![acme.id, globex.id];
         want.sort();
         assert_eq!(ids, want);
+    }
+
+    #[test]
+    fn push_devices_take_macos_and_keep_their_rows() {
+        let db = Db::open(&temp_path("push-macos").join("app.sqlite")).unwrap();
+        let c = db.c();
+        let sql: String = c.query_row("SELECT sql FROM sqlite_master WHERE name = 'push_devices'", [], |r| r.get(0)).unwrap();
+        assert!(sql.contains("'macos'"), "{sql}");
+        // A store from before: the old CHECK, with a device in it.
+        c.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE push_devices;").unwrap();
+        migrate_push_devices(&c, false).unwrap();
+        let row = "INSERT INTO push_devices (id, user_id, session_id, provider, token_hash, token, platform, approvals, routines, created_at, updated_at)
+                   VALUES (?1, 'u1', ?2, 'expo', ?3, 'sealed', ?4, 1, 0, 5, 6)";
+        c.execute(row, params!["pd1", "s1", "h1", "ios"]).unwrap();
+        assert!(c.execute(row, params!["pd2", "s2", "h2", "macos"]).is_err());
+        migrate_push_device_macos(&c, false).unwrap();
+        migrate_push_device_macos(&c, false).unwrap();
+        let kept: (String, String, String, bool, i64) = c
+            .query_row("SELECT id, session_id, platform, routines, updated_at FROM push_devices", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+            .unwrap();
+        assert_eq!(kept, ("pd1".into(), "s1".into(), "ios".into(), false, 6));
+        c.execute(row, params!["pd2", "s2", "h2", "macos"]).unwrap();
+        assert!(c.execute(row, params!["pd3", "s3", "h3", "web"]).is_err());
+        let index: i64 = c.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name = 'push_devices_user'", [], |r| r.get(0)).unwrap();
+        assert_eq!(index, 1);
+        c.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
     }
 }

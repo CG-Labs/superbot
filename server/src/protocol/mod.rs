@@ -7,6 +7,7 @@
 //! [`replay`]; commands and their lookup in [`commands`], with Read Markers (ADR 0377) in
 //! [`read`].
 
+pub mod apns;
 pub mod cohort;
 pub mod commands;
 pub mod csrf;
@@ -191,6 +192,7 @@ pub fn routes(app: AppState) -> Router<AppState> {
         .route("/v1/commands", post(commands::submit))
         .route("/v1/commands/{command_id}", get(commands::lookup))
         .route("/v1/cards/{card_id}/challenges", post(off))
+        .route("/v1/push/apns", get(apns::get).put(apns::put).delete(apns::delete))
         .route("/v1", any(not_found))
         .route("/v1/", any(not_found))
         .route("/v1/{*rest}", any(not_found))
@@ -246,6 +248,8 @@ async fn not_found() -> Response {
     (StatusCode::NOT_FOUND, Json(json!({ "code": "not_found", "error": "Not found." }))).into_response()
 }
 
+#[cfg(test)]
+mod apns_http_tests;
 #[cfg(test)]
 mod cohort_http_tests;
 #[cfg(test)]
