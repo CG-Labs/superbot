@@ -81,7 +81,7 @@ case "$1" in
   with) shift; [[ $# -gt 0 ]] || die "with needs a command"; with_harness "$@" ;;
   windows) with_harness client node --test electron/checkpoint.test.mjs ;;
   web) with_harness client npx jest --ci src/__tests__/entraCheckpoint.test.ts ;;
-  apple) with_harness swift test --package-path "$root/apps/apple/Packages/BotAuth" --filter EntraCheckpointTests ;;
+  apple) with_harness swift test --package-path "$root/apps/apple/Packages/BotAuth" --disable-xctest --filter EntraCheckpointTests ;;
   report)
     botd_bin >/dev/null
     SUPERBOT_CHECKPOINT_REPORT="$out/report.json" "$bin" --ignored --exact checkpoint_http_tests::every_surface_proved_every_invariant --nocapture

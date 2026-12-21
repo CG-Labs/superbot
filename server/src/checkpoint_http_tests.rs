@@ -55,7 +55,9 @@ const B: usize = 1;
 /// [`ENTRA_COOKIE`], as a real tenant's session cookie would; without it, authorize refuses.
 struct Entra {
     authority: String,
-    /// client ID -> client secret.
+    /// botd's provider ID for this tenant, the same on both Servers, as the apps ship one.
+    provider: String,
+    /// client ID -> client secret. One secret for the tenant: botd keeps it by provider ID.
     apps: HashMap<String, String>,
     codes: Mutex<HashMap<String, Grant>>,
     /// The next ID token names another nonce, as a replayed or forged one would.
@@ -79,8 +81,10 @@ fn person_of(headers: &HeaderMap) -> Option<usize> {
 async fn entra(clients: &[&str]) -> Arc<Entra> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let authority = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-    let apps = clients.iter().map(|c| (c.to_string(), random_hex(16))).collect();
-    let e = Arc::new(Entra { authority: authority.clone(), apps, codes: Mutex::default(), tamper_nonce: AtomicBool::new(false) });
+    let secret = random_hex(16);
+    let apps = clients.iter().map(|c| (c.to_string(), secret.clone())).collect();
+    let provider = format!("c3{}", random_hex(4));
+    let e = Arc::new(Entra { authority: authority.clone(), provider, apps, codes: Mutex::default(), tamper_nonce: AtomicBool::new(false) });
     let (a, b) = (e.clone(), e.clone());
     let r = Router::new()
         .route(
@@ -227,7 +231,7 @@ impl Node {
 /// botd with one Entra provider on `entra` for app registration `client`, which signs people
 /// up just in time, and every Window Client's redirect listed.
 async fn serve(entra: &Entra, key: &'static str, client: &str) -> Node {
-    let provider = format!("c3{}", random_hex(4));
+    let provider = entra.provider.clone();
     let up = provider.to_ascii_uppercase();
     crate::secrets::global().put(&format!("SSO_{up}_CLIENT_SECRET"), &entra.apps[client]).unwrap();
     let mut vars: HashMap<String, String> = HashMap::from([
