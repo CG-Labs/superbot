@@ -91,6 +91,10 @@ public struct BoundSession: Sendable {
 public actor SessionManager {
     public typealias Sessions = @Sendable (ServerEndpoint) -> any SessionService
     public typealias PurgeHook = @Sendable (PurgeScope) async -> Void
+    /// Runs during a sign-out, before botd is asked to end one session, while it still works, so
+    /// what botd keeps per session (such as a push device) can be removed with it. Best effort:
+    /// the sign-out goes on whatever the hook manages, so a hook must bound its own waiting.
+    public typealias SignOutHook = @Sendable (Partition, SessionCredential) async -> Void
 
     public private(set) var lockState: LockState
     private let vault: any SessionVault
@@ -98,6 +102,7 @@ public actor SessionManager {
     private let sessions: Sessions
     private let unlocker: any DeviceOwnerAuthenticating
     private var hooks: [PurgeHook]
+    private var signOutHooks: [SignOutHook] = []
     private var cache: [Partition: SensitiveBytes] = [:]
     private var signInTask: Task<Result<SignInResult, SignInError>, Never>?
     private var observers: [UUID: AsyncStream<LockState>.Continuation] = [:]
@@ -326,6 +331,10 @@ public actor SessionManager {
         hooks.append(hook)
     }
 
+    public func addSignOutHook(_ hook: @escaping SignOutHook) {
+        signOutHooks.append(hook)
+    }
+
     // MARK: Plumbing
 
     private func purge(_ scope: PurgeScope) async -> SignOutReport {
@@ -376,6 +385,7 @@ public actor SessionManager {
         guard let endpoint = try? ServerEndpoint(partition.server.origin) else {
             return .failed(.invalidArgument("\(partition.server) isn't a valid Server"))
         }
+        for hook in signOutHooks { await hook(partition, credential) }
         return await end(credential, on: endpoint)
     }
 
