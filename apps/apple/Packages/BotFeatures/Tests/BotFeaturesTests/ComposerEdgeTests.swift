@@ -112,6 +112,41 @@ private func decode<T: Decodable>(_ type: T.Type, _ json: [String: Any]) throws 
         #expect(composer.text == "Hello")
     }
 
+    /// The field was cleared elsewhere, and typing here began before that update arrived: the
+    /// typing lands after the clear, in the store and on screen.
+    @Test func typingOverAnUnseenChangeStaysVisible() async throws {
+        let workspace = ChatWorkspace(hub: hub(), connections: ConnectionBoard())
+        let partition = AlertWorld().ada
+        await workspace.show(partition, in: UUID())
+        let composer = try #require(await workspace.composer(for: "thr_1", on: partition))
+        composer.type("Hello")
+        await composer.flush()
+        composer.stop()
+        await composer.engine.discard("thr_1")
+        let cleared = await composer.engine.current()
+        #expect(cleared.composers["thr_1"]?.text == "")
+
+        composer.type("Hello there")
+        composer.apply(cleared)
+        await composer.flush()
+        #expect(composer.text == "Hello there")
+        #expect(await composer.engine.current().composers["thr_1"]?.text == "Hello there")
+    }
+
+    @Test func aChangeAfterTheLastEditReplacesTheField() async throws {
+        let workspace = ChatWorkspace(hub: hub(), connections: ConnectionBoard())
+        let partition = AlertWorld().ada
+        await workspace.show(partition, in: UUID())
+        let composer = try #require(await workspace.composer(for: "thr_1", on: partition))
+        composer.type("Hello")
+        await composer.flush()
+        composer.stop()
+        await composer.engine.discard("thr_1")
+
+        composer.apply(await composer.engine.current())
+        #expect(composer.text == "")
+    }
+
     /// A finished reply's message lands in the commit that closes its preview: the transcript
     /// keeps its length, but the newest message moves, and that's what a window reads through.
     @Test func aFinishedReplyMovesTheNewestMessage() async throws {

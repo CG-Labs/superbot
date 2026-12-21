@@ -25,9 +25,10 @@ public enum ComposerStatus: Equatable, Sendable {
 
 /// One thread's composer as every window on this device shows it. Typing shows at once and
 /// goes to ``ComposerSync`` in order. Stored text replaces the field only when its text epoch
-/// moves on (another device's Draft adopted, a send, a conflict choice) or the composer is
-/// purged, never because an update or an edit's completion arrived late, so a window never
-/// undoes what's being typed.
+/// moves on (another device's Draft adopted, a send, a conflict choice) after every edit typed
+/// here, or the composer is purged; never because an update or an edit's completion arrived
+/// late. A change that edits still on their way will land on keeps the typing, as the store
+/// does, so a window never undoes what's being typed or shows other text than it holds.
 @MainActor @Observable
 public final class ComposerModel {
     public let partition: Partition
@@ -90,8 +91,8 @@ public final class ComposerModel {
         let threadID = self.threadID
         chain = Task { [weak self] in
             await previous?.value
-            let stored = await engine.edit(threadID, text: newText, seen: seen)
-            self?.edited(stored: stored)
+            let epoch = await engine.edit(threadID, text: newText, seen: seen)
+            self?.edited(epoch: epoch)
         }
     }
 
@@ -164,9 +165,17 @@ public final class ComposerModel {
     // MARK: Internals
 
     /// Edits complete in order, so the last one to complete says whether the field is stored.
-    private func edited(stored: Bool) {
+    /// `epoch` is the composer's text epoch as the edit was stored: changes up to it came
+    /// before the edit, which replaced their text, so the field keeps the typing. A change
+    /// after the last edit replaces it.
+    private func edited(epoch: UInt64?) {
         editing -= 1
-        notStored = !stored
+        notStored = epoch == nil
+        if let epoch, epoch > seen { seen = epoch }
+        if editing == 0, let state, state.textEpoch > seen {
+            seen = state.textEpoch
+            text = state.text
+        }
     }
 
     func apply(_ outbox: Outbox) {
@@ -182,7 +191,10 @@ public final class ComposerModel {
             }
             return
         }
-        if (previous == nil && editing == 0 && !notStored) || composer.textEpoch > seen {
+        // While edits are on their way, which of them a change came before is only known as
+        // each completes (`edited`).
+        guard editing == 0 else { return }
+        if (previous == nil && !notStored) || composer.textEpoch > seen {
             seen = composer.textEpoch
             text = composer.text
         }
