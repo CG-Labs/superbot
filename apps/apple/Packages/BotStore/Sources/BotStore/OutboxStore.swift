@@ -127,7 +127,7 @@ public actor OutboxStore {
     public func retryPurges() throws(MirrorError) {
         var failure: MirrorError?
         do { try readJournal() } catch { failure = error }
-        let before = unremoved
+        var remaining = unremoved
         for scope in unremoved {
             do {
                 try persistence.remove(scope)
@@ -135,10 +135,18 @@ public actor OutboxStore {
                 failure = failure ?? .persistence("couldn't finish purging stored drafts: \(error)")
                 continue
             }
-            unremoved.removeAll { $0 == scope }
+            remaining.removeAll { $0 == scope }
         }
-        if unremoved != before {
-            do { try writeJournal() } catch { failure = failure ?? error }
+        // A purge stays in force until the journal without it is stored: a stale journal would
+        // delete the next session's drafts after a relaunch. Without the journal read, which
+        // purges it holds is unknown, so it isn't rewritten.
+        if remaining != unremoved, journalRead {
+            do {
+                try writeJournal(remaining)
+                unremoved = remaining
+            } catch {
+                failure = failure ?? error
+            }
         }
         if let failure { throw failure }
     }
@@ -191,10 +199,11 @@ public actor OutboxStore {
         journalRead = true
     }
 
-    private func writeJournal() throws(MirrorError) {
+    private func writeJournal(_ scopes: [MirrorScope]? = nil) throws(MirrorError) {
         try readJournal()
+        let scopes = scopes ?? unremoved
         do {
-            try journal.write(unremoved.isEmpty ? nil : JSONEncoder().encode(unremoved))
+            try journal.write(scopes.isEmpty ? nil : JSONEncoder().encode(scopes))
         } catch {
             throw .persistence("couldn't remember the unfinished purge: \(error)")
         }

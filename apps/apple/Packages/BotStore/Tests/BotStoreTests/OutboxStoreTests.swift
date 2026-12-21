@@ -127,6 +127,32 @@ struct OutboxStoreTests {
         #expect(try journal.read() == nil)
     }
 
+    @Test("a purge whose records are gone stays in force until the journal says so, so a relaunch never deletes newer drafts")
+    func journalNotCleared() async throws {
+        let persistence = FlakyPersistence()
+        let journal = FlakyJournal()
+        let store = OutboxStore(persistence: persistence, journal: journal)
+        try await write("signed-out secret", to: store, await store.takeOver(home))
+        persistence.failRemoves = true
+        await #expect(throws: MirrorError.self) { try await store.purge(.partition(home)) }
+
+        persistence.failRemoves = false
+        journal.failWrites = true
+        await #expect(throws: MirrorError.self) { try await store.retryPurges() }
+        #expect(persistence.inner.partitions.isEmpty, "the records are deleted")
+        #expect(await store.hasUnremovedPurges, "but the journal still names the purge")
+        let next = await store.takeOver(home)
+        await #expect(throws: MirrorError.self) { try await write("new session's words", to: store, next) }
+
+        journal.failWrites = false
+        try await store.retryPurges()
+        #expect(await !store.hasUnremovedPurges)
+        #expect(try journal.read() == nil)
+        try await write("new session's words", to: store, next)
+        let relaunched = OutboxStore(persistence: persistence, journal: journal)
+        #expect(await relaunched.outbox(for: home).composers["th_2"]?.text == "new session's words")
+    }
+
     @Test("a new session's draft is never one an unfinished purge deletes after a relaunch")
     func newSessionAcrossRelaunch() async throws {
         let persistence = FlakyPersistence()

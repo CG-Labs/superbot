@@ -86,6 +86,27 @@ final class FlakyPersistence: MirrorPersistence, @unchecked Sendable {
     }
 }
 
+/// A purge journal whose writes fail while `failWrites`.
+final class FlakyJournal: PurgeJournal, @unchecked Sendable {
+    struct WriteFailed: Error {}
+
+    let inner = InMemoryPurgeJournal()
+    private let lock = NSLock()
+    private var failing = false
+
+    var failWrites: Bool {
+        get { lock.withLock { failing } }
+        set { lock.withLock { failing = newValue } }
+    }
+
+    func read() throws -> Data? { try inner.read() }
+
+    func write(_ record: Data?) throws {
+        if failWrites { throw WriteFailed() }
+        try inner.write(record)
+    }
+}
+
 /// Replays a fixture through ``MirrorStore``: snapshots rebuild, commit and delta records apply
 /// as the stream delivers them, refetched replies repair previews, history pages merge, and
 /// sign-out purges. Each window is its own device with its own store, unless `shared`.
