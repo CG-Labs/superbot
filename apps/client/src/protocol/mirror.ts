@@ -384,7 +384,8 @@ export function applyDelta(state: MirrorState, d: ReplyDelta): [MirrorState, Del
   return [{ ...state, previews }, "broken"];
 }
 
-const strictUtf8 = new TextDecoder("utf-8", { fatal: true });
+// A leading U+FEFF in a tail is text, not a byte order mark to strip.
+const strictUtf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 /**
  * Replays what a broken preview held over a refetched prefix: bytes past the prefix's end are

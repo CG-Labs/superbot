@@ -380,6 +380,9 @@ describe("reply refetches", () => {
     expect(healed(hold([17, "meetings"], [22, "XYZ and"]))).toMatchObject({ text: "You’ve got two meetings", bytes: 25, broken: false });
     // A hole past the prefix stays broken and keeps what lies beyond it for the next refetch.
     expect(healed(hold([17, "meetings"], [30, "a call."]))).toMatchObject({ text: "You’ve got two meetings", bytes: 25, broken: true, pending: [{ offset: 30, text: "a call." }] });
+    // A tail that starts with U+FEFF keeps it, so text and byte count stay in step.
+    const bom = healed(hold([17, "meetings"], [22, "ngs\uFEFF and"]));
+    expect(bom).toMatchObject({ text: "You’ve got two meetings\uFEFF and", bytes: utf8("You’ve got two meetings\uFEFF and").length, broken: false });
     // A newer generation's prefix owes nothing to the old one's deltas.
     const s2 = applyReplyState(hold([17, "meetings"], [25, " and"]), reply({ generation: 2, text: "Sorry,", nextOffset: 6 }));
     expect(s2.previews.get("rpl_1")).toMatchObject({ generation: 2, text: "Sorry,", broken: false, pending: [] });
