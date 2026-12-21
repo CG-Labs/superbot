@@ -176,6 +176,21 @@ export class MirrorSync {
     return this.mirror;
   }
 
+  /** Changes on every session change, lock and stop: anything a window holds for the old value (a challenge, a decision in flight) is void. */
+  get generation(): number {
+    return this.session;
+  }
+
+  /** The session's client for live actions (decisions), only while the view may act. */
+  actionClient(): ProtocolClient | null {
+    return this.view.canAct ? this.client() : null;
+  }
+
+  /** A `426` on a request made beside the mirror (a challenge or a command) shuts the gate here too. */
+  shutVersionGate(body: UpdateRequired | null): void {
+    this.shutGate(body);
+  }
+
   get view(): MirrorView {
     const c = this.cursor.state;
     const base = { updateRequired: c.updateRequired, update: c.update, error: this.error };
