@@ -111,6 +111,17 @@ public final class ChatWorkspace {
         await engine.markRead(threadID, messageID: newest.id, seq: seq)
     }
 
+    /// The scene showing the thread changed phase. Active, it reads. Inactive or in the
+    /// background, it saves the thread's Draft now: backgrounding doesn't make the view
+    /// disappear, and the app may be suspended before the debounce ends.
+    public func sceneChanged(_ threadID: String, on partition: Partition, isActive: Bool) async {
+        if isActive {
+            await markRead(threadID, on: partition)
+        } else {
+            await composers[ComposerKey(partition: partition, threadID: threadID)]?.flush()
+        }
+    }
+
     // MARK: Internals
 
     /// A window's requests run one at a time, in order, and one that a newer request replaced

@@ -84,7 +84,7 @@ struct ThreadKey: Hashable {
 }
 
 /// One thread: its transcript, then the composer. While the scene is active and the thread
-/// shown, it reads through the newest message.
+/// shown, it reads through the newest message; once the scene isn't, the Draft is saved.
 struct ThreadView: View {
     let partition: Partition
     let threadID: String
@@ -119,7 +119,9 @@ struct ThreadView: View {
         .onChange(of: workspace.newestMessage(in: threadID, on: partition)?.id) { _, _ in
             Task { await markRead() }
         }
-        .onChange(of: scenePhase) { _, _ in Task { await markRead() } }
+        .onChange(of: scenePhase) { _, phase in
+            Task { await workspace.sceneChanged(threadID, on: partition, isActive: phase == .active) }
+        }
         .onChange(of: workspace.allowsActions(on: partition)) { _, _ in Task { await markRead() } }
         .onDisappear { Task { await composer?.flush() } }
     }

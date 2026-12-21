@@ -126,6 +126,33 @@ private func decode<T: Decodable>(_ type: T.Type, _ json: [String: Any]) throws 
         #expect(await workspace.composer(for: "thr_1", on: world.labAda) != nil)
     }
 
+    /// Backgrounding doesn't make the view disappear, so the scene going inactive saves the
+    /// Draft at once instead of after the debounce.
+    @Test func leavingTheSceneSavesTheDraftNow() async throws {
+        let botd = try FakeBotd(cards: [])
+        let transport = botd.transport(for: "mac")
+        let endpoint = try ServerEndpoint("https://srv-home.example")
+        let hub = MirrorHub(
+            store: MirrorStore(persistence: InMemoryMirrorPersistence()),
+            policy: RetryPolicy(base: .milliseconds(5), maximum: .milliseconds(20), jitter: 1...1),
+            composerPolicy: .init(debounce: .seconds(3600))
+        ) { _ in BotClient(endpoint: endpoint, transport: transport) }
+        let workspace = ChatWorkspace(hub: hub, connections: ConnectionBoard())
+        let partition = botd.partition
+        await workspace.show(partition, in: UUID())
+        await eventually("the window is live") { workspace.allowsActions(on: partition) }
+        let composer = try #require(await workspace.composer(for: "th_4", on: partition))
+        composer.type("Back in a minute")
+        let saves = { botd.decides(from: "mac").filter { $0.body?.contains("draft.save") == true } }
+
+        await workspace.sceneChanged("th_4", on: partition, isActive: true)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(saves().isEmpty, "an active scene waits for the debounce")
+
+        await workspace.sceneChanged("th_4", on: partition, isActive: false)
+        #expect(saves().count == 1, "the save goes as the scene goes to the background")
+    }
+
     @Test func typingThatCantBeStoredStaysOnScreen() async throws {
         let workspace = ChatWorkspace(hub: hub(outbox: UnwritablePersistence()), connections: ConnectionBoard())
         let partition = AlertWorld().ada
