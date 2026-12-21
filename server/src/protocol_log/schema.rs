@@ -150,8 +150,61 @@ WHEN OLD.status <> 202 OR NEW.status = 202 OR NEW.digest <> OLD.digest OR NEW.ki
 BEGIN SELECT RAISE(ABORT, 'protocol log: only a pending receipt settles, once'); END;
 ";
 
+/// Cards and their review challenges (slice R10, ADR 0378). A card is the one place an
+/// Approval is decided (Q8): it closes once, and its resolution never changes after.
+const V2: &str = "
+CREATE TABLE protocol_cards (
+  server_id TEXT NOT NULL,
+  account_id TEXT NOT NULL,
+  card_id TEXT NOT NULL,
+  approval_id TEXT NOT NULL UNIQUE,
+  kind TEXT NOT NULL CHECK (kind IN ('approval', 'choice', 'handoff')),
+  thread_id TEXT NOT NULL,
+  bot_id TEXT NOT NULL,
+  run_id TEXT,
+  rev INTEGER NOT NULL CHECK (rev >= 1),
+  state TEXT NOT NULL CHECK (state IN ('open', 'closed')),
+  title TEXT NOT NULL,
+  terms TEXT NOT NULL,
+  options TEXT NOT NULL,
+  digest TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  resolution TEXT,
+  CHECK ((state = 'closed') = (resolution IS NOT NULL)),
+  PRIMARY KEY (server_id, account_id, card_id)
+) WITHOUT ROWID;
+CREATE INDEX protocol_cards_open ON protocol_cards(server_id, account_id, state, created_at);
+
+CREATE TRIGGER protocol_cards_closed BEFORE UPDATE ON protocol_cards
+WHEN OLD.state = 'closed'
+BEGIN SELECT RAISE(ABORT, 'protocol cards: a closed card never changes'); END;
+
+CREATE TRIGGER protocol_cards_step BEFORE UPDATE ON protocol_cards
+WHEN NEW.server_id <> OLD.server_id OR NEW.account_id <> OLD.account_id OR NEW.card_id <> OLD.card_id
+  OR NEW.approval_id <> OLD.approval_id OR NEW.rev <> OLD.rev + 1
+BEGIN SELECT RAISE(ABORT, 'protocol cards: a card keeps its identity and steps one revision'); END;
+
+CREATE TABLE protocol_challenges (
+  hash TEXT PRIMARY KEY,
+  server_id TEXT NOT NULL,
+  account_id TEXT NOT NULL,
+  card_id TEXT NOT NULL,
+  rev INTEGER NOT NULL,
+  digest TEXT NOT NULL,
+  holder TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  used_at INTEGER
+) WITHOUT ROWID;
+CREATE INDEX protocol_challenges_card ON protocol_challenges(server_id, account_id, card_id);
+
+CREATE TRIGGER protocol_challenges_once BEFORE UPDATE ON protocol_challenges
+WHEN OLD.used_at IS NOT NULL OR NEW.hash <> OLD.hash OR NEW.holder <> OLD.holder OR NEW.rev <> OLD.rev OR NEW.digest <> OLD.digest
+BEGIN SELECT RAISE(ABORT, 'protocol cards: a challenge is used once'); END;
+";
+
 /// Each entry brings the schema from its index to the next version.
-const MIGRATIONS: [&str; 1] = [V1];
+const MIGRATIONS: [&str; 2] = [V1, V2];
 
 pub const VERSION: i64 = MIGRATIONS.len() as i64;
 

@@ -1978,7 +1978,6 @@ impl Db {
     }
 
     /// Which place row `id` of `table` is in: None for botd's own database.
-    #[cfg(test)]
     pub fn place_of(&self, table: &str, id: &dyn ToSql) -> Option<Option<String>> {
         let c = self.c();
         let stores = self.chat_stores_set();

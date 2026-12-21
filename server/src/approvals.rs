@@ -4,6 +4,7 @@
 
 use crate::adapters::short;
 use crate::audit::{Actor, Event, Outcome, Who};
+use crate::protocol::decisions::{self, Closing, Lost};
 use crate::db::{now, Approval, Bot, NewRule};
 use crate::obs::trace;
 use crate::policy::{self, glob_escape, Action, Call, Ctx, RunScope, Verdict, TRUNCATED};
@@ -48,6 +49,18 @@ pub enum DecideError {
     OnceOnly,
     /// The run it came from has ended, or its hook stopped waiting.
     RunEnded,
+    /// The database failed; nothing was decided.
+    Failed,
+}
+
+impl From<Lost> for DecideError {
+    fn from(l: Lost) -> DecideError {
+        match l {
+            Lost::NotFound => DecideError::NotFound,
+            Lost::Closed(s) => DecideError::Closed(s),
+            Lost::Failed => DecideError::Failed,
+        }
+    }
 }
 
 /// Closes the approval if the waiting request goes away without an answer
@@ -59,7 +72,7 @@ struct OnDrop {
 
 impl Drop for OnDrop {
     fn drop(&mut self) {
-        self.app.settle(&self.id, "cancelled", &Who::system("approvals"), Some("The Bot stopped waiting"), None);
+        self.app.settle(&self.id, "cancelled", &Who::system("approvals"), Some("The Bot stopped waiting"));
     }
 }
 
@@ -163,6 +176,9 @@ impl App {
                 let (tx, rx) = oneshot::channel();
                 let run = run.map(|r| (r.to_string(), scope));
                 self.approval_waiters.lock().unwrap().insert(a.id.clone(), Waiter { tx, run });
+                // Every signed-in window on the Requester's Account shows it, and the first
+                // decision from any of them wins (Q8, ADR 0378).
+                decisions::open(self, &a, bot);
                 self.push_approval(&a);
                 crate::notify::requested(self, &a);
                 self.set_run_status(&bot.id, &format!("Waiting for approval: {}", short(&a.subject)));
@@ -170,7 +186,7 @@ impl App {
                 let answer = tokio::time::timeout(wait, rx).await;
                 if answer.is_err() {
                     let mins = wait.as_secs().div_ceil(60);
-                    self.settle(&a.id, "expired", &Who::system("approvals"), Some(&format!("No answer in {mins} minute{}", if mins == 1 { "" } else { "s" })), None);
+                    self.settle(&a.id, "expired", &Who::system("approvals"), Some(&format!("No answer in {mins} minute{}", if mins == 1 { "" } else { "s" })));
                 }
                 drop(guard);
                 self.set_run_status(&bot.id, "Working");
@@ -189,15 +205,17 @@ impl App {
     }
 
     /// The user's answer. `remember` saves an allow (or deny) rule for this exact call.
+    /// Decided through the Approval's card like every other path (ADR 0378), so it can't
+    /// win over a decision already made on another device.
     pub fn decide(&self, id: &str, approve: bool, remember: Option<Remember>, note: Option<&str>, by: &Who) -> Result<Approval, DecideError> {
         let a = self.db.approval(id).ok_or(DecideError::NotFound)?;
         if a.status != "pending" {
             return Err(DecideError::Closed(a.status));
         }
         let status = if approve { "approved" } else { "denied" };
-        let closed = || DecideError::Closed(self.db.approval(id).map(|a| a.status).unwrap_or_default());
+        let once = approve.then_some("once");
         let Some(scope) = remember else {
-            return self.settle(id, status, by, note, None).ok_or_else(closed);
+            return self.close(id, &Closing { status, scope: once, note, rule: None, extra: json!({}) }, by);
         };
         if a.subject.ends_with(TRUNCATED) {
             return Err(DecideError::TooLong);
@@ -206,13 +224,17 @@ impl App {
         let rule_note = format!("Remembered from approval {}", a.id);
         let pattern = glob_escape(&a.subject);
         let new = NewRule { bot_id: bot, action: if approve { Action::Allow } else { Action::Deny }, tool: &a.tool, pattern: &pattern, note: &rule_note };
-        let r = self.db.finish_approval_with_rule(id, status, by.actor.kind.as_str(), note, &new).ok_or_else(closed)?;
-        let added = by.event("rule.added").target("rule", &r.id).details(json!({ "rule": r, "from": a.id }));
-        self.db.record(&match bot {
-            Some(b) => added.bot(b),
-            None => added,
-        });
-        self.after_settle(id, status, by, note, Some(&r.id)).ok_or_else(closed)
+        let rule_id = crate::short_id();
+        let done = decisions::close(self, id, &Closing { status, scope: once, note, rule: Some((&rule_id, &new)), extra: json!({}) }, by)?;
+        if let Some(r) = self.db.rule(&rule_id) {
+            let added = by.event("rule.added").target("rule", &r.id).details(json!({ "rule": r, "from": a.id }));
+            self.db.record(&match bot {
+                Some(b) => added.bot(b),
+                None => added,
+            });
+        }
+        self.approval_closed(&done);
+        Ok(done)
     }
 
     /// Approves this call and, for the rest of the run it came from, every call of the
@@ -226,64 +248,54 @@ impl App {
         if a.run_scope.is_none() {
             return Err(DecideError::OnceOnly);
         }
-        let closed = || DecideError::Closed(self.db.approval(id).map(|a| a.status).unwrap_or_default());
         let offer = self.approval_waiters.lock().unwrap().get(id).and_then(|w| w.run.clone());
         let Some((run, Some(scope))) = offer else { return Err(DecideError::RunEnded) };
         if self.live_run(&a.bot_id).as_deref() != Some(run.as_str()) {
             return Err(DecideError::RunEnded);
         }
-        if !self.db.finish_approval_for_run(id, by.actor.kind.as_str(), note) {
-            return Err(closed());
-        }
-        // Granted before the hook wakes, so the Bot's next call already finds it.
         let covers = scope.covers_text();
-        let granted = self.add_run_grant(&a.bot_id, &run, RunGrant { approval_id: id.to_string(), scope });
-        let extra = json!({ "runId": run, "covers": covers, "granted": granted });
-        self.after_settle_with(id, "approved", by, note, None, extra).ok_or_else(closed)
+        let extra = json!({ "runId": run, "covers": covers, "granted": true });
+        let done = decisions::close(self, id, &Closing { status: "approved", scope: Some("run"), note, rule: None, extra }, by)?;
+        // Granted only once the decision has won, and before the hook wakes, so the Bot's
+        // next call already finds it.
+        self.add_run_grant(&a.bot_id, &run, RunGrant { approval_id: id.to_string(), scope });
+        self.approval_closed(&done);
+        Ok(done)
     }
 
-    /// Closes a pending approval once, wakes its waiting hook, logs it, and tells the clients.
-    pub fn settle(&self, id: &str, status: &str, by: &Who, note: Option<&str>, rule_id: Option<&str>) -> Option<Approval> {
-        if !self.db.finish_approval(id, status, by.actor.kind.as_str(), note, rule_id) {
-            return None;
-        }
-        self.after_settle(id, status, by, note, rule_id)
+    /// Closes a pending approval once (a timeout, a stop, a restart), through its card.
+    pub fn settle(&self, id: &str, status: &str, by: &Who, note: Option<&str>) -> Option<Approval> {
+        self.close(id, &Closing { status, scope: None, note, rule: None, extra: json!({}) }, by).ok()
     }
 
-    fn after_settle(&self, id: &str, status: &str, by: &Who, note: Option<&str>, rule_id: Option<&str>) -> Option<Approval> {
-        self.after_settle_with(id, status, by, note, rule_id, json!({}))
+    fn close(&self, id: &str, how: &Closing, by: &Who) -> Result<Approval, DecideError> {
+        let a = decisions::close(self, id, how, by)?;
+        self.approval_closed(&a);
+        Ok(a)
     }
 
-    /// `extra`'s fields go into the audit event's details.
-    fn after_settle_with(&self, id: &str, status: &str, by: &Who, note: Option<&str>, rule_id: Option<&str>, extra: Value) -> Option<Approval> {
-        if let Some(w) = self.approval_waiters.lock().unwrap().remove(id) {
-            let _ = w.tx.send(status == "approved");
+    /// After an approval's decision committed: wakes its waiting hook and tells the
+    /// legacy clients. Only the decision that won calls it.
+    pub fn approval_closed(&self, a: &Approval) {
+        if let Some(w) = self.approval_waiters.lock().unwrap().remove(&a.id) {
+            let _ = w.tx.send(a.status == "approved");
         }
-        let a = self.db.approval(id)?;
-        let mut details = json!({ "subject": a.subject, "class": a.class, "tool": a.tool, "note": note, "rule": rule_id });
-        if let Some(s) = &a.scope {
-            details["scope"] = json!(s);
-        }
-        if let (Some(d), Value::Object(x)) = (details.as_object_mut(), extra) {
-            d.extend(x);
-        }
-        self.db.record(&by.event(&format!("approval.{status}")).target("approval", id).bot(&a.bot_id).details(details));
-        self.push_approval(&a);
-        Some(a)
+        self.push_approval(a);
     }
 
     /// Cancels a Bot's pending approvals, e.g. when it is stopped or its run ends.
     pub fn cancel_approvals(&self, bot_id: &str, why: &str) {
         for a in self.db.approvals(Some("pending"), Some(bot_id), 1000) {
-            self.settle(&a.id, "cancelled", &Who::system("approvals"), Some(why), None);
+            self.settle(&a.id, "cancelled", &Who::system("approvals"), Some(why));
         }
     }
 
     /// After a restart nobody is waiting on old approvals: close them.
     pub fn expire_stale_approvals(&self) {
         for a in self.db.approvals(Some("pending"), None, 10_000) {
-            self.settle(&a.id, "expired", &Who::system("approvals"), Some("Server restarted"), None);
+            self.settle(&a.id, "expired", &Who::system("approvals"), Some("Server restarted"));
         }
+        decisions::sweep(self);
     }
 
     pub fn push_approval(&self, a: &Approval) {
