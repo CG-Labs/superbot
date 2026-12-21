@@ -126,10 +126,10 @@ fn guid(s: &str) -> bool {
 }
 
 impl Settings {
-    /// `M365_SOURCE_CLIENT_ID` turns the source on; `M365_SOURCE_CLIENT_SECRET` (or `_FILE`) is
-    /// then required. `M365_SOURCE_TENANT` is a tenant ID or `organizations` (the default).
+    /// `M365_SOURCE_CLIENT_ID` turns the source on; `M365_SOURCE_CLIENT_SECRET` is then
+    /// required, from `store`: the environment (or `_FILE`), then the secrets manager. `M365_SOURCE_TENANT` is a tenant ID or `organizations` (the default).
     /// `M365_SOURCE_REDIRECT_URI` defaults to the callback on `SSO_PUBLIC_URL`, else `PUBLIC_URL`.
-    pub fn from_vars(get: &dyn Fn(&str) -> Option<String>) -> Result<Option<Settings>, String> {
+    pub fn from_env(get: &dyn Fn(&str) -> Option<String>, store: &dyn crate::secrets::SecretStore) -> Result<Option<Settings>, String> {
         let var = |k: &str| get(k).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
         let Some(client_id) = var("M365_SOURCE_CLIENT_ID") else {
             if var("M365_SOURCE_CLIENT_SECRET").or_else(|| var("M365_SOURCE_CLIENT_SECRET_FILE")).is_some() {
@@ -137,11 +137,9 @@ impl Settings {
             }
             return Ok(None);
         };
-        let secret = match (var("M365_SOURCE_CLIENT_SECRET"), var("M365_SOURCE_CLIENT_SECRET_FILE")) {
-            (Some(_), Some(_)) => return Err("set M365_SOURCE_CLIENT_SECRET or M365_SOURCE_CLIENT_SECRET_FILE, not both".into()),
-            (Some(s), None) => s,
-            (None, Some(path)) => std::fs::read_to_string(&path).map_err(|e| format!("M365_SOURCE_CLIENT_SECRET_FILE: {e}"))?.trim().to_string(),
-            (None, None) => return Err("M365_SOURCE_CLIENT_ID is set, so M365_SOURCE_CLIENT_SECRET is needed too".into()),
+        let secret = match store.get("M365_SOURCE_CLIENT_SECRET").map_err(|e| format!("M365_SOURCE_CLIENT_SECRET: {e}"))? {
+            Some(s) => s.expose().trim().to_string(),
+            None => return Err("M365_SOURCE_CLIENT_ID is set, so M365_SOURCE_CLIENT_SECRET is needed too".into()),
         };
         if secret.is_empty() {
             return Err("M365_SOURCE_CLIENT_SECRET is empty".into());
@@ -505,7 +503,7 @@ impl M365 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::json;
 
@@ -649,8 +647,9 @@ mod tests {
     #[test]
     fn settings_need_a_secret_and_a_safe_redirect() {
         let parse = |pairs: &[(&str, &str)]| {
+            let env = crate::secrets::env::EnvStore::fixed(pairs);
             let pairs: Vec<(String, String)> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-            Settings::from_vars(&move |k| pairs.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()))
+            Settings::from_env(&move |k| pairs.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()), &env)
         };
         assert!(parse(&[]).unwrap().is_none(), "off by default");
         let s = parse(&[("M365_SOURCE_CLIENT_ID", "app"), ("M365_SOURCE_CLIENT_SECRET", "s"), ("SSO_PUBLIC_URL", "https://bots.example.com/")]).unwrap().unwrap();
@@ -666,5 +665,32 @@ mod tests {
         let t = "11111111-2222-3333-4444-555555555555";
         assert_eq!(parse(&[("M365_SOURCE_CLIENT_ID", "app"), ("M365_SOURCE_CLIENT_SECRET", "s"), ("PUBLIC_URL", "https://b.example.com"), ("M365_SOURCE_TENANT", t)]).unwrap().unwrap().tenant, t);
         assert!(parse(&[("M365_SOURCE_CLIENT_ID", "app"), ("M365_SOURCE_CLIENT_SECRET", "s"), ("M365_SOURCE_REDIRECT_URI", "https://b.example.com/elsewhere")]).is_err());
+    }
+
+    /// A secrets manager holding one secret, as Vault, Key Vault, Secret Manager or AWS would.
+    pub(crate) struct Vault(pub &'static str, pub &'static str);
+
+    impl crate::secrets::SecretStore for Vault {
+        fn kind(&self) -> &'static str {
+            "vault"
+        }
+        fn get(&self, name: &str) -> Result<Option<Secret>, crate::secrets::Error> {
+            Ok((name == self.0).then(|| Secret::new(self.1)))
+        }
+        fn names(&self) -> Result<Vec<String>, crate::secrets::Error> {
+            Ok(vec![self.0.into()])
+        }
+    }
+
+    #[test]
+    fn the_app_secret_can_live_in_the_secrets_manager() {
+        let vars = [("M365_SOURCE_CLIENT_ID", "app"), ("SSO_PUBLIC_URL", "https://bots.example.com")];
+        let get = |k: &str| vars.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string());
+        let env = crate::secrets::env::EnvStore::fixed(&vars);
+        let vault = Vault("M365_SOURCE_CLIENT_SECRET", "from-the-vault");
+        let store = crate::secrets::external::Layered(vec![&env, &vault]);
+        let s = Settings::from_env(&get, &store).unwrap().unwrap();
+        assert_eq!(s.client_secret.expose(), "from-the-vault");
+        assert!(Settings::from_env(&get, &env).is_err(), "and without it, still needed");
     }
 }

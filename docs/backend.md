@@ -578,7 +578,7 @@ Daily Briefing source ([ADR 0374](adr/0374-microsoft-365-inbox-source.md)): a pe
 Setting it up: register an app in Microsoft Entra (Accounts in any organizational directory, or your tenant only), add the delegated Microsoft Graph permission `Mail.Read` (never `Mail.ReadWrite` or `Mail.Send`: a grant with more is refused), add `https://<your-host>/api/sources/m365/callback` as a Web redirect URI, make a client secret, and set:
 
 - `M365_SOURCE_CLIENT_ID`: turns the source on
-- `M365_SOURCE_CLIENT_SECRET`, or `M365_SOURCE_CLIENT_SECRET_FILE`: botd's own, never passed to Bots or anything botd starts
+- `M365_SOURCE_CLIENT_SECRET`, or `M365_SOURCE_CLIENT_SECRET_FILE`, or the secrets manager `SECRETS_BACKEND` names: botd's own, never passed to Bots or anything botd starts
 - `M365_SOURCE_TENANT`: a tenant ID, or `organizations` (the default). Personal accounts are refused
 - `M365_SOURCE_REDIRECT_URI`: defaults to `{SSO_PUBLIC_URL or PUBLIC_URL}/api/sources/m365/callback`; must be `https` (or `http` on localhost)
 

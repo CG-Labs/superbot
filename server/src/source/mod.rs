@@ -312,6 +312,8 @@ enum Refusal {
     Upstream,
     Invalid(String),
     NotFound,
+    /// The person disconnected and connected again while a read named the old connection.
+    Switched,
     Internal,
 }
 
@@ -360,6 +362,7 @@ impl IntoResponse for Refusal {
             Refusal::Upstream => (StatusCode::BAD_GATEWAY, "source_error", "Microsoft 365 didn't answer as expected. Try again later.".into()),
             Refusal::Invalid(e) => (StatusCode::BAD_REQUEST, "invalid_request", e),
             Refusal::NotFound => (StatusCode::NOT_FOUND, "not_found", "Not found.".into()),
+            Refusal::Switched => (StatusCode::CONFLICT, "source_changed", "Your inbox was connected again while this was reading. Read again.".into()),
             Refusal::Internal => (StatusCode::INTERNAL_SERVER_ERROR, "internal", "Couldn't read or save the source.".into()),
         };
         no_store((status, Json(json!({ "code": code, "error": error }))).into_response())
@@ -746,8 +749,9 @@ async fn access(app: &App, m: &M365, user: &str, force: bool) -> Result<(Account
 }
 
 /// Runs `read` with the person's access token, once more with a refreshed one if Graph
-/// refuses the first.
-async fn reading<T, F, Fut>(app: &App, m: &M365, user: &str, read: F) -> Result<(Account, T), Refusal>
+/// refuses the first. With `pinned`, every call must use that connection: a message ID or
+/// page link from it means nothing to a newer one, so the read is `Switched` instead.
+async fn reading<T, F, Fut>(app: &App, m: &M365, user: &str, pinned: Option<&str>, read: F) -> Result<(Account, T), Refusal>
 where
     F: Fn(Secret) -> Fut,
     Fut: Future<Output = Result<T, Failure>>,
@@ -755,6 +759,9 @@ where
     let mut force = false;
     loop {
         let (a, token) = access(app, m, user, force).await?;
+        if pinned.is_some_and(|id| id != a.id) {
+            return Err(Refusal::Switched);
+        }
         match read(token).await {
             Err(Failure::Unauthorized) if !force => force = true,
             Err(f) => return Err(f.into()),
@@ -817,11 +824,16 @@ async fn messages(State(app): State<AppState>, Extension(caller): Extension<Call
             parsed.ok_or_else(|| Refusal::Invalid("cursor isn't one of yours for this window".into()))?
         }
     };
-    let (a, page) = reading(&app, &m, &user.id, |token| {
+    let pinned = next.is_some().then_some(current.id.as_str());
+    let (a, page) = reading(&app, &m, &user.id, pinned, |token| {
         let (m, next, seen) = (m.clone(), next.clone(), seen.clone());
         async move { m.list(token.expose(), window, limit as u32, next.as_deref(), seen).await }
     })
-    .await?;
+    .await
+    .map_err(|r| match r {
+        Refusal::Switched => Refusal::Invalid("cursor isn't one of yours for this window".into()),
+        r => r,
+    })?;
     let next = page.next.as_ref().map(|n| {
         let cursor = json!({ "next": n, "from": from, "to": to, "limit": limit, "seenAt": page.seen.at, "seenIds": page.seen.ids });
         seal_opaque("c1", &cursor_context(&user.id, &a.id), &cursor)
@@ -845,14 +857,14 @@ async fn message(State(app): State<AppState>, Extension(caller): Extension<Calle
     if current.id != account {
         return ok(gone);
     }
-    match reading(&app, &m, &user.id, |token| {
+    match reading(&app, &m, &user.id, Some(account), |token| {
         let (m, id) = (m.clone(), id.clone());
         async move { m.get(token.expose(), &id).await }
     })
     .await
     {
         Ok((a, msg)) => ok(json!({ "message": message_json(&user.id, &a.id, &msg), "ref": reference, "state": if msg.link.is_some() { "available" } else { "unavailable" }, "link": msg.link })),
-        Err(Refusal::NotFound) => ok(gone),
+        Err(Refusal::NotFound | Refusal::Switched) => ok(gone),
         Err(r) => Err(r),
     }
 }

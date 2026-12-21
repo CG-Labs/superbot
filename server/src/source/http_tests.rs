@@ -842,3 +842,67 @@ async fn a_message_graph_repeats_on_the_next_page_is_returned_once() {
     assert_eq!(unique.len(), ids.len(), "no message twice: {ids:?}");
     assert!(["m4", "m5"].iter().all(|m| ids.iter().any(|i| i == m)), "{ids:?}");
 }
+
+#[tokio::test]
+async fn an_old_ref_waiting_on_a_refresh_never_reads_through_a_new_connection() {
+    let p = pilot().await;
+    let (_, ana) = p.person("ana@example.com", Some(ANA), true).await;
+    p.fake.with(|s| s.expires_in = 0);
+    assert_eq!(p.connect(&ana, ANA, READ_ONLY).await.0, 200);
+    p.fake.deliver(ANA, "m1", T0 + MIN, "Kept from the old connection");
+    let (code, v) = p.read(&ana, &window(T0, T0 + 2 * MIN)).await;
+    assert_eq!(code, 200, "{v}");
+    let reference = v["messages"][0]["ref"].as_str().unwrap().to_string();
+
+    // One read refreshes and waits on Microsoft, holding the lock; the ref's read waits behind it.
+    let hold = p.fake.hold_next_token();
+    let (port, auth, q) = (p.port, ana.clone(), window(T0, T0 + MIN));
+    let first = tokio::spawn(async move { call(port, "GET", &format!("/api/sources/m365/messages?{q}"), &auth, "").await });
+    hold.entered.notified().await;
+    let (port, auth, r) = (p.port, ana.clone(), reference.clone());
+    let old_ref = tokio::spawn(async move { call(port, "GET", &format!("/api/sources/m365/messages/{r}"), &auth, "").await });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+    call(p.port, "DELETE", "/api/sources/m365", &ana, "").await;
+    p.fake.with(|s| s.expires_in = 3600);
+    assert_eq!(p.connect(&ana, ANA, READ_ONLY).await.0, 200);
+    hold.release.notify_one();
+    let _ = first.await.unwrap();
+    let (code, body) = old_ref.await.unwrap();
+    assert_eq!(code, 200, "{body}");
+    let v = parse(&body);
+    assert_eq!((v["state"].clone(), v["link"].clone()), (json!("unavailable"), Value::Null), "a ref from the old connection is gone: {v}");
+    assert!(v.get("message").is_none(), "{v}");
+}
+
+#[tokio::test]
+async fn an_old_cursor_waiting_on_a_refresh_never_continues_on_a_new_connection() {
+    let p = pilot().await;
+    let (_, ana) = p.person("ana@example.com", Some(ANA), true).await;
+    p.fake.with(|s| s.expires_in = 0);
+    assert_eq!(p.connect(&ana, ANA, READ_ONLY).await.0, 200);
+    for i in 1..=3 {
+        p.fake.deliver(ANA, &format!("m{i}"), T0 + i * MIN, "Mail");
+    }
+    let w = window(T0, T0 + 10 * MIN);
+    let (code, v) = p.read(&ana, &format!("{w}&limit=1")).await;
+    assert_eq!(code, 200, "{v}");
+    let cursor = v["nextCursor"].as_str().unwrap().to_string();
+
+    let hold = p.fake.hold_next_token();
+    let (port, auth, q) = (p.port, ana.clone(), window(T0, T0 + MIN));
+    let first = tokio::spawn(async move { call(port, "GET", &format!("/api/sources/m365/messages?{q}"), &auth, "").await });
+    hold.entered.notified().await;
+    let (port, auth, q) = (p.port, ana.clone(), format!("{w}&limit=1&cursor={cursor}"));
+    let old_page = tokio::spawn(async move { call(port, "GET", &format!("/api/sources/m365/messages?{q}"), &auth, "").await });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+    call(p.port, "DELETE", "/api/sources/m365", &ana, "").await;
+    p.fake.with(|s| s.expires_in = 3600);
+    assert_eq!(p.connect(&ana, ANA, READ_ONLY).await.0, 200);
+    hold.release.notify_one();
+    let _ = first.await.unwrap();
+    let (code, body) = old_page.await.unwrap();
+    assert_eq!(code, 400, "the old connection's page link isn't followed with the new one's token: {body}");
+    assert_eq!(parse(&body)["code"], "invalid_request");
+}

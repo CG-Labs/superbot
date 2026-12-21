@@ -908,7 +908,7 @@ async fn main() {
     }
     let _ = app.notifier.set(Arc::new(notifier));
     // The Daily Briefing's source (ADR 0374): the reader's own Microsoft 365 inbox, read only.
-    match source::m365::Settings::from_vars(&|k| std::env::var(k).ok()) {
+    match source::m365::Settings::from_env(&|k| std::env::var(k).ok(), &startup_store) {
         Ok(Some(s)) => {
             secrets::redact::register(s.client_secret.expose());
             let transport = source::m365::Reqwest::new().unwrap_or_else(|e| exit(format!("Microsoft 365 source: {e}")));

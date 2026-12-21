@@ -99,7 +99,7 @@ pub fn check(var: &dyn Fn(&str) -> String, names: &[String], process: &dyn Secre
     r.judge(
         "Microsoft 365 source",
         true,
-        crate::source::m365::Settings::from_vars(&|k| Some(var(k))).and_then(|s| s.map_or(Ok(()), |_| crate::source::m365::Reqwest::new().map(|_| ()))),
+        crate::source::m365::Settings::from_env(&|k| Some(var(k)), store).and_then(|s| s.map_or(Ok(()), |_| crate::source::m365::Reqwest::new().map(|_| ()))),
     );
     let signups = r.judge("Sign-ups", true, signups::Signups::from_env(store, &var("SIGNUPS"), &var("TURNSTILE_SITE_KEY")));
     r.judge("Accounts", true, passwords::Accounts::from_env(var));
@@ -433,6 +433,24 @@ mod tests {
             let out = lines(&r);
             assert!(out.last().unwrap().starts_with(&format!("botd wouldn't start with these settings: {starts}")), "{out:?}");
         }
+    }
+
+    #[test]
+    fn the_microsoft_365_secret_is_found_in_the_secrets_manager_as_at_start() {
+        let dir = temp("m365-vault");
+        let data = dir.join("data").display().to_string();
+        let work = dir.join("workspace").display().to_string();
+        let all = [("DATA_DIR", data.as_str()), ("WORKSPACE_DIR", &work), ("AUTH_PASSWORD", "settings-check-pw"), ("M365_SOURCE_CLIENT_ID", "app"), ("SSO_PUBLIC_URL", "https://bots.example.com")];
+        let var = |k: &str| all.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string()).unwrap_or_default();
+        let names: Vec<String> = all.iter().map(|(k, _)| k.to_string()).collect();
+        let env = EnvStore::fixed(&all);
+        let vault = crate::source::m365::tests::Vault("M365_SOURCE_CLIENT_SECRET", "from-the-vault");
+        let store = crate::secrets::external::Layered(vec![&env, &vault]);
+        let r = check(&var, &names, &env, &store, &dir.join("bin"));
+        assert_eq!(verdict(&r, "Microsoft 365 source"), &Verdict::Ok, "{r:?}");
+        let without = check(&var, &names, &env, &env, &dir.join("bin"));
+        assert!(matches!(verdict(&without, "Microsoft 365 source"), Verdict::Refused(_)), "{without:?}");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
