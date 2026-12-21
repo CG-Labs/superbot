@@ -39,6 +39,8 @@ struct Fake {
     busy: Mutex<Option<u64>>,
     /// Every refresh is refused: the grant is gone.
     revoked: AtomicBool,
+    /// Runs once, during the next inbox read: whatever changes while Microsoft answers.
+    during_read: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 fn reply(status: u16, body: Value) -> Result<HttpResponse, String> {
@@ -79,6 +81,12 @@ impl Fake {
 impl Transport for Fake {
     fn send(&self, req: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, String>> {
         self.requests.lock().unwrap().push((req.method.to_string(), req.url.clone()));
+        if req.url.starts_with("https://graph.microsoft.com/") {
+            let during = self.during_read.lock().unwrap().take();
+            if let Some(f) = during {
+                f();
+            }
+        }
         let res = self.answer(&req);
         Box::pin(async move { res })
     }
@@ -553,4 +561,133 @@ async fn people_only_ever_see_their_own_briefing_and_erasure_removes_it() {
     assert!(deliveries(&w.app, &ana.id).is_empty());
     assert!(left(&thread_id(&bo.id)) > 0);
     assert_eq!(deliveries(&w.app, &bo.id).len(), 1);
+}
+
+/// Ana on a botd with no router, her inbox connected and her first briefing delivered.
+async fn briefed(app: &Arc<App>, fake: &Arc<Fake>, inbox: Vec<Value>) -> String {
+    install_on(app, fake);
+    let ana = app.db.create_user(None, Some("ana@example.com"), "Ana", crate::rbac::Role::Member).unwrap().id;
+    join_pilot(app, &ana);
+    source::connect_for_test(app, &ana, "at-ana", "rt-ana", crate::db::now() + DAY);
+    fake.inboxes.lock().unwrap().insert("at-ana".into(), inbox);
+    assert_eq!(DailyBriefing.brief(app.clone(), occurrence("occ_ana", &ana, 1)).await, Outcome::Delivered);
+    ana
+}
+
+/// A `message.send` in Ana's briefing thread at `at`, queued with no worker started.
+fn queue(app: &App, user: &str, n: u32, text: &str, at: i64) {
+    let body = json!({ "protocolVersion": "1.0", "commandId": format!("cmd_queued_{n:04}"), "kind": "message.send", "threadId": thread_id(user), "draftRev": (n - 1).to_string(), "text": text });
+    let scope = log::Scope::new(app.protocol.server_id(&app.db), user).unwrap();
+    let a = app.db.with_conn(|c| log::submit(c, &scope, &body, at, |ctx| chat::send(ctx, "1.0", &body))).unwrap();
+    assert_eq!(a.status, 200, "{}", a.body);
+}
+
+/// Each Run in Ana's briefing thread: its question, its state, and the answer it posted.
+fn answered(app: &App, user: &str) -> Vec<(String, String, Option<String>)> {
+    app.db
+        .with_conn(|c| {
+            let mut s = c.prepare(
+                "SELECT q.text, r.state, (SELECT a.text FROM protocol_chat_messages a WHERE a.run_id = r.id)
+                 FROM protocol_chat_runs r JOIN protocol_chat_messages q ON q.id = r.message_id WHERE r.thread_id = ? ORDER BY q.text",
+            )?;
+            s.query_map([thread_id(user)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_follow_up_claimed_before_a_restart_is_answered_after_it() {
+    let dir = crate::db::temp_path("briefing");
+    let fake = Arc::new(Fake::default());
+    let first = crate::runner::test_app_in(dir.clone());
+    let ana = briefed(&first, &fake, vec![mail("m-1", due() - HOUR, "Budget review", "Bo", "Numbers.", Some(LINK))]).await;
+    queue(&first, &ana, 1, "Anything about the budget?", crate::db::now());
+    // A worker claimed it, then botd stopped before Microsoft answered.
+    let run: String = first.db.with_conn(|c| c.query_row("SELECT id FROM protocol_chat_runs WHERE thread_id = ?", [thread_id(&ana)], |r| r.get(0))).unwrap();
+    let server = first.protocol.server_id(&first.db).to_string();
+    first.db.with_conn(|c| chat::commit(c, &server, &thread_id(&ana), crate::db::now(), vec![Op::Run { id: run, state: RunState::Running, waiting_reason: None }])).unwrap();
+    drop(first);
+
+    let second = crate::runner::test_app_in(dir);
+    install_on(&second, &fake);
+    resume(second.clone());
+    let got = until("the claimed follow-up's answer", async || answered(&second, &ana).into_iter().find(|a| a.2.is_some())).await;
+    assert_eq!(got.1, "succeeded");
+    assert!(got.2.unwrap().contains("Budget review"));
+    assert_eq!(answered(&second, &ana).len(), 1, "answered once");
+}
+
+#[tokio::test]
+async fn questions_sent_in_the_same_millisecond_each_get_their_own_answer() {
+    let app = crate::runner::test_app();
+    let fake = Arc::new(Fake::default());
+    let t = due();
+    let ana = briefed(&app, &fake, vec![mail("m-1", t - 3 * HOUR, "Budget review", "Bo", "Numbers.", Some(LINK)), mail("m-2", t - HOUR, "Lunch plans", "Cy", "Noon?", Some(LINK))]).await;
+    let at = crate::db::now();
+    queue(&app, &ana, 1, "Anything about the budget?", at);
+    queue(&app, &ana, 2, "Anything about lunch?", at);
+    answer_queued(&app, &ana).await.unwrap();
+    let got = answered(&app, &ana);
+    assert_eq!(got.len(), 2);
+    let to = |q: &str| got.iter().find(|a| a.0 == q).and_then(|a| a.2.clone()).unwrap();
+    let (budget, lunch) = (to("Anything about the budget?"), to("Anything about lunch?"));
+    assert!(budget.contains("Budget review") && !budget.contains("Lunch plans"), "{budget}");
+    assert!(lunch.contains("Lunch plans") && !lunch.contains("Budget review"), "{lunch}");
+}
+
+#[tokio::test]
+async fn erasure_during_the_read_leaves_nothing_behind() {
+    let app = crate::runner::test_app();
+    let fake = Arc::new(Fake::default());
+    install_on(&app, &fake);
+    let ana = app.db.create_user(None, Some("ana@example.com"), "Ana", crate::rbac::Role::Member).unwrap().id;
+    join_pilot(&app, &ana);
+    source::connect_for_test(&app, &ana, "at-ana", "rt-ana", crate::db::now() + DAY);
+    fake.inboxes.lock().unwrap().insert("at-ana".into(), vec![mail("m-1", due() - HOUR, "Hello", "Bo", "Hi", Some(LINK))]);
+    let (a, u) = (app.clone(), ana.clone());
+    *fake.during_read.lock().unwrap() = Some(Box::new(move || {
+        a.db.erase_user(&u, "erased-ana", None, &[]).unwrap();
+    }));
+
+    assert_eq!(brief(&app, &occurrence("occ_ana", &ana, 1)).await, Outcome::Skip { reason: "workflow_disabled".into() });
+    let left: i64 = app
+        .db
+        .with_conn(|c| {
+            c.query_row(
+                "SELECT (SELECT count(*) FROM protocol_chat_threads WHERE id = ?1) + (SELECT count(*) FROM protocol_chat_members WHERE account_id = ?2)
+                 + (SELECT count(*) FROM protocol_chat_messages WHERE thread_id = ?1) + (SELECT count(*) FROM protocol_events WHERE account_id = ?2)",
+                params![thread_id(&ana), ana],
+                |r| r.get(0),
+            )
+        })
+        .unwrap();
+    assert_eq!(left, 0, "no thread, membership, message or log entry for an erased person");
+    assert!(deliveries(&app, &ana).is_empty());
+}
+
+#[tokio::test]
+async fn access_turned_off_during_a_follow_up_read_withholds_the_answer() {
+    let w = world().await;
+    let ana = reader(&w, "ana", vec![mail("m-1", due() - HOUR, "Budget review", "Bo", "Numbers.", Some(LINK))]).await;
+    assert_eq!(brief(&w.app, &occurrence("occ_1", &ana.id, 1)).await, Outcome::Delivered);
+    let app = w.app.clone();
+    *w.fake.during_read.lock().unwrap() = Some(Box::new(move || set_flag(&app, false)));
+    send(&w, &ana, 1, "Anything about the budget?").await;
+    let a = answers(&w, &ana, 1).await;
+    let text = a[0]["text"].as_str().unwrap();
+    assert!(text.contains("turned off") && !text.contains("Budget review"), "{text}");
+    assert!(a[0].get("citations").is_none(), "{}", a[0]);
+    let runs: Vec<String> = snapshot(w.port, &ana.auth).await["runs"].as_array().unwrap().iter().map(|r| r["state"].as_str().unwrap().to_string()).collect();
+    assert_eq!(runs, ["failed"]);
+}
+
+#[tokio::test]
+async fn a_subject_that_grows_when_defanged_still_delivers() {
+    let w = world().await;
+    let colons = ":".repeat(500);
+    let ana = reader(&w, "ana", vec![mail("m-1", due() - HOUR, &colons, "Bo", "Hi", Some(LINK))]).await;
+    assert_eq!(brief(&w.app, &occurrence("occ_1", &ana.id, 1)).await, Outcome::Delivered);
+    let m = &thread_messages(&w, &ana).await[0];
+    let label = m["citations"][0]["label"].as_str().unwrap();
+    assert!(label.chars().count() <= 500 && label.starts_with("[:]"), "{label}");
 }
