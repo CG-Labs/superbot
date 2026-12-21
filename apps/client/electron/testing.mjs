@@ -1,0 +1,113 @@
+// Test stand-ins for the desktop sign-in (ADR 0372): an OS credential store, a botd that
+// speaks the R4 session exchange (ADR 0367), and a system browser. Not shipped.
+import crypto from "node:crypto";
+import http from "node:http";
+
+const MAGIC = Buffer.from("FAKEOS1:");
+
+/** safeStorage with a per-instance key, so ciphertext is opaque and another "user" can't read it. */
+export function fakeSafeStorage({ available = true, backend = "gnome_libsecret", reencrypt = false } = {}) {
+  const key = crypto.randomBytes(32);
+  const xor = (buf) => Buffer.from(buf.map((b, i) => b ^ key[i % key.length]));
+  return {
+    calls: 0,
+    isAsyncEncryptionAvailable: async () => available,
+    getSelectedStorageBackend: () => backend,
+    async encryptStringAsync(text) {
+      this.calls++;
+      return Buffer.concat([MAGIC, xor(Buffer.from(text, "utf8"))]);
+    },
+    async decryptStringAsync(blob) {
+      this.calls++;
+      if (!blob.subarray(0, MAGIC.length).equals(MAGIC)) throw new Error("not ours");
+      return { result: xor(blob.subarray(MAGIC.length)).toString("utf8"), shouldReEncrypt: reencrypt };
+    },
+  };
+}
+
+const sha256url = (s) => crypto.createHash("sha256").update(s, "ascii").digest("base64url");
+
+/**
+ * A botd with only the session exchange: `/api/auth/session/start` checks what a Windows
+ * client must send and sends the browser to the redirect with a one-use `sbh_` code;
+ * `/api/auth/session/exchange` trades it once, checking verifier, client, redirect and state;
+ * `DELETE /api/auth/session` records the revoked token.
+ */
+export async function standInBotd({ user = { id: "u_alice", email: "alice@example.com", name: "Alice" }, tokenPrefix = "sbs_" } = {}) {
+  const codes = new Map();
+  const seen = { starts: [], exchanges: [], revoked: [], issued: [] };
+  const server = http.createServer(async (req, res) => {
+    const u = new URL(req.url, "http://x");
+    const send = (status, body, headers = {}) => {
+      res.writeHead(status, { "Content-Type": "application/json", ...headers });
+      res.end(body === undefined ? "" : JSON.stringify(body));
+    };
+    if (req.method === "GET" && u.pathname === "/api/auth/session/start") {
+      const q = Object.fromEntries(u.searchParams);
+      seen.starts.push(q);
+      const okRedirect = /^http:\/\/127\.0\.0\.1:\d+\/superbot\/auth$/.test(q.redirect_uri ?? "");
+      if (q.client !== "windows" || q.code_challenge_method !== "S256" || !okRedirect || !/^[A-Za-z0-9_-]{43}$/.test(q.code_challenge ?? "") || !/^[A-Za-z0-9_-]{22,128}$/.test(q.state ?? "")) {
+        return send(400, { code: "invalid_request", error: "bad start" });
+      }
+      const code = `sbh_${crypto.randomBytes(32).toString("hex")}`;
+      codes.set(code, { challenge: q.code_challenge, redirect: q.redirect_uri, state: q.state, client: q.client });
+      const to = new URL(q.redirect_uri);
+      to.searchParams.set("code", code);
+      to.searchParams.set("state", q.state);
+      return send(303, undefined, { Location: to.href });
+    }
+    if (req.method === "POST" && u.pathname === "/api/auth/session/exchange") {
+      let raw = "";
+      for await (const chunk of req) raw += chunk;
+      const body = JSON.parse(raw);
+      seen.exchanges.push(body);
+      const bound = codes.get(body.code);
+      codes.delete(body.code);
+      if (!bound || sha256url(body.codeVerifier) !== bound.challenge || body.redirectUri !== bound.redirect || body.state !== bound.state || body.client !== bound.client) {
+        return send(401, { code: "unauthorized", error: "That sign-in expired or was already used. Sign in again." });
+      }
+      const token = `${tokenPrefix}${crypto.randomBytes(32).toString("hex")}`;
+      seen.issued.push(token);
+      const session = { id: `s_${seen.issued.length}`, userId: user.id, kind: "token", expiresAt: Date.now() + 3600_000, endsAt: Date.now() + 3600_000 };
+      return send(200, { user, session, token, client: "windows" });
+    }
+    if (req.method === "DELETE" && u.pathname === "/api/auth/session") {
+      seen.revoked.push((req.headers.authorization ?? "").replace(/^Bearer /, ""));
+      return send(200, { ok: true });
+    }
+    send(404, { error: "not found" });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const url = `http://127.0.0.1:${server.address().port}`;
+  return { url, seen, codes, close: () =>
+      new Promise((r) => {
+        server.close(r);
+        server.closeAllConnections();
+      }),
+  };
+}
+
+/**
+ * The system browser: follows botd's redirect to the loopback callback. `before` may hit
+ * the callback first (a forged or stray request); every answer is kept in `hits`.
+ */
+export function standInBrowser({ before } = {}) {
+  const hits = [];
+  const visit = async (url) => {
+    const start = await fetch(url, { redirect: "manual" });
+    const location = start.headers.get("location");
+    hits.push({ url, status: start.status, location });
+    if (!location) return;
+    if (before) await before(location, hits);
+    const cb = await fetch(location);
+    hits.push({ url: location, status: cb.status, body: await cb.text(), headers: Object.fromEntries(cb.headers) });
+  };
+  let last = Promise.resolve();
+  return {
+    hits,
+    open: (url) => {
+      last = visit(url).catch((e) => hits.push({ url, error: String(e) }));
+    },
+    done: () => last,
+  };
+}

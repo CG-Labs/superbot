@@ -2,6 +2,7 @@
 // rules run under plain `node --test`; desktop.mjs applies them to the real app.
 import fs from "node:fs";
 import path from "node:path";
+import { parseAccount, parseSignIn } from "./sessions.mjs";
 
 /** The app is served from this privileged scheme rather than file://, so it has one origin. */
 export const APP_SCHEME = "app";
@@ -45,6 +46,14 @@ export function windowOptions(preload) {
 export const IPC = Object.freeze({
   appInfo: "superbot:app-info",
   openExternal: "superbot:open-external",
+  sessionStatus: "superbot:session-status",
+  signIn: "superbot:session-sign-in",
+  cancelSignIn: "superbot:session-cancel",
+  switchAccount: "superbot:session-switch",
+  lockSession: "superbot:session-lock",
+  unlockSession: "superbot:session-unlock",
+  signOut: "superbot:session-sign-out",
+  purgeSessions: "superbot:session-purge",
 });
 
 export const MAX_URL_LENGTH = 2048;
@@ -83,9 +92,27 @@ export function isTrustedSender(event, isAppContents) {
   return isAppUrl(frame.url);
 }
 
-/** Each channel parses its arguments; anything else is refused before it runs. */
-export function ipcHandlers({ appInfo, openExternal }) {
+const noArgs = (args) => (args.length === 0 ? [] : null);
+const oneArg = (check) => (args) => {
+  if (args.length !== 1) return null;
+  const v = check(args[0]);
+  return v ? [v] : null;
+};
+
+/**
+ * Each channel parses its arguments; anything else is refused before it runs. The session
+ * calls (ADR 0372) answer with status views only; no channel returns a token.
+ */
+export function ipcHandlers({ appInfo, openExternal, session }) {
   return {
+    [IPC.sessionStatus]: { parse: noArgs, run: () => session.status() },
+    [IPC.signIn]: { parse: oneArg(parseSignIn), run: (request) => session.signIn(request) },
+    [IPC.cancelSignIn]: { parse: noArgs, run: () => session.cancelSignIn() },
+    [IPC.switchAccount]: { parse: oneArg(parseAccount), run: (account) => session.switchAccount(account) },
+    [IPC.lockSession]: { parse: noArgs, run: () => session.lock() },
+    [IPC.unlockSession]: { parse: noArgs, run: () => session.unlock() },
+    [IPC.signOut]: { parse: oneArg(parseAccount), run: (account) => session.signOut(account) },
+    [IPC.purgeSessions]: { parse: noArgs, run: () => session.purge() },
     [IPC.appInfo]: {
       parse: (args) => (args.length === 0 ? [] : null),
       run: () => appInfo(),
