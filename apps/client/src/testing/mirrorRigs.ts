@@ -23,8 +23,18 @@ export interface Req {
   via?: "header" | "query";
   /** What a POST carried, as botd reads it (the main process adds `protocolVersion` on Windows). */
   body?: unknown;
-  /** Browser only: the request's headers. */
+  /** The web only: every request header, as sent. */
   headers?: Record<string, string>;
+  /** The web only: what `fetch` was told about cookies and origins. */
+  credentials?: string;
+  mode?: string;
+}
+
+/** Thrown by a handler: the request never reached botd, or its answer never came back. */
+export class NetworkDown extends Error {
+  constructor() {
+    super("connection refused");
+  }
 }
 
 export type Answer = { status: number; body?: unknown } | "stream";
@@ -90,6 +100,8 @@ export interface Rig {
   readonly requests: Req[];
   /** Every stream botd opened, latest last. */
   readonly lines: Line[];
+  /** Windows only: every call the page made across the bridge, with its payload, in order. */
+  readonly ipc?: [string, unknown][];
   handle(fn: Handler): void;
   /** The session's client, for requests the mirror doesn't make itself. */
   client(): ProtocolClient | null;
@@ -99,6 +111,8 @@ export interface Rig {
   switchAccount(accountId: string): Promise<void>;
   lock(): void;
   unlock(): void;
+  /** The web only: the CSRF token of the cookie session botd holds now. */
+  csrfToken?(): string | null;
   /** Windows only: a lifecycle update from the main process, generation unchanged unless given. */
   lifecycle?(next: Partial<ProtocolLifecycle>): void;
   dispose(): void;
@@ -159,9 +173,17 @@ async function electronRig(opts: RigOptions): Promise<Rig> {
   let handler: Handler = noAnswer;
   let n = 0;
 
+  const ipc: [string, unknown][] = [];
   const answer = async (generation: number, req: Req, subscriptionId?: string): Promise<TransportAnswer> => {
     requests.push(req);
-    const a = await handler(req);
+    let a: Answer;
+    try {
+      a = await handler(req);
+    } catch (e) {
+      // The main process names a failure with a fixed code, never botd's or the network's words.
+      if (e instanceof NetworkDown) return { kind: "error", generation, code: "network", message: "Couldn't reach the Server." };
+      throw e;
+    }
     if (a === "stream") {
       if (!subscriptionId) throw new Error(`a stream for ${req.path}`);
       const sink = {
@@ -182,14 +204,33 @@ async function electronRig(opts: RigOptions): Promise<Rig> {
     reply: (id) => `/api/v1/replies/${id}`,
     command: (id) => `/api/v1/commands/${id}`,
   };
+  // Each call is recorded as the main process would receive it: a structured-clone copy.
+  const sent = <T>(name: string, r: T): T => {
+    const copy = JSON.parse(JSON.stringify(r)) as T;
+    ipc.push([name, copy]);
+    return copy;
+  };
   const bridge: DesktopProtocolBridge = {
     protocolState: async () => lifecycle,
-    protocolDiscover: (r) => answer(r.generation, { method: "GET", path: "/api/protocol" }),
-    protocolGet: (r) => answer(r.generation, { method: "GET", path: paths[r.resource](r.id) }),
-    protocolCommand: (r) => answer(r.generation, { method: "POST", path: "/api/v1/commands", body: { protocolVersion: "1.0", ...r.command } }),
-    protocolChallenge: (r) => answer(r.generation, { method: "POST", path: `/api/v1/cards/${r.cardId}/challenges`, body: { protocolVersion: "1.0", ...r.request } }),
-    protocolSubscribe: (r) => answer(r.generation, { method: "GET", path: "/api/v1/events", cursor: r.cursor }, r.subscriptionId),
-    protocolUnsubscribe: async ({ subscriptionId }) => {
+    protocolDiscover: (r) => answer(sent("protocolDiscover", r).generation, { method: "GET", path: "/api/protocol" }),
+    protocolGet: (raw) => {
+      const r = sent("protocolGet", raw);
+      return answer(r.generation, { method: "GET", path: paths[r.resource](r.id) });
+    },
+    protocolCommand: (raw) => {
+      const r = sent("protocolCommand", raw);
+      return answer(r.generation, { method: "POST", path: "/api/v1/commands", body: { protocolVersion: "1.0", ...r.command } });
+    },
+    protocolChallenge: (raw) => {
+      const r = sent("protocolChallenge", raw);
+      return answer(r.generation, { method: "POST", path: `/api/v1/cards/${r.cardId}/challenges`, body: { protocolVersion: "1.0", ...r.request } });
+    },
+    protocolSubscribe: (raw) => {
+      const r = sent("protocolSubscribe", raw);
+      return answer(r.generation, { method: "GET", path: "/api/v1/events", cursor: r.cursor }, r.subscriptionId);
+    },
+    protocolUnsubscribe: async (raw) => {
+      const { subscriptionId } = sent("protocolUnsubscribe", raw);
       const line = subscribed.get(subscriptionId);
       if (line) line.closed = true;
     },
@@ -214,6 +255,7 @@ async function electronRig(opts: RigOptions): Promise<Rig> {
     sync,
     requests,
     lines,
+    ipc,
     handle: (fn) => (handler = fn),
     client: () => dp.client(),
     events: async (cursor, via) => {
@@ -256,12 +298,19 @@ async function browserRig(opts: RigOptions): Promise<Rig> {
       }
       return jar.signedIn ? respond(200, reply()) : respond(404, { code: "not_found", error: "This request has no session." });
     }
-    const req: Req =
-      u.pathname === "/api/v1/events"
-        ? eventsReq(init.method, path, init.headers)
-        : { method: init.method, path, headers: { ...init.headers }, ...(typeof init.body === "string" ? { body: JSON.parse(init.body) } : {}) };
+    const req: Req = u.pathname === "/api/v1/events" ? eventsReq(init.method, path, init.headers) : { method: init.method, path };
+    req.headers = { ...init.headers };
+    req.credentials = init.credentials;
+    req.mode = init.mode;
+    if (typeof init.body === "string") req.body = JSON.parse(init.body);
     requests.push(req);
-    const a = await handler(req);
+    let a: Answer;
+    try {
+      a = await handler(req);
+    } catch (e) {
+      if (e instanceof NetworkDown) throw new TypeError("Failed to fetch");
+      throw e;
+    }
     if (a === "stream") {
       const line = new Line(req);
       lines.push(line);
@@ -287,6 +336,7 @@ async function browserRig(opts: RigOptions): Promise<Rig> {
     lines,
     handle: (fn) => (handler = fn),
     client: () => (session.state.status === "signed_in" ? session.client : null),
+    csrfToken: () => (jar.signedIn ? reply().csrfToken : null),
     events: (cursor, via) => session.events({ cursor, via }),
     signOut: async () => {
       await session.signOut();
