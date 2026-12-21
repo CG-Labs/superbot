@@ -1,109 +1,11 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { startDesktop } from "./desktop.mjs";
-import { fakeSafeStorage, standInBotd, standInBrowser } from "./testing.mjs";
+import { fakeElectron, standInBotd, standInBrowser } from "./testing.mjs";
 import { APP_ENTRY, APP_SCHEME, IPC, SECURE_WEB_PREFERENCES } from "./security.mjs";
 import { PROTOCOL_VERSION, PUSH } from "./transport.mjs";
-
-/** Just enough of Electron to watch what the app asks of it. */
-function fakeElectron({ fetch = async () => assert.fail("no network"), openExternal, primary = true } = {}) {
-  const userData = fs.mkdtempSync(path.join(os.tmpdir(), "superbot-desktop-"));
-  const calls = [];
-  const appListeners = {};
-  const windows = [];
-  const handlers = new Map();
-  let ready = false;
-  let protocolHandler;
-  let nextId = 1;
-
-  class BrowserWindow {
-    constructor(options) {
-      this.options = options;
-      this.listeners = {};
-      this.webContents = {
-        id: nextId++,
-        sent: [],
-        send(channel, payload) {
-          this.sent.push([channel, payload]);
-        },
-        isDestroyed: () => false,
-        once: () => {},
-      };
-      windows.push(this);
-    }
-    on(name, fn) {
-      this.listeners[name] = fn;
-    }
-    isMinimized() {
-      return this.minimized === true;
-    }
-    restore() {
-      this.minimized = false;
-    }
-    focus() {
-      this.focused = true;
-    }
-    loadURL(url) {
-      this.loaded = url;
-      return Promise.resolve();
-    }
-    static getAllWindows() {
-      return windows;
-    }
-  }
-
-  const electron = {
-    app: {
-      enableSandbox: () => {
-        assert.equal(ready, false, "the sandbox is forced before the app is ready");
-        calls.push("enableSandbox");
-      },
-      on: (name, fn) => (appListeners[name] = fn),
-      whenReady: () => {
-        ready = true;
-        return Promise.resolve();
-      },
-      quit: () => calls.push("quit"),
-      requestSingleInstanceLock: () => {
-        calls.push("singleInstance");
-        return primary;
-      },
-      getName: () => "SuperBot",
-      getPath: (name) => {
-        assert.equal(name, "userData");
-        return userData;
-      },
-      getVersion: () => "1.2.3",
-    },
-    BrowserWindow,
-    ipcMain: {
-      handle: (channel, fn) => handlers.set(channel, fn),
-      on: () => assert.fail("no fire-and-forget channels"),
-    },
-    net: { fetch: async (url, init) => (String(url).startsWith("file:") ? { fetched: url } : fetch(url, init)) },
-    protocol: {
-      registerSchemesAsPrivileged: (schemes) => {
-        assert.equal(ready, false, "schemes are registered before the app is ready");
-        calls.push(["schemes", schemes]);
-      },
-      handle: (scheme, fn) => {
-        assert.equal(scheme, APP_SCHEME);
-        protocolHandler = fn;
-      },
-    },
-    safeStorage: fakeSafeStorage(),
-    shell: {
-      openExternal: async (url) => {
-        calls.push(["openExternal", url]);
-        await openExternal?.(url);
-      },
-    },
-  };
-  return { electron, calls, appListeners, windows, handlers, userData, protocol: () => protocolHandler };
-}
 
 async function start(platform = "win32", options) {
   const fake = fakeElectron(options);
