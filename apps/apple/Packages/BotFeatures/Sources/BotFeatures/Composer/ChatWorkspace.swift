@@ -31,6 +31,8 @@ public final class ChatWorkspace {
     @ObservationIgnored private var followers: [Partition: [Task<Void, Never>]] = [:]
     @ObservationIgnored private var windows: [UUID: Partition] = [:]
     @ObservationIgnored private var composers: [ComposerKey: ComposerModel] = [:]
+    @ObservationIgnored private var requests: [UUID: (id: Int, task: Task<Void, Never>)] = [:]
+    @ObservationIgnored private var requestCount = 0
 
     public init(hub: MirrorHub, connections: ConnectionBoard) {
         self.hub = hub
@@ -41,24 +43,13 @@ public final class ChatWorkspace {
 
     /// Shows `partition` in `window`, or nothing.
     public func show(_ partition: Partition?, in window: UUID) async {
-        let previous = windows[window]
-        guard previous != partition else { return }
-        guard let partition else { return await close(window) }
-        if let previous { await flush(previous) }
-        windows[window] = partition
-        // Attaching moves the window off `previous`, whose engine stops if no window is left.
-        let sync = await hub.attach(window, to: partition)
-        if let previous { forgetIfHidden(previous) }
-        await follow(partition, sync: sync)
+        await request(partition, in: window)
     }
 
     /// The window closed: it stops showing anything, and its partition stops syncing once no
     /// window shows it. What's unsynced stays stored.
     public func close(_ window: UUID) async {
-        guard let partition = windows.removeValue(forKey: window) else { return }
-        await flush(partition)
-        await hub.detach(window)
-        forgetIfHidden(partition)
+        await request(nil, in: window)
     }
 
     // MARK: Reading
@@ -121,6 +112,46 @@ public final class ChatWorkspace {
     }
 
     // MARK: Internals
+
+    /// A window's requests run one at a time, in order, and one that a newer request replaced
+    /// stops at its next step. SwiftUI cancelling the task that asked doesn't stop a request,
+    /// so without this one that waited on a save could finish after a newer one and attach
+    /// the window to a partition it no longer selects.
+    private func request(_ partition: Partition?, in window: UUID) async {
+        requestCount += 1
+        let id = requestCount
+        let previous = requests[window]?.task
+        let task = Task { [weak self] in
+            await previous?.value
+            guard let self, self.isLatest(id, in: window) else { return }
+            await self.switchTo(partition, in: window, request: id)
+        }
+        requests[window] = (id, task)
+        await task.value
+        if isLatest(id, in: window) { requests[window] = nil }
+    }
+
+    private func isLatest(_ request: Int, in window: UUID) -> Bool {
+        requests[window]?.id == request
+    }
+
+    private func switchTo(_ partition: Partition?, in window: UUID, request: Int) async {
+        let previous = windows[window]
+        guard previous != partition else { return }
+        if let previous { await flush(previous) }
+        guard isLatest(request, in: window) else { return }
+        if let partition {
+            windows[window] = partition
+            // Attaching moves the window off `previous`, whose engine stops if no window is left.
+            let sync = await hub.attach(window, to: partition)
+            if let previous { forgetIfHidden(previous) }
+            await follow(partition, sync: sync)
+        } else if let previous {
+            windows[window] = nil
+            await hub.detach(window)
+            forgetIfHidden(previous)
+        }
+    }
 
     private func flush(_ partition: Partition) async {
         for model in composers.values where model.partition == partition { await model.flush() }

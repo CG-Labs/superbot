@@ -23,6 +23,36 @@ private final class UnwritablePersistence: MirrorPersistence, @unchecked Sendabl
     func remove(_ scope: MirrorScope) throws {}
 }
 
+/// Records whose writes wait for the test once held, as on a slow disk.
+private final class HeldWrites: MirrorPersistence, @unchecked Sendable {
+    private let inner = InMemoryMirrorPersistence()
+    private let lock = NSLock()
+    private var holding = false
+    private var waiting = false
+    private let gate = DispatchSemaphore(value: 0)
+
+    var isWaiting: Bool { lock.withLock { waiting } }
+
+    func hold() { lock.withLock { holding = true } }
+
+    func release() {
+        lock.withLock { holding = false }
+        gate.signal()
+    }
+
+    func read(_ partition: Partition) throws -> Data? { try inner.read(partition) }
+
+    func write(_ record: Data, for partition: Partition) throws {
+        if lock.withLock({ holding }) {
+            lock.withLock { waiting = true }
+            _ = gate.wait(timeout: .now() + 5)
+        }
+        try inner.write(record, for: partition)
+    }
+
+    func remove(_ scope: MirrorScope) throws { try inner.remove(scope) }
+}
+
 /// Connections hang until `failing`, then fail with a required update.
 private final class Switchboard: @unchecked Sendable {
     private let lock = NSLock()
@@ -67,6 +97,33 @@ private func decode<T: Decodable>(_ type: T.Type, _ json: [String: Any]) throws 
         await eventually("the window shows the new connection's phase") {
             workspace.connections.phase(for: world.ada) == .frozen(.updateRequired(Switchboard.update))
         }
+    }
+
+    /// Switching to one Account waits for the last one's save; a switch to another meanwhile
+    /// wins, however the two finish.
+    @Test func anOlderAccountSwitchNeverFinishesLast() async throws {
+        let world = AlertWorld()
+        let disk = HeldWrites()
+        let hub = hub(outbox: disk)
+        let workspace = ChatWorkspace(hub: hub, connections: ConnectionBoard())
+        let window = UUID()
+        await workspace.show(world.ada, in: window)
+        let composer = try #require(await workspace.composer(for: "thr_1", on: world.ada))
+        disk.hold()
+        composer.type("Not stored yet")
+        await eventually("the edit is being stored") { disk.isWaiting }
+
+        let toBob = Task { await workspace.show(world.bob, in: window) }
+        try await Task.sleep(for: .milliseconds(30))
+        let toLab = Task { await workspace.show(world.labAda, in: window) }
+        try await Task.sleep(for: .milliseconds(30))
+        disk.release()
+        await toBob.value
+        await toLab.value
+
+        #expect(await hub.sync(for: world.labAda) != nil, "the window shows the Account picked last")
+        #expect(await hub.sync(for: world.bob) == nil, "and nothing keeps the one picked before it")
+        #expect(await workspace.composer(for: "thr_1", on: world.labAda) != nil)
     }
 
     @Test func typingThatCantBeStoredStaysOnScreen() async throws {
