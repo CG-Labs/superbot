@@ -169,6 +169,7 @@ final class FakeBotd: @unchecked Sendable {
     private var offline: Set<String> = []
     private var held: [String: [String]] = [:]
     private var challengeHooks: [String: [@Sendable () async -> Void]] = [:]
+    private var commandHooks: [String: [@Sendable () async -> Void]] = [:]
     private var losing: Set<String> = []
     private var dropping: Set<String> = []
     private var lookupsFail: Set<String> = []
@@ -243,6 +244,11 @@ final class FakeBotd: @unchecked Sendable {
     /// Runs `hook` after the device's next challenge is issued and before it's answered.
     func onNextChallenge(from device: String, _ hook: @escaping @Sendable () async -> Void) {
         lock.withLock { challengeHooks[device, default: []].append(hook) }
+    }
+
+    /// Runs `hook` after the device's next command is decided and before it's answered.
+    func onNextCommand(from device: String, _ hook: @escaping @Sendable () async -> Void) {
+        lock.withLock { commandHooks[device, default: []].append(hook) }
     }
 
     /// The device's next command is handled, then its answer is lost.
@@ -333,7 +339,10 @@ final class FakeBotd: @unchecked Sendable {
         }
         if request.method == .post && path == "/api/v1/commands" {
             if lock.withLock({ dropping.remove(device) != nil }) { throw LostConnection() }
-            return try decide(object ?? [:], body: sorted ?? "", device)
+            let answer = try decide(object ?? [:], body: sorted ?? "", device)
+            let hook = lock.withLock { commandHooks[device]?.isEmpty == false ? commandHooks[device]?.removeFirst() : nil }
+            if let hook { await hook() }
+            return answer
         }
         if request.method == .get && path.hasPrefix("/api/v1/commands/") {
             if lock.withLock({ lookupsFail.contains(device) }) { throw LostConnection() }
@@ -514,6 +523,8 @@ final class ReviewDevice: Sendable {
     let manager: SessionManager
     let desk: ReviewDesk
     let clock: ReviewClock
+    let connect: @Sendable () -> BotClient
+    private let commands: CommandIDs
 
     var partition: Partition { botd.partition }
 
@@ -524,6 +535,7 @@ final class ReviewDevice: Sendable {
         let transport = botd.transport(for: name)
         let endpoint = try ServerEndpoint("https://srv-home.example")
         let connect: @Sendable () -> BotClient = { BotClient(endpoint: endpoint, transport: transport) }
+        self.connect = connect
         store = MirrorStore(persistence: InMemoryMirrorPersistence())
         hub = MirrorHub(
             store: store, policy: RetryPolicy(base: .milliseconds(5), maximum: .milliseconds(20), jitter: 1...1)
@@ -532,10 +544,20 @@ final class ReviewDevice: Sendable {
         await MirrorSessions.followLock(of: manager, hub: hub)
         let (hub, partition) = (hub, botd.partition)
         let commands = CommandIDs(device: name)
+        self.commands = commands
         desk = ReviewDesk(
             partition: partition, store: store, lock: manager,
             isLive: { [weak hub] in await hub?.sync(for: partition)?.allowsActions ?? false },
-            now: { clock.now }, commandID: { commands.next() }, connector: { connect() })
+            now: { clock.now }, commandID: { commands.next() }, backoff: { _ in .milliseconds(10) },
+            connector: { connect() })
+    }
+
+    /// Another desk on this device whose liveness check is `isLive`.
+    func desk(isLive: @escaping ReviewDesk.Liveness) -> ReviewDesk {
+        let (clock, commands, connect) = (clock, commands, connect)
+        return ReviewDesk(
+            partition: partition, store: store, lock: manager, isLive: isLive, now: { clock.now },
+            commandID: { commands.next() }, backoff: { _ in .milliseconds(10) }, connector: { connect() })
     }
 
     /// Opens a window on the partition and waits until it's live.

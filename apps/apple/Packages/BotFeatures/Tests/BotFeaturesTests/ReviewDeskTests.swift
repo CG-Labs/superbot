@@ -100,6 +100,26 @@ import Testing
         #expect(botd.decides(from: "ios").isEmpty)
     }
 
+    /// The lock is checked after every other wait: a lock and unlock while the desk checks the
+    /// stream is still live discards the challenge too.
+    @Test func aBriefLockAndUnlockAfterTheChallengeStillDiscardsIt() async throws {
+        let (botd, phone) = try await world()
+        let checks = Counter()
+        let desk = phone.desk { [weak phone] in
+            guard let phone else { return false }
+            if checks.next() == 2 {
+                await phone.lock()
+                try? await phone.unlock()
+            }
+            return await phone.isLive()
+        }
+        let decision = try await desk.decide("approve", on: try await phone.review("card_rpt"))
+        #expect(checks.value == 2, "checked before and after the challenge")
+        #expect(decision == .failed(.locked, rev: "6"))
+        #expect(botd.challenges(from: "ios").count == 1)
+        #expect(botd.decides(from: "ios").isEmpty, "chl_ios_1 is never used")
+    }
+
     // MARK: Offline
 
     @Test func anOfflineDeviceRefusesAndQueuesNothing() async throws {
@@ -241,6 +261,34 @@ import Testing
         #expect(botd.decides(from: "ios").count == 1, "never sent twice")
     }
 
+    /// A failed lookup tries again by itself, with backoff, while the stream stays live: the
+    /// card never stays on Checking.
+    @Test func aFailedLookupTriesAgainUntilBotdAnswers() async throws {
+        let (botd, phone) = try await world()
+        botd.loseNextAnswer(to: "ios")
+        botd.setLookupsFail("ios", true)
+        let desk = phone.desk
+        let decision = try await desk.decide("approve", on: try await phone.review("card_rpt"))
+        #expect(decision == .unconfirmed(option: "approve", rev: "6", commandID: "cmd_ios_decide_01"))
+        try await until("looked up again") { botd.requests(from: "ios", "GET", "/api/v1/commands/").count >= 3 }
+        #expect(await desk.current["card_rpt"] == decision, "unconfirmed while botd can't answer")
+
+        botd.setLookupsFail("ios", false)
+        try await until("botd's answer arrives") {
+            await desk.current["card_rpt"] == .decided(option: "approve", rev: "7", decisionID: "dec_1")
+        }
+        let lookups = botd.requests(from: "ios", "GET", "/api/v1/commands/").count
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(botd.requests(from: "ios", "GET", "/api/v1/commands/").count == lookups, "no lookups once settled")
+        #expect(botd.decides(from: "ios").count == 1, "never sent twice")
+    }
+
+    @Test func lookupsBackOffToThirtySeconds() {
+        let delays = (0..<8).map(ReviewDesk.lookupBackoff)
+        #expect(delays == [1, 2, 4, 8, 16, 30, 30, 30].map { .seconds($0) })
+        #expect(ReviewDesk.lookupBackoff(.max) == .seconds(30))
+    }
+
     @Test func aDecisionBotdNeverReceivedCanBeReviewedAgain() async throws {
         let (botd, phone) = try await world()
         botd.dropNextCommand(from: "ios")
@@ -257,4 +305,47 @@ import Testing
         let ids = botd.decides(from: "ios").compactMap(\.body).map { $0.contains("cmd_ios_decide_02") }
         #expect(ids == [false, true], "a new review gets a new command ID and a new challenge")
     }
+
+    // MARK: Signing out
+
+    @Test func signingOutDuringTheChallengeSendsNothingAndRemembersNothing() async throws {
+        let (botd, phone) = try await world()
+        let desk = phone.desk
+        botd.onNextChallenge(from: "ios") { await desk.forget() }
+        _ = try await desk.decide("approve", on: try await phone.review("card_rpt"))
+        #expect(botd.decides(from: "ios").isEmpty)
+        #expect(await desk.current.isEmpty)
+    }
+
+    @Test func anAnswerArrivingAfterSigningOutIsDropped() async throws {
+        let (botd, phone) = try await world()
+        let desk = phone.desk
+        botd.onNextCommand(from: "ios") { await desk.forget() }
+        _ = try await desk.decide("approve", on: try await phone.review("card_rpt"))
+        #expect(botd.decides(from: "ios").count == 1)
+        #expect(await desk.current.isEmpty, "the late answer doesn't bring the decision back")
+    }
+
+    @Test func aLookupArrivingAfterSigningOutIsDropped() async throws {
+        let (botd, phone) = try await world()
+        let desk = phone.desk
+        botd.loseNextAnswer(to: "ios")
+        botd.setLookupsFail("ios", true)
+        _ = try await desk.decide("approve", on: try await phone.review("card_rpt"))
+        await desk.forget()
+        botd.setLookupsFail("ios", false)
+        let lookups = botd.requests(from: "ios", "GET", "/api/v1/commands/").count
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(botd.requests(from: "ios", "GET", "/api/v1/commands/").count == lookups, "nothing more is looked up")
+        await desk.confirmPending()
+        #expect(await desk.current.isEmpty)
+    }
+}
+
+/// Counts calls across tasks.
+final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var value: Int { lock.withLock { count } }
+    func next() -> Int { lock.withLock { count += 1; return count } }
 }
