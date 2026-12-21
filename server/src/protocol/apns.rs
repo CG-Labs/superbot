@@ -132,8 +132,9 @@ pub async fn delete(State(app): State<AppState>, Extension(c): Extension<Caller>
         Ok((_, s)) => s,
         Err(r) => return r,
     };
-    if mine(&app, s).is_some()
-        && let Some(d) = app.db.delete_session_push_device(&s.id)
+    // By ID and token in one statement, so an Expo device that replaced it meanwhile stays.
+    if let Some(d) = mine(&app, s)
+        && app.db.delete_push_device_with(&d.id, &crate::users::hash(&d.token))
     {
         app.db.record(&by.event("push.unregistered").target("push_device", &d.id).details(json!({ "provider": d.provider, "platform": d.platform, "reason": "user" })));
     }
