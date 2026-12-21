@@ -54,6 +54,19 @@ fn invisible(c: char) -> bool {
 /// `s` on one line: invisible and control characters gone, whitespace collapsed, at most
 /// `max` characters (an ellipsis marks a cut).
 fn one_line(s: &str, max: usize) -> String {
+    clip(flat(s), max)
+}
+
+/// At most `max` characters of `s`, an ellipsis marking a cut.
+fn clip(mut s: String, max: usize) -> String {
+    if s.chars().count() > max {
+        s = s.chars().take(max.saturating_sub(1)).collect::<String>().trim_end().to_string();
+        s.push('…');
+    }
+    s
+}
+
+fn flat(s: &str) -> String {
     let mut out = String::new();
     let mut space = false;
     for c in s.chars().filter(|c| !invisible(*c)) {
@@ -66,10 +79,6 @@ fn one_line(s: &str, max: usize) -> String {
             space = false;
         }
         out.push(c);
-    }
-    if out.chars().count() > max {
-        out = out.chars().take(max.saturating_sub(1)).collect::<String>().trim_end().to_string();
-        out.push('…');
     }
     out
 }
@@ -90,9 +99,10 @@ fn defang(word: &str) -> String {
     word.replace(':', "[:]").replace('.', "[.]").replace('@', "[@]")
 }
 
-/// Untrusted text as inert, plain data: one line, defanged, nothing escaped.
+/// Untrusted text as inert, plain data: one line, defanged, nothing escaped, at most `max`
+/// characters once defanged (a citation's label has a hard limit).
 pub fn plain(s: &str, max: usize) -> String {
-    one_line(s, max).split(' ').map(|w| if linkish(w) { defang(w) } else { w.to_string() }).collect::<Vec<_>>().join(" ")
+    clip(flat(s).split(' ').map(|w| if linkish(w) { defang(w) } else { w.to_string() }).collect::<Vec<_>>().join(" "), max)
 }
 
 /// Untrusted text as inert Markdown: [`plain`], with every character Markdown or HTML
@@ -193,6 +203,11 @@ fn items(text: &mut String, citations: &mut Vec<Value>, messages: &[&Cited], tz:
     0
 }
 
+/// When the last message read arrived: messages are read oldest first.
+fn last_read(messages: &[Cited], cov: Coverage) -> i64 {
+    messages.last().map(|c| c.message.received_at).unwrap_or(cov.from)
+}
+
 fn coverage_line(cov: Coverage, tz: Tz, zone_name: &str, n: usize) -> String {
     format!("Covers your Microsoft 365 inbox from {} to {} ({zone_name}): {}.", when(tz, cov.from), when(tz, cov.to), count(n))
 }
@@ -203,11 +218,10 @@ pub fn briefing(messages: &[Cited], cov: Coverage, zone_name: &str) -> Composed 
     let tz = zone(zone_name);
     let mut text = format!("**Daily Briefing · {}**\n\n{}", local(tz, cov.to, "%a %-d %b %Y"), coverage_line(cov, tz, zone_name, messages.len()));
     if cov.truncated {
-        let last = messages.last().map(|c| c.message.received_at).unwrap_or(cov.from);
         text.push_str(&format!(
             "\nOnly the first {} were read: messages received after {} aren't in this briefing.",
             count(messages.len()),
-            when(tz, last)
+            when(tz, last_read(messages, cov))
         ));
     }
     let mut citations = Vec::new();
@@ -274,10 +288,18 @@ pub fn answer(question: &str, messages: &[Cited], cov: Coverage, zone_name: &str
         text.push_str("I can only read your inbox here: I can't send, reply, forward, move, delete or change anything, or act for you.\n\n");
     }
     text.push_str(&coverage_line(cov, tz, zone_name, messages.len()));
+    if cov.truncated {
+        text.push_str(&format!(
+            "\nOnly the first {} were read, so messages received after {} weren't searched.",
+            count(messages.len()),
+            when(tz, last_read(messages, cov))
+        ));
+    }
     let found = search(question, messages);
     let mut citations = Vec::new();
     if found.is_empty() {
-        text.push_str("\n\nNothing in that window matches. Ask about a sender, a subject or a word in a message.");
+        let scope = if cov.truncated { "the messages read" } else { "that window" };
+        text.push_str(&format!("\n\nNothing in {scope} matches. Ask about a sender, a subject or a word in a message."));
     } else {
         text.push_str(&format!("\n\nMost relevant ({}):", found.len()));
         items(&mut text, &mut citations, &found, tz);
@@ -316,6 +338,42 @@ mod tests {
         ] {
             assert_eq!(link(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_label_fits_once_defanged() {
+        for s in [":".repeat(400), "a:b ".repeat(300), "x.example ".repeat(300)] {
+            let p = plain(&s, LABEL);
+            assert!(p.chars().count() <= LABEL, "{} chars", p.chars().count());
+            assert!(!p.contains("x.example"), "{p}");
+        }
+    }
+
+    fn cited(id: &str, at: i64, subject: &str) -> Cited {
+        let message = m365::Message {
+            id: id.into(),
+            received_at: at,
+            subject: subject.into(),
+            from_name: Some("Ana".into()),
+            from_address: None,
+            preview: String::new(),
+            link: None,
+            internet_message_id: None,
+            conversation_id: None,
+        };
+        Cited { message, reference: String::new() }
+    }
+
+    #[test]
+    fn a_partial_read_says_what_wasnt_searched() {
+        let t = 1_766_300_000_000;
+        let read = [cited("m-1", t, "Lunch"), cited("m-2", t + 60_000, "Standup")];
+        let full = answer("Anything about the budget?", &read, Coverage { from: t - 1000, to: t + 3_600_000, truncated: false }, "UTC");
+        assert!(full.text.contains("Nothing in that window matches") && !full.text.contains("weren't searched"), "{}", full.text);
+        let partial = answer("Anything about the budget?", &read, Coverage { from: t - 1000, to: t + 3_600_000, truncated: true }, "UTC");
+        assert!(partial.text.contains("Only the first 2 messages were read, so messages received after "), "{}", partial.text);
+        assert!(partial.text.contains("weren't searched") && partial.text.contains("Nothing in the messages read matches"), "{}", partial.text);
+        assert!(!partial.text.contains("Nothing in that window"), "{}", partial.text);
     }
 
     #[test]
