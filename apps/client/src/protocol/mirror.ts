@@ -66,10 +66,18 @@ export interface MirrorState {
   readonly runs: ReadonlyMap<string, Run>;
   readonly steps: ReadonlyMap<string, Step>;
   readonly previews: ReadonlyMap<string, Preview>;
-  /** The highest closed generation of each reply: its deltas, and older openings, are fenced off. */
+  /** Each closed reply, with the generation it closed at: nothing of it streams again. */
   readonly fenced: ReadonlyMap<string, number>;
-  /** Open cards, and those that closed while this mirror held them. */
-  readonly cards: ReadonlyMap<string, Card>;
+  /** Every card seen, open or closed. */
+  readonly cards: ReadonlyMap<string, Card | ClosedCard>;
+}
+
+/** A card that closed before this mirror held it: only its outcome is known, and older copies stay out. */
+export interface ClosedCard {
+  id: string;
+  state: "closed";
+  rev: string;
+  resolution: NonNullable<Card["resolution"]>;
 }
 
 const NO_UNREAD: UnreadCounts = { total: 0, threads: [], bots: [] };
@@ -190,15 +198,15 @@ function upsertMessage(e: Edit, m: Message): void {
 }
 
 function openReply(e: Edit, p: Omit<Preview, "bytes" | "broken"> & { bytes?: number }): void {
-  if ((e.get("fenced").get(p.replyId) ?? 0) >= p.generation) return;
+  if (e.get("fenced").has(p.replyId)) return;
   const held = e.get("previews").get(p.replyId);
   if (held && held.generation >= p.generation) return;
   e.map("previews").set(p.replyId, { ...p, bytes: p.bytes ?? utf8(p.text).length, broken: false });
 }
 
+/** A closed reply is fenced for good, whatever generation a later record names. */
 function closeReply(e: Edit, replyId: string, generation: number): void {
-  const held = e.get("previews").get(replyId);
-  if (held && held.generation <= generation) e.map("previews").delete(replyId);
+  if (e.get("previews").has(replyId)) e.map("previews").delete(replyId);
   if ((e.get("fenced").get(replyId) ?? 0) < generation) e.map("fenced").set(replyId, generation);
 }
 
@@ -254,8 +262,8 @@ function applyChange(e: Edit, ch: Change): void {
       return;
     case "card.closed": {
       const have = e.get("cards").get(ch.cardId);
-      // A card this window never held has nothing to close.
-      if (have && compareCounters(ch.rev, have.rev) > 0) e.map("cards").set(ch.cardId, { ...have, state: "closed", rev: ch.rev, resolution: ch.resolution });
+      if (have && compareCounters(ch.rev, have.rev) <= 0) return;
+      e.map("cards").set(ch.cardId, have ? { ...have, state: "closed", rev: ch.rev, resolution: ch.resolution } : { id: ch.cardId, state: "closed", rev: ch.rev, resolution: ch.resolution });
       return;
     }
     case "capabilities.changed":
@@ -345,7 +353,7 @@ export type DeltaOutcome = "appended" | "duplicate" | "broken" | "ignored";
 export function applyDelta(state: MirrorState, d: ReplyDelta): [MirrorState, DeltaOutcome] {
   if (state.stale) return [state, "ignored"];
   const p = state.previews.get(d.replyId);
-  if (!p || p.broken || d.generation !== p.generation || (state.fenced.get(d.replyId) ?? 0) >= d.generation) return [state, "ignored"];
+  if (!p || p.broken || d.generation !== p.generation || state.fenced.has(d.replyId)) return [state, "ignored"];
   const bytes = utf8(d.text);
   const previews = new Map(state.previews);
   if (d.threadId === p.threadId && d.runId === p.runId) {
@@ -373,7 +381,7 @@ export function applyReplyState(state: MirrorState, raw: unknown): MirrorState {
     closeReply(e, r.id, r.generation);
     return e.done();
   }
-  if ((state.fenced.get(r.id) ?? 0) >= r.generation) return state;
+  if (state.fenced.has(r.id)) return state;
   const held = state.previews.get(r.id);
   if (held && (r.generation < held.generation || (r.generation === held.generation && !held.broken && bytes < held.bytes))) return state;
   e.map("previews").set(r.id, { replyId: r.id, runId: r.runId, threadId: r.threadId, generation: r.generation, text: r.text, bytes, broken: false });

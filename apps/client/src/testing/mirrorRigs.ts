@@ -95,6 +95,8 @@ export interface Rig {
   switchAccount(accountId: string): Promise<void>;
   lock(): void;
   unlock(): void;
+  /** Windows only: a lifecycle update from the main process, generation unchanged unless given. */
+  lifecycle?(next: Partial<ProtocolLifecycle>): void;
   dispose(): void;
 }
 
@@ -105,6 +107,15 @@ export interface RigOptions {
   tabSync?: TabSync | null;
   /** Browser only: starts signed out. */
   signedOut?: boolean;
+  /** Browser only: the cookie jar, shared by tabs of one browser. */
+  jar?: Jar;
+}
+
+/** Whose session the browser's cookie holds. */
+export interface Jar {
+  account: string;
+  signedIn: boolean;
+  sessions: number;
 }
 
 const noAnswer: Handler = (req) => {
@@ -210,6 +221,7 @@ async function electronRig(opts: RigOptions): Promise<Rig> {
     switchAccount: async (accountId) => set({ generation: lifecycle.generation + 1, active: active(accountId) }),
     lock: () => set({ generation: lifecycle.generation + 1, locked: true }),
     unlock: () => set({ generation: lifecycle.generation + 1, locked: false }),
+    lifecycle: set,
     dispose: () => {
       sync.dispose();
       dp.stop();
@@ -221,14 +233,13 @@ async function browserRig(opts: RigOptions): Promise<Rig> {
   const requests: Req[] = [];
   const lines: Line[] = [];
   let handler: Handler = noAnswer;
-  let account = opts.accountId ?? "acct_ana";
-  let sessions = 0;
-  let signedIn = !opts.signedOut;
+  const shared = !!opts.jar;
+  const jar: Jar = opts.jar ?? { account: opts.accountId ?? "acct_ana", signedIn: false, sessions: 0 };
   const reply = () => ({
-    user: { id: account, name: null, email: null, role: "member" },
-    session: { id: `ses_${sessions}`, userId: account, kind: "cookie", endsAt: null },
+    user: { id: jar.account, name: null, email: null, role: "member" },
+    session: { id: `ses_${jar.sessions}`, userId: jar.account, kind: "cookie", endsAt: null },
     transport: "cookie",
-    csrfToken: `csrf_${account}_${sessions}`.padEnd(43, "x").slice(0, 43),
+    csrfToken: `csrf_${jar.account}_${jar.sessions}`.padEnd(43, "x").slice(0, 43),
   });
   const fetchImpl: BrowserFetch = async (url, init) => {
     const u = new URL(url);
@@ -236,10 +247,10 @@ async function browserRig(opts: RigOptions): Promise<Rig> {
     if (init.signal?.aborted) throw Object.assign(new Error("aborted"), { name: "AbortError" });
     if (u.pathname === "/api/auth/session") {
       if (init.method === "DELETE") {
-        signedIn = false;
+        jar.signedIn = false;
         return respond(200, { ok: true });
       }
-      return signedIn ? respond(200, reply()) : respond(404, { code: "not_found", error: "This request has no session." });
+      return jar.signedIn ? respond(200, reply()) : respond(404, { code: "not_found", error: "This request has no session." });
     }
     const req = u.pathname === "/api/v1/events" ? eventsReq(init.method, path, init.headers) : { method: init.method, path };
     requests.push(req);
@@ -254,11 +265,14 @@ async function browserRig(opts: RigOptions): Promise<Rig> {
   const session = new BrowserSession({ baseUrl: ORIGIN, pageOrigin: ORIGIN, fetch: fetchImpl, sync: opts.tabSync ?? null });
   const sync = new MirrorSync(browserMirrorTransport(session), opts.sync);
   const signIn = async () => {
-    sessions++;
-    signedIn = true;
+    jar.sessions++;
+    jar.signedIn = true;
     await session.refresh();
   };
-  if (signedIn) await signIn();
+  if (shared ? jar.signedIn : !opts.signedOut) {
+    if (shared) await session.refresh();
+    else await signIn();
+  }
   return {
     mode: "browser",
     sync,
@@ -271,7 +285,7 @@ async function browserRig(opts: RigOptions): Promise<Rig> {
       await session.signOut();
     },
     switchAccount: async (accountId) => {
-      account = accountId;
+      jar.account = accountId;
       await signIn();
     },
     lock: () => sync.lock(),

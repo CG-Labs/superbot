@@ -19,6 +19,8 @@ export interface MirrorTransport {
   onSessionChange(fn: () => void): () => void;
   /** Lets the platform sign the cursor out as part of its own teardown. */
   track?(cursor: StreamCursor): () => void;
+  /** The platform's own lock (Windows Hello), as opposed to being signed out. */
+  locked?(): boolean;
 }
 
 /** Windows: the main process owns the session; every new generation is a new session. */
@@ -45,6 +47,7 @@ export function desktopMirrorTransport(dp: DesktopProtocol): MirrorTransport {
       };
     },
     track: (cursor) => dp.track(cursor),
+    locked: () => dp.state?.locked ?? false,
   };
 }
 
@@ -162,7 +165,7 @@ export class MirrorSync {
   get view(): MirrorView {
     const c = this.cursor.state;
     const base = { updateRequired: c.updateRequired, update: c.update, error: this.error };
-    if (this.locked) return { ...base, status: "locked", canAct: false };
+    if (this.locked || this.transport.locked?.()) return { ...base, status: "locked", canAct: false };
     if (!this.transport.client()) return { ...base, status: "signed_out", canAct: false };
     const status: MirrorStatus = c.updateRequired
       ? "update_required"

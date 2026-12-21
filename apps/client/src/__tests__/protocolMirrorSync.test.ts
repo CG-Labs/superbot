@@ -1,0 +1,359 @@
+// The mirror's sync loop (ADR 0383) over both platform transports: snapshot then stream, resume
+// from the last applied commit after a drop, rebuild from a snapshot after a gap, and an empty
+// mirror the moment the session locks, switches account or signs out, here or in another tab.
+import type { MirrorState } from "../protocol/mirror";
+import type { MirrorView } from "../protocol/mirrorSync";
+import { TabSync } from "../protocol/tabSync";
+import { ChannelHub, OLDER } from "../testing/browserFakes";
+import { makeRig, MODES, settle, type Answer, type Jar, type Req, type Rig, type RigOptions } from "../testing/mirrorRigs";
+
+type Json = Record<string, unknown>;
+
+const immediately = { sleep: async () => {}, random: () => 0.5 };
+
+const cursorOf = (epoch: string, seq: number) => `c_${epoch}_${seq}`;
+
+const message = (id: string, seq: number, text: string, threadId = "th_1"): Json => ({
+  id,
+  threadId,
+  botId: "bot_1",
+  seq: String(seq),
+  rev: "1",
+  role: "bot",
+  state: "final",
+  text,
+  createdAt: 1797724800000 + seq,
+});
+
+function snap(head: number, opts: { epoch?: string; account?: string; messages?: Json[]; replies?: Json[] } = {}): Json {
+  const epoch = opts.epoch ?? "ep_1";
+  return {
+    protocolVersion: "1.0",
+    scope: { serverId: "srv_rig", accountId: opts.account ?? "acct_ana" },
+    epoch,
+    head: String(head),
+    cursor: cursorOf(epoch, head),
+    generatedAt: 1797724800000 + head,
+    capabilities: { revision: "1", workflows: [] },
+    bots: [],
+    arrangement: { rev: "1", order: [], pins: [] },
+    threads: [],
+    messages: opts.messages ?? [message("msg_1", head, `${opts.account ?? "acct_ana"} at ${head}`)],
+    history: [],
+    drafts: [],
+    readMarkers: [],
+    unread: { total: 0, threads: [], bots: [] },
+    runs: [],
+    steps: [],
+    replies: opts.replies ?? [],
+    cards: [],
+  };
+}
+
+const commit = (seq: number, changes: Json[] = [], epoch = "ep_1"): Json => ({
+  event: "commit",
+  id: cursorOf(epoch, seq),
+  data: { epoch, seq: String(seq), prev: String(seq - 1), at: 1797724800000 + seq, changes },
+});
+const created = (seq: number, text: string) => commit(seq, [{ kind: "message.created", message: message(`msg_${seq}`, seq, text) }]);
+const caughtUp = (seq: number, epoch = "ep_1"): Json => ({ event: "caught_up", data: { epoch, seq: String(seq) } });
+
+function wire(records: Json[]): Uint8Array {
+  return new TextEncoder().encode(records.map((r) => `event: ${r.event}\n${r.id ? `id: ${r.id}\n` : ""}data: ${JSON.stringify(r.data)}\n\n`).join(""));
+}
+
+async function push(rig: Rig, ...records: Json[]) {
+  const line = rig.lines.at(-1)!;
+  expect(line.closed).toBe(false);
+  line.push(wire(records));
+  await settle();
+}
+
+/** A botd whose snapshot is whatever the test last set, and which opens every stream. */
+function serve(rig: Rig, first: Json, extra: (req: Req) => Answer | Promise<Answer> | undefined = () => undefined) {
+  const botd = { snapshot: first };
+  rig.handle(async (req) => {
+    const custom = await extra(req);
+    if (custom) return custom;
+    if (req.path === "/api/v1/snapshot") return { status: 200, body: botd.snapshot };
+    if (req.path.startsWith("/api/v1/events")) return "stream";
+    throw new Error(`unexpected ${req.method} ${req.path}`);
+  });
+  return botd;
+}
+
+const routes = (rig: Rig) => rig.requests.map((r) => (r.cursor ? `events ${r.cursor}` : `${r.method} ${r.path}`));
+const texts = (s: MirrorState) => [...s.messages.values()].flat().map((m) => m.text);
+
+async function live(mode: (typeof MODES)[number], opts: RigOptions = {}) {
+  const rig = await makeRig(mode, { ...opts, sync: { ...immediately, ...opts.sync } });
+  const botd = serve(rig, snap(40));
+  rig.sync.start();
+  await settle();
+  await push(rig, created(41, "Two meetings."), caughtUp(41));
+  return { rig, botd };
+}
+
+const rigs: Rig[] = [];
+afterEach(() => {
+  for (const r of rigs.splice(0)) r.dispose();
+});
+const track = <T extends { rig: Rig }>(x: T) => {
+  rigs.push(x.rig);
+  return x;
+};
+
+for (const mode of MODES) {
+  describe(`the mirror sync loop, ${mode} (ADR 0383)`, () => {
+    it("takes a snapshot, streams from its cursor and goes live", async () => {
+      const { rig } = track(await live(mode));
+      expect(routes(rig)).toEqual(["GET /api/v1/snapshot", "events c_ep_1_40"]);
+      expect(rig.sync.state).toMatchObject({ seq: "41", cursor: "c_ep_1_41", stale: false });
+      expect(texts(rig.sync.state)).toEqual(["acct_ana at 40", "Two meetings."]);
+      expect(rig.sync.view).toMatchObject({ status: "live", canAct: true });
+    });
+
+    it("resumes from the last applied commit after a drop, keeping what it holds", async () => {
+      const { rig } = track(await live(mode));
+      rig.lines.at(-1)!.end("fail");
+      await settle();
+      expect(routes(rig)).toEqual(["GET /api/v1/snapshot", "events c_ep_1_40", "events c_ep_1_41"]);
+      expect(rig.sync.view.status).toBe("replaying");
+      expect(texts(rig.sync.state)).toContain("Two meetings.");
+      await push(rig, created(42, "And a call."), caughtUp(42));
+      expect(rig.sync.state.seq).toBe("42");
+      expect(rig.sync.view.status).toBe("live");
+    });
+
+    it("ignores repeats and rebuilds from a fresh snapshot at a gap", async () => {
+      const { rig, botd } = track(await live(mode));
+      await push(rig, created(41, "Two meetings."));
+      expect(rig.sync.state.seq).toBe("41");
+      botd.snapshot = snap(43);
+      await push(rig, created(43, "Out of order."));
+      expect(routes(rig).slice(2)).toEqual(["GET /api/v1/snapshot", "events c_ep_1_43"]);
+      expect(rig.sync.state).toMatchObject({ seq: "43", stale: false });
+      expect(texts(rig.sync.state)).toEqual(["acct_ana at 43"]);
+    });
+
+    it("rebuilds when botd refuses the cursor, or resets the log", async () => {
+      const { rig, botd } = track(await live(mode));
+      let refused = false;
+      rig.handle(async (req) => {
+        if (req.cursor === "c_ep_1_41" && !refused) {
+          refused = true;
+          return { status: 410, body: { code: "resnapshot_required", error: "Start again.", reason: "too_old" } };
+        }
+        if (req.path === "/api/v1/snapshot") return { status: 200, body: botd.snapshot };
+        return "stream";
+      });
+      botd.snapshot = snap(45);
+      rig.lines.at(-1)!.end("end");
+      await settle();
+      expect(routes(rig).slice(2)).toEqual(["events c_ep_1_41", "GET /api/v1/snapshot", "events c_ep_1_45"]);
+      botd.snapshot = snap(1, { epoch: "ep_2" });
+      await push(rig, { event: "reset", data: { epoch: "ep_2", reason: "restored" } });
+      expect(rig.sync.state).toMatchObject({ epoch: "ep_2", seq: "1", cursor: "c_ep_2_1" });
+    });
+
+    it("refetches a reply whose deltas left a hole, while streaming", async () => {
+      const rig = (await makeRig(mode, { sync: immediately })) as Rig;
+      rigs.push(rig);
+      const replies = [{ id: "rpl_1", runId: "run_1", threadId: "th_1", generation: 1, state: "streaming", text: "You’ve got", nextOffset: 12 }];
+      serve(rig, snap(40, { replies }), (req) =>
+        req.path === "/api/v1/replies/rpl_1" ? { status: 200, body: { ...replies[0], text: "You’ve got two meetings", nextOffset: 25 } } : undefined,
+      );
+      rig.sync.start();
+      await settle();
+      await push(rig, { event: "delta", data: { replyId: "rpl_1", runId: "run_1", threadId: "th_1", generation: 1, offset: 20, text: "meetings" } });
+      expect(routes(rig)).toContain("GET /api/v1/replies/rpl_1");
+      expect(rig.sync.state.previews.get("rpl_1")).toMatchObject({ text: "You’ve got two meetings", broken: false });
+      await push(rig, { event: "delta", data: { replyId: "rpl_1", runId: "run_1", threadId: "th_1", generation: 1, offset: 25, text: "." } });
+      expect(rig.sync.state.previews.get("rpl_1")?.text).toBe("You’ve got two meetings.");
+    });
+
+    it("stops at update_required and keeps the mirror read-only", async () => {
+      const { rig } = track(await live(mode));
+      await push(rig, { event: "update_required", data: OLDER });
+      const before = rig.requests.length;
+      await settle();
+      expect(rig.requests.length).toBe(before);
+      expect(rig.sync.state).toMatchObject({ seq: "41", stale: true });
+      expect(texts(rig.sync.state)).toContain("Two meetings.");
+      expect(rig.sync.view).toMatchObject({ status: "update_required", updateRequired: true, canAct: false, update: { serverVersion: "1.1" } });
+    });
+
+    it("rebuilds from a snapshot after a record it can't read, or a change it can't apply", async () => {
+      const { rig, botd } = track(await live(mode));
+      botd.snapshot = snap(44);
+      await push(rig, { event: "update_required", data: { serverVersion: "1.1" } });
+      expect(rig.sync.state).toMatchObject({ seq: "44", stale: false });
+      expect(rig.sync.view.updateRequired).toBe(false);
+      botd.snapshot = snap(46);
+      await push(rig, commit(45, [{ kind: "draft.updated", draft: { threadId: "th_1" } }]));
+      expect(routes(rig).slice(-2)).toEqual(["GET /api/v1/snapshot", "events c_ep_1_46"]);
+      expect(rig.sync.state).toMatchObject({ seq: "46", cursor: "c_ep_1_46", stale: false });
+    });
+
+    it("empties the mirror on lock and starts again on unlock", async () => {
+      const { rig } = track(await live(mode));
+      const seen: [MirrorState, MirrorView][] = [];
+      rig.sync.subscribe((s, v) => seen.push([s, v]));
+      rig.lock();
+      await settle();
+      expect(rig.sync.state.seq).toBeNull();
+      expect(rig.sync.state.messages.size).toBe(0);
+      expect(rig.sync.view).toMatchObject({ status: "locked", canAct: false });
+      expect(rig.lines.at(-1)!.closed || mode === "electron").toBe(true);
+      expect(seen[0][0].seq).toBeNull();
+      const before = rig.requests.length;
+      rig.unlock();
+      await settle();
+      expect(routes(rig).slice(before)).toEqual(["GET /api/v1/snapshot", "events c_ep_1_40"]);
+      expect(rig.sync.state.seq).toBe("40");
+    });
+
+    it("empties the mirror on sign-out and stays empty", async () => {
+      const { rig } = track(await live(mode));
+      const before = rig.requests.length;
+      await rig.signOut();
+      await settle();
+      expect(rig.sync.state).toMatchObject({ seq: null, cursor: null, scope: null });
+      expect(rig.sync.state.messages.size + rig.sync.state.drafts.size + rig.sync.state.previews.size).toBe(0);
+      expect(rig.sync.view.status).toBe("signed_out");
+      expect(rig.requests.length).toBe(before);
+      expect(await rig.sync.takeSnapshot()).toBe("no_session");
+    });
+
+    it("empties the mirror before another account's snapshot arrives", async () => {
+      const { rig, botd } = track(await live(mode));
+      const seen: (string | null)[] = [];
+      rig.sync.subscribe((s) => seen.push(s.scope?.accountId ?? null));
+      botd.snapshot = snap(7, { account: "acct_bob" });
+      await rig.switchAccount("acct_bob");
+      await settle();
+      expect(seen[0]).toBeNull();
+      expect(seen.filter((a) => a === "acct_ana")).toEqual([]);
+      expect(rig.sync.state).toMatchObject({ seq: "7", scope: { accountId: "acct_bob" } });
+      expect(texts(rig.sync.state)).toEqual(["acct_bob at 7"]);
+    });
+
+    it("drops an answer that arrives after its session ended", async () => {
+      const rig = await makeRig(mode, { sync: immediately });
+      rigs.push(rig);
+      let release!: () => void;
+      const held = new Promise<void>((r) => (release = r));
+      let first = true;
+      rig.handle(async (req) => {
+        if (req.path === "/api/v1/snapshot" && first) {
+          first = false;
+          await held;
+          return { status: 200, body: snap(40) };
+        }
+        if (req.path === "/api/v1/snapshot") return { status: 200, body: snap(3, { account: "acct_bob" }) };
+        return "stream";
+      });
+      rig.sync.start();
+      await settle();
+      await rig.switchAccount("acct_bob");
+      await settle();
+      release();
+      await settle();
+      expect(rig.sync.state).toMatchObject({ seq: "3", scope: { accountId: "acct_bob" } });
+      expect(texts(rig.sync.state)).toEqual(["acct_bob at 3"]);
+    });
+
+    it("refuses another account's snapshot without a session change, and keeps nothing", async () => {
+      const { rig, botd } = track(await live(mode));
+      botd.snapshot = snap(50, { account: "acct_bob" });
+      await push(rig, created(43, "gap"));
+      expect(rig.sync.state.seq).toBeNull();
+      expect(rig.sync.state.messages.size).toBe(0);
+      expect(rig.sync.view.error).toMatch(/another partition/);
+    });
+
+    it("backs off between failed attempts, and recovers", async () => {
+      const delays: number[] = [];
+      let wake: () => void = () => {};
+      const rig = await makeRig(mode, { sync: { backoff: { min: 100, max: 1000 }, random: () => 1, sleep: (ms) => (delays.push(ms), new Promise<void>((r) => (wake = r))) } });
+      rigs.push(rig);
+      let failures = 4;
+      rig.handle((req) => {
+        if (req.path === "/api/v1/snapshot") return failures-- > 0 ? { status: 503, body: { code: "unavailable", error: "Busy." } } : { status: 200, body: snap(40) };
+        return "stream";
+      });
+      rig.sync.start();
+      for (let i = 0; i < 4; i++) {
+        await settle();
+        expect(rig.sync.view.status).toBe("reconnecting");
+        wake();
+      }
+      await settle();
+      expect(delays).toEqual([100, 200, 400, 800]);
+      expect(rig.sync.view.status).toBe("replaying");
+      expect(rig.sync.state.seq).toBe("40");
+    });
+
+    it("stops touching the transport once disposed", async () => {
+      const { rig } = track(await live(mode));
+      rig.sync.dispose();
+      const before = rig.requests.length;
+      await rig.switchAccount("acct_bob");
+      await settle();
+      expect(rig.requests.length).toBe(before);
+      expect(rig.sync.state.seq).toBeNull();
+    });
+  });
+}
+
+describe("the mirror across browser tabs (ADR 0383)", () => {
+  async function tabs() {
+    const hub = new ChannelHub();
+    const jar: Jar = { account: "acct_ana", signedIn: true, sessions: 1 };
+    const tab = (name: string) => new TabSync({ BroadcastChannel: hub.ctor() }, name);
+    const a = track(await live("browser", { jar, tabSync: tab("a") }));
+    const b = await makeRig("browser", { jar, tabSync: tab("b"), sync: immediately });
+    rigs.push(b);
+    return { a: a.rig, botd: a.botd, b };
+  }
+
+  it("empties every tab's mirror when one tab signs out", async () => {
+    const { a, b } = await tabs();
+    expect(a.sync.state.seq).toBe("41");
+    await b.signOut();
+    await settle();
+    expect(a.sync.state).toMatchObject({ seq: null, scope: null });
+    expect(a.sync.view.status).toBe("signed_out");
+    expect(a.lines.at(-1)!.closed).toBe(true);
+  });
+
+  it("moves every tab to the account another tab switched to, emptying it first", async () => {
+    const { a, b, botd } = await tabs();
+    const seen: (string | null)[] = [];
+    a.sync.subscribe((s) => seen.push(s.scope?.accountId ?? null));
+    botd.snapshot = snap(9, { account: "acct_bob" });
+    await b.switchAccount("acct_bob");
+    await settle(16);
+    expect(seen[0]).toBeNull();
+    expect(seen).not.toContain("acct_ana");
+    expect(a.sync.state).toMatchObject({ seq: "9", scope: { accountId: "acct_bob" } });
+  });
+});
+
+describe("the Windows lifecycle (ADR 0383)", () => {
+  it("empties the mirror when the main process withdraws the session without a new generation", async () => {
+    const { rig } = track(await live("electron"));
+    rig.lifecycle!({ active: null });
+    await settle();
+    expect(rig.sync.state.seq).toBeNull();
+    expect(rig.sync.view.status).toBe("signed_out");
+  });
+
+  it("keeps the mirror through a lifecycle update that changes nothing it depends on", async () => {
+    const { rig } = track(await live("electron"));
+    rig.lifecycle!({ reason: "refreshed" });
+    await settle();
+    expect(rig.sync.state.seq).toBe("41");
+    expect(rig.sync.view.status).toBe("live");
+  });
+});
