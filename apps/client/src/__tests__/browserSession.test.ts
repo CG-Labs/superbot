@@ -574,6 +574,38 @@ describe("BrowserSession: across tabs", () => {
     expect(hub.posted.map((m) => (m as { kind: string }).kind)).toEqual(["switched"]);
   });
 
+  test("an older exchange whose body finishes last can't replace the newer sign-in", async () => {
+    const server = new FakeServer();
+    const { session } = track(tab(server, "a"));
+    const gates: (() => void)[] = [];
+    const answer = (server as unknown as { answer(s: unknown): ReturnType<typeof respond> }).answer.bind(server);
+    server.intercept = (s) => {
+      if (s.path !== "/api/auth/session/exchange") return undefined;
+      const res = answer(s);
+      const open = new Promise<void>((r) => gates.push(r));
+      return { ...res, json: async () => (await open, res.json()) };
+    };
+    const params = { code: "sbh_ana", codeVerifier: "v".repeat(43), redirectUri: `${ORIGIN}/app/auth`, state: "s".repeat(22) };
+    const older = session.exchange(params);
+    await flush();
+    const newer = session.exchange(params);
+    await flush();
+    expect(gates).toHaveLength(2);
+    gates[1]();
+    const second = await newer;
+    gates[0]();
+    const first = await older;
+    expect(second.kind).toBe("ok");
+    expect(first).toMatchObject({ kind: "error", code: "superseded" });
+    const current = server.sessions.get(server.cookie!)!;
+    expect(session.state).toMatchObject({ status: "signed_in", sessionId: current.id });
+    expect((session as unknown as { csrf: string }).csrf).toBe(server.csrfFor(server.cookie!));
+    server.intercept = null;
+    const writes = server.sent.length;
+    expect((await session.client.command(COMMAND)).kind).toBe("ok");
+    expect(server.sent.slice(writes).map((s) => `${s.init.method} ${s.path}`)).toEqual(["POST /api/v1/commands"]);
+  });
+
   test("sign-out still clears this tab when botd can't be reached", async () => {
     const server = new FakeServer();
     server.signIn("ana");

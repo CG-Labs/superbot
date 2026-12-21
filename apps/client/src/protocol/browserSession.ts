@@ -208,6 +208,8 @@ export class BrowserSession {
    * an older session can't touch the current one.
    */
   private generation = 0;
+  /** Counts exchange answers as their headers arrive; only the latest one's reply is taken. */
+  private exchangeSeq = 0;
   private controller = new AbortController();
   private readonly streams = new Set<EventStream>();
   private readonly listeners = new Set<(s: SessionState) => void>();
@@ -270,11 +272,19 @@ export class BrowserSession {
    */
   async exchange(params: ExchangeParams): Promise<ExchangeResult> {
     const body = JSON.stringify({ ...params, client: "web" });
-    const res = await settle(await this.raw(this.url(EXCHANGE_PATH), { method: "POST", headers: { Accept: "application/json", "Content-Type": "application/json" }, body }, null));
+    const head = await this.raw(this.url(EXCHANGE_PATH), { method: "POST", headers: { Accept: "application/json", "Content-Type": "application/json" }, body }, null);
+    // The browser stores each answer's cookie as its headers arrive, so the last 200 to arrive
+    // holds the cookie; bodies can finish in any order.
+    const seq = head.status === 200 ? ++this.exchangeSeq : 0;
+    const gen = this.generation;
+    const res = await settle(head);
     const json = await res.res.json().catch(() => null);
     if (res.res.status === 200) {
       const reply = decodeSessionReply(json);
       if (!reply) return { kind: "error", status: 200, code: "invalid_response", message: "The Server's answer wasn't a browser session." };
+      if (seq !== this.exchangeSeq || gen !== this.generation || this.closed) {
+        return { kind: "error", status: 200, code: "superseded", message: "A newer sign-in or sign-out replaced this one." };
+      }
       return { kind: "ok", state: this.adopt(reply) };
     }
     const o = typeof json === "object" && json !== null ? (json as Record<string, unknown>) : {};
