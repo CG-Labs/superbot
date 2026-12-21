@@ -13,10 +13,11 @@
 #   web            the web app's BrowserSession suite
 #   apple          the iPhone, iPad and Mac suite (needs Swift)
 #   report         check the evidence and write DIR/report.json
-#   all            every suite this machine can run, then report
+#   all            every suite this machine can run, then report; a suite it can't run
+#                  leaves its surfaces unproved, so the report fails
 #
 # --bin defaults to $SUPERBOT_CHECKPOINT_BIN or a fresh build; --out to target/entra-checkpoint.
-# Evidence goes to DIR/evidence/<surface>/<invariant>.json.
+# Evidence goes to DIR/evidence/<surface>/<invariant>.json; each suite clears its own first.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -32,7 +33,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --bin) bin="${2:?--bin needs a file}"; shift 2 ;;
     --out) out="${2:?--out needs a directory}"; shift 2 ;;
-    -h | --help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h | --help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) break ;;
   esac
 done
@@ -76,13 +77,19 @@ client() {
   (cd "$root/apps/client" && "$@")
 }
 
+# Drops the named surfaces' evidence, so a suite that doesn't run this time proves nothing.
+fresh() {
+  local surface
+  for surface in "$@"; do rm -rf "${SUPERBOT_CHECKPOINT_DIR:?}/$surface"; done
+}
+
 case "$1" in
   bin) botd_bin ;;
-  server) botd_bin >/dev/null && "$bin" checkpoint_http_tests:: ;;
+  server) fresh server && botd_bin >/dev/null && "$bin" checkpoint_http_tests:: ;;
   with) shift; [[ $# -gt 0 ]] || die "with needs a command"; with_harness "$@" ;;
-  windows) with_harness client node --test electron/checkpoint.test.mjs ;;
-  web) with_harness client npx jest --ci src/__tests__/entraCheckpoint.test.ts ;;
-  apple) with_harness swift test --package-path "$root/apps/apple/Packages/BotAuth" --force-resolved-versions --disable-xctest --filter EntraCheckpointTests ;;
+  windows) fresh windows && with_harness client node --test electron/checkpoint.test.mjs ;;
+  web) fresh web && with_harness client npx jest --ci src/__tests__/entraCheckpoint.test.ts ;;
+  apple) fresh ios macos && with_harness swift test --package-path "$root/apps/apple/Packages/BotAuth" --force-resolved-versions --disable-xctest --filter EntraCheckpointTests ;;
   report)
     botd_bin >/dev/null
     SUPERBOT_CHECKPOINT_REPORT="$out/report.json" "$bin" --ignored --exact checkpoint_http_tests::every_surface_proved_every_invariant --nocapture
@@ -90,6 +97,8 @@ case "$1" in
     ;;
   all)
     botd_bin >/dev/null
+    rm -rf "$out/evidence" "$out/report.json"
+    mkdir -p "$out/evidence"
     "$0" --bin "$bin" --out "$out" server
     "$0" --bin "$bin" --out "$out" windows
     "$0" --bin "$bin" --out "$out" web
