@@ -14,6 +14,7 @@ import {
   windowOptions,
 } from "./security.mjs";
 import { createVault, sessionActions } from "./sessions.mjs";
+import { createTransport, withTransport } from "./transport.mjs";
 
 export function startDesktop(electron, { dist, preload, platform = process.platform }) {
   const { app, BrowserWindow, ipcMain, net, protocol, safeStorage, shell } = electron;
@@ -63,8 +64,15 @@ export function startDesktop(electron, { dist, preload, platform = process.platf
     const credentials = safeStorageStore({ safeStorage, dir: path.join(app.getPath("userData"), "credentials"), platform });
     const fetch = (url, init) => net.fetch(url, init);
     const vault = createVault({ store: credentials, fetch });
-    const session = sessionActions({ vault, openExternal, fetch });
-    registerIpc(ipcMain, ipcHandlers({ appInfo, openExternal, session }), isAppContents);
+    // Every protocol v1 request and stream runs here with the vault's token (ADR 0375).
+    const transport = createTransport({
+      vault,
+      fetch,
+      windows: () => BrowserWindow.getAllWindows().map((w) => w.webContents).filter((c) => isAppContents(c)),
+      clientBuild: `${{ win32: "windows", darwin: "macos" }[platform] ?? "linux"}/${app.getVersion()}`,
+    });
+    const session = withTransport(sessionActions({ vault, openExternal, fetch }), transport);
+    registerIpc(ipcMain, ipcHandlers({ appInfo, openExternal, session, transport }), isAppContents);
     createWindow();
     app.on("activate", () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow();
