@@ -540,6 +540,14 @@ fn challenge_invalid() -> Value {
     json!({ "code": "challenge_invalid", "error": "This review expired. Unlock and review the card again." })
 }
 
+/// The request body, when it is a JSON object.
+fn object(body: &[u8]) -> Option<Value> {
+    match Json::<Value>::from_bytes(body) {
+        Ok(Json(v @ Value::Object(_))) => Some(v),
+        _ => None,
+    }
+}
+
 /// A JSON object with exactly these keys, each a string.
 fn fields<'a>(v: &'a Value, keys: &[&str]) -> Option<Vec<&'a str>> {
     let o = v.as_object()?;
@@ -556,7 +564,7 @@ pub async fn challenge(State(app): State<AppState>, Extension(c): Extension<Call
         Ok(x) => x,
         Err(r) => return r.response(),
     };
-    let Ok(v) = serde_json::from_slice::<Value>(&body) else { return invalid("The body must be JSON.") };
+    let Some(v) = object(&body) else { return invalid("The body must be a JSON object.") };
     let Some([version, rev, digest]) = fields(&v, &["protocolVersion", "rev", "digest"]).and_then(|f| <[&str; 3]>::try_from(f).ok()) else {
         return invalid("A challenge request is {protocolVersion, rev, digest}.");
     };
@@ -604,7 +612,7 @@ enum Review {
 /// `POST /api/v1/commands`. `card.decide` is served (R10); the other kinds wait for their
 /// slices (R7 to R9) and answer `501` before anything is kept.
 pub async fn command(State(app): State<AppState>, Extension(c): Extension<Caller>, Extension(by): Extension<Who>, body: axum::body::Bytes) -> Response {
-    let Ok(v) = serde_json::from_slice::<Value>(&body) else { return invalid("The body must be JSON.") };
+    let Some(v) = object(&body) else { return invalid("The body must be a JSON object.") };
     match v.get("kind").and_then(Value::as_str) {
         Some("card.decide") => {}
         Some("draft.save" | "message.send" | "read.advance" | "bots.arrange") => {
