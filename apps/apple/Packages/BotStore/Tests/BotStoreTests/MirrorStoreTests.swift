@@ -240,6 +240,20 @@ import Testing
         FileManager.default.temporaryDirectory.appendingPathComponent("mirror-tests-\(UUID().uuidString)", isDirectory: true)
     }
 
+    #if canImport(Darwin)
+        /// A folder that already exists is excluded from backups before the first record lands.
+        @Test func anExistingFolderIsExcludedFromBackups() throws {
+            let root = temporary()
+            defer { try? FileManager.default.removeItem(at: root) }
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            var url = root
+            #expect(try url.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup != true)
+            try FileMirrorPersistence(directory: root).write(Data("one".utf8), for: try Wire.partition())
+            url.removeAllCachedResourceValues()
+            #expect(try url.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+        }
+    #endif
+
     @Test func recordsRoundTripAndNameNoIdentifiers() throws {
         let root = temporary()
         defer { try? FileManager.default.removeItem(at: root) }

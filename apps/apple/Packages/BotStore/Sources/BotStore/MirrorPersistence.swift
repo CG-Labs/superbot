@@ -96,17 +96,19 @@ public struct FileMirrorPersistence: MirrorPersistence {
         directory.appendingPathComponent(Self.digest(server.origin), isDirectory: true)
     }
 
+    /// Creates the record's folder and excludes the root from backups before every write, so a
+    /// folder that already existed, or a failed earlier attempt, never leaves records backed up.
     private func prepare(_ folder: URL) throws {
-        if !FileManager.default.fileExists(atPath: directory.path) {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            #if canImport(Darwin)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        #if canImport(Darwin)
+            var root = directory
+            root.removeAllCachedResourceValues()
+            if try root.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup != true {
                 var values = URLResourceValues()
                 values.isExcludedFromBackup = true
-                var root = directory
                 try root.setResourceValues(values)
-            #endif
-        }
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            }
+        #endif
     }
 
     private static func digest(_ text: String) -> String {
