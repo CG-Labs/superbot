@@ -545,6 +545,14 @@ The Window Client protocol ([protocol v1](../protocol/v1/README.md), [ADR 0360](
 
 - `GET /api/protocol` → `{protocolVersion, server: {id, build}, readOnlyFormats, compatibility?}`, no credentials. With `SuperBot-Protocol-Version: <major.minor>`, `compatibility` is `{clientVersion, match: exact | client_older | client_newer, action?: update_client | contact_server_admin}`; without one, or with one that isn't a version, it's left out. `Cache-Control: no-store`
 - `/api/v1/*`: every request sends `SuperBot-Protocol-Version`, exactly once and exactly the Server's version, or gets `426` `{code: "update_required", error, serverVersion, clientVersion?, direction: client_older | client_newer | missing, action, readOnlyFormats}` (`missing` also for a misspelt version, such as `01.0`). Open v1 streams end with an `update_required` record when the Server's version changes. Past the gate, the routes in `openapi.yaml` answer `501` until their slices land. A write carrying the session cookie also needs `SuperBot-CSRF-Token` (below), or gets `403 forbidden`
+- `GET /api/v1/capabilities` → `{revision, workflows: [{id, revision, cohort, enabled}]}`: the caller's cohort flag for each core workflow (a Bot's: its bound teammate's, else its owner's), off at revision `0` until set, and `[]` for someone in no cohort. `revision` counts every cohort change, so keep the highest. `Cache-Control: no-store` ([ADR 0366](adr/0366-cohort-workflow-flags.md)). A flagged workflow that's off answers `403` `{code: "workflow_disabled", error, workflow, revision}`
+
+Pilot cohorts (Q20, [ADR 0366](adr/0366-cohort-workflow-flags.md)), admins only, outside the version gate. A person is in at most one cohort; cohorts are protocol `Id`s; the only workflow so far is `daily_briefing_v1`. Changes answer `{revision, changed, cohort}`, and one that changes nothing writes nothing:
+
+- `GET /api/admin/cohorts` → `{revision, workflows, cohorts: [{id, members: [{id, email, name, since}], workflows: [{id, enabled, revision, changedAt, changedBy}]}]}`
+- `PUT /api/admin/cohorts/{cohort}/workflows/{workflow} {enabled, reason}`: on or off for the cohort; off is the rollback. `reason` (1 to 500 characters) is required. Audited `cohort.workflow_enabled` / `cohort.workflow_disabled`, with `{cohort, workflow, from: {enabled, revision}, to: {enabled, revision}, reason}`
+- `PUT /api/admin/cohorts/{cohort}/members/{user} {reason?}` (id or email): joins, or moves from another cohort. Audited `cohort.member_added` / `cohort.member_moved`, with `{account, from, to, revision, reason}`
+- `DELETE /api/admin/cohorts/{cohort}/members/{user}` (optional `{reason}`): leaves, so every flagged workflow is off for them. Audited `cohort.member_removed`. Erasing a person also takes them out
 
 Window Client sign-in ([ADR 0367](adr/0367-window-client-session-exchange.md)). Not under `/api/v1/`, so no version header; the first two need no credentials:
 
