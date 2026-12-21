@@ -319,7 +319,7 @@ const STORED_REJECTIONS: [&str; 4] = ["revision_conflict", "already_resolved", "
 const ENTITY_KINDS: [&str; 5] = ["draft", "message", "read_marker", "card", "bots"];
 
 /// The contract's `Id`: `^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`.
-fn is_id(s: &str) -> bool {
+pub fn is_id(s: &str) -> bool {
     let b = s.as_bytes();
     !b.is_empty() && b.len() <= 128 && b[0].is_ascii_alphanumeric() && b[1..].iter().all(|c| c.is_ascii_alphanumeric() || b"_.:-".contains(c))
 }

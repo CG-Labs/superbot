@@ -17,24 +17,24 @@ use tokio::net::TcpStream;
 const M5: &str = include_str!("../../../protocol/v1/fixtures/m5-isolation.json");
 const Q21: &str = include_str!("../../../protocol/v1/fixtures/q21-version-mismatch.json");
 const BUILD: &str = concat!("botd ", env!("CARGO_PKG_VERSION"));
-const V1: &str = "SuperBot-Protocol-Version: 1.0\r\n";
-const AT: i64 = 1_797_724_900_000;
+pub(super) const V1: &str = "SuperBot-Protocol-Version: 1.0\r\n";
+pub(super) const AT: i64 = 1_797_724_900_000;
 
 /// Every key `Snapshot` requires, and no others.
 const SNAPSHOT_KEYS: [&str; 19] = [
     "protocolVersion", "scope", "epoch", "head", "cursor", "generatedAt", "capabilities", "bots", "arrangement", "threads", "messages", "history", "drafts", "readMarkers", "unread", "runs", "steps", "replies", "cards",
 ];
 
-fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+pub(super) fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
     head.lines().find_map(|l| l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case(name)).map(|(_, v)| v.trim()))
 }
 
-fn scope_of(app: &AppState, account: &str) -> Scope {
+pub(super) fn scope_of(app: &AppState, account: &str) -> Scope {
     Scope::new(app.protocol.server_id(&app.db), account).unwrap()
 }
 
 /// A person with this exact ID, signed in.
-async fn person(port: u16, app: &AppState, admin: &str, id: &str) -> String {
+pub(super) async fn person(port: u16, app: &AppState, admin: &str, id: &str) -> String {
     app.db.create_user(Some(id), Some(&format!("{id}@example.com")), id, Role::Member).unwrap();
     signed_in(port, admin, id).await.unwrap()
 }
@@ -44,22 +44,22 @@ fn filler() -> Value {
 }
 
 /// Commits `changes` to each scope in one transaction, as a Bot's reply fanned out would.
-fn append(app: &AppState, at: i64, appends: Vec<(Scope, Vec<Value>)>) -> Vec<log::Committed> {
+pub(super) fn append(app: &AppState, at: i64, appends: Vec<(Scope, Vec<Value>)>) -> Vec<log::Committed> {
     let appends = appends.into_iter().map(|(scope, changes)| Append { scope, changes }).collect();
     app.db.with_conn(|c| log::append(c, at, |_| Ok(appends))).unwrap()
 }
 
-fn fill(app: &AppState, scope: &Scope, n: u64) {
+pub(super) fn fill(app: &AppState, scope: &Scope, n: u64) {
     for _ in 0..n {
         append(app, AT, vec![(scope.clone(), vec![filler()])]);
     }
 }
 
-fn head(app: &AppState, scope: &Scope) -> log::Head {
+pub(super) fn head(app: &AppState, scope: &Scope) -> log::Head {
     app.db.with_conn(|c| log::head(c, scope, AT)).unwrap()
 }
 
-async fn snapshot(port: u16, auth: &str) -> Value {
+pub(super) async fn snapshot(port: u16, auth: &str) -> Value {
     let (code, head, body) = call_with(port, "GET", "/api/v1/snapshot", auth, V1, "").await;
     assert_eq!(code, 200, "{body}");
     assert_eq!(header(&head, "cache-control"), Some("no-store"), "{head}");
@@ -78,19 +78,19 @@ fn resnapshot(reason: &str) -> Value {
     json!({ "code": "resnapshot_required", "error": error, "reason": reason })
 }
 
-fn last_event_id(cursor: &str) -> String {
+pub(super) fn last_event_id(cursor: &str) -> String {
     format!("{V1}Last-Event-ID: {cursor}\r\n")
 }
 
 /// One open `GET /api/v1/events`, read record by record.
-struct Stream {
+pub(super) struct Stream {
     s: TcpStream,
     buf: Vec<u8>,
 }
 
 impl Stream {
     /// Opens the stream, or returns the status, head and body it was refused with.
-    async fn open(port: u16, path: &str, auth: &str, extra: &str) -> Result<Stream, (u16, String, Value)> {
+    pub(super) async fn open(port: u16, path: &str, auth: &str, extra: &str) -> Result<Stream, (u16, String, Value)> {
         let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         let auth = if auth.is_empty() { String::new() } else { format!("Authorization: {auth}\r\n") };
         s.write_all(format!("GET {path} HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\n{auth}{extra}\r\n").as_bytes()).await.unwrap();
@@ -115,12 +115,12 @@ impl Stream {
         Ok(Stream { s, buf: rest })
     }
 
-    async fn resume(port: u16, auth: &str, cursor: &str) -> Stream {
+    pub(super) async fn resume(port: u16, auth: &str, cursor: &str) -> Stream {
         Stream::open(port, "/api/v1/events", auth, &last_event_id(cursor)).await.unwrap_or_else(|e| panic!("{e:?}"))
     }
 
     /// The next record, skipping keep-alive comments; None once the server closes the stream.
-    async fn next(&mut self) -> Option<Value> {
+    pub(super) async fn next(&mut self) -> Option<Value> {
         loop {
             if let Some(i) = self.buf.windows(2).position(|w| w == b"\n\n") {
                 let raw: Vec<u8> = self.buf.drain(..i + 2).collect();
@@ -146,22 +146,22 @@ impl Stream {
         }
     }
 
-    async fn ends(mut self) {
+    pub(super) async fn ends(mut self) {
         let next = self.next().await;
         assert_eq!(next, None, "the stream ends");
     }
 
     /// Nothing arrives for a while: the stream waits at the head.
-    async fn quiet(&mut self) {
+    pub(super) async fn quiet(&mut self) {
         assert!(tokio::time::timeout(Duration::from_millis(300), self.next()).await.is_err(), "nothing more yet");
     }
 }
 
-fn commit_record(scope: &Scope, e: &log::Event) -> Value {
+pub(super) fn commit_record(scope: &Scope, e: &log::Event) -> Value {
     json!({ "event": "commit", "id": scope.cursor(&e.epoch, e.seq), "data": e.envelope() })
 }
 
-fn caught_up(epoch: &str, seq: u64) -> Value {
+pub(super) fn caught_up(epoch: &str, seq: u64) -> Value {
     json!({ "event": "caught_up", "data": { "epoch": epoch, "seq": seq.to_string() } })
 }
 
@@ -451,13 +451,13 @@ async fn an_open_stream_ends_with_update_required_when_the_server_switches() {
 
 /// Fixture names for this run's real epochs and cursors, both ways.
 #[derive(Default)]
-struct Names {
+pub(super) struct Names {
     real: HashMap<String, String>,
     fixture: HashMap<String, String>,
 }
 
 impl Names {
-    fn bind(&mut self, fixture: &str, real: &str) {
+    pub(super) fn bind(&mut self, fixture: &str, real: &str) {
         if let Some(r) = self.real.get(fixture) {
             assert_eq!(r, real, "{fixture} names one thing");
         }
@@ -465,12 +465,12 @@ impl Names {
         self.fixture.insert(real.into(), fixture.into());
     }
 
-    fn real<'a>(&'a self, fixture: &'a str) -> &'a str {
+    pub(super) fn real<'a>(&'a self, fixture: &'a str) -> &'a str {
         self.real.get(fixture).map_or(fixture, String::as_str)
     }
 
     /// `v` with every real epoch and cursor in it named as the fixture names it.
-    fn as_fixture(&self, v: &Value) -> Value {
+    pub(super) fn as_fixture(&self, v: &Value) -> Value {
         match v {
             Value::String(s) => json!(self.fixture.get(s).unwrap_or(s)),
             Value::Array(a) => a.iter().map(|x| self.as_fixture(x)).collect(),
@@ -509,9 +509,10 @@ async fn check_snapshot(w: &Window, names: &mut Names, want: &Value, note: &str)
     assert_eq!(keys(&got), keys(want), "{note}");
 }
 
-/// Replays `protocol/v1/fixtures/m5-isolation.json` on two real Servers. Snapshots and
-/// streams go through the real router; commands, still off there (they answer 501 past the
-/// gate), commit the trace's envelopes through the ordered log with the trace's command IDs.
+/// Replays `protocol/v1/fixtures/m5-isolation.json` on two real Servers. Snapshots, streams
+/// and command lookup go through the real router; `message.send`, still off there (it
+/// answers 501 past the gate), commits the trace's envelopes through the ordered log with the
+/// trace's command IDs.
 #[tokio::test]
 async fn m5_replays() {
     let trace: Value = serde_json::from_str(M5).unwrap();
@@ -607,12 +608,6 @@ async fn m5_replays() {
                 let entity = EntityRef { kind: e["kind"].as_str().unwrap().into(), id: e["id"].as_str().unwrap().into(), rev: e["rev"].as_str().unwrap().parse().unwrap() };
                 let answer = w.app.db.with_conn(|c| log::submit(c, &w.scope, body, at, |_| Ok(log::Decision::Commit { appends, entity: Some(entity), decision_id: None }))).unwrap();
                 assert_eq!((answer.status, names.as_fixture(&answer.body)), (status, want["body"].clone()), "{note}");
-            }
-            ("GET", p) if p.starts_with("/api/v1/commands/") => {
-                let (code, _, got) = call_with(w.port, method, path, &w.auth, V1, "").await;
-                assert_eq!((code, parse(&got)), (status, want["body"].clone()), "{note}");
-                let id = p.rsplit('/').next().unwrap();
-                assert_eq!(w.app.db.with_conn(|c| log::lookup(c, &w.scope, id)).unwrap(), None, "{note}");
             }
             _ => {
                 let (code, _, got) = call_with(w.port, method, path, &w.auth, V1, "").await;

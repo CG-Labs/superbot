@@ -622,22 +622,13 @@ enum Review {
     Refused(Value),
 }
 
-/// `POST /api/v1/commands`. `card.decide` is served (R10); the other kinds wait for their
-/// slices (R7 to R9) and answer `501` before anything is kept.
-pub async fn command(State(app): State<AppState>, Extension(c): Extension<Caller>, Extension(by): Extension<Who>, body: axum::body::Bytes) -> Response {
-    let Some(v) = object(&body) else { return invalid("The body must be a JSON object.") };
-    match v.get("kind").and_then(Value::as_str) {
-        Some("card.decide") => {}
-        Some("draft.save" | "message.send" | "read.advance" | "bots.arrange") => {
-            return no_store((StatusCode::NOT_IMPLEMENTED, Json(json!({ "error": "This Server doesn't serve this yet." }))).into_response());
-        }
-        _ => return invalid("Unknown command kind."),
-    }
-    let (scope, holder) = match Device::of(&app, &c).and_then(|d| d.reviewer(&c)) {
+/// `card.decide` on `POST /api/v1/commands` (ADR 0378), from a person's signed-in session.
+pub async fn command(app: &AppState, c: &Caller, by: &Who, v: &Value) -> Response {
+    let (scope, holder) = match Device::of(app, c).and_then(|d| d.reviewer(c)) {
         Ok(x) => x,
         Err(r) => return r.response(),
     };
-    decide(&app, &scope, &holder, &by, &v).await
+    decide(app, &scope, &holder, by, v).await
 }
 
 /// One `card.decide`: the first valid decision on the card wins, in one transaction with
@@ -730,19 +721,6 @@ fn status_for(effect: Option<&str>) -> Option<&'static str> {
         Some("approve") => Some("approved"),
         Some("deny") => Some("denied"),
         _ => None,
-    }
-}
-
-/// `GET /api/v1/commands/{commandId}`: the stored receipt, for the Account that sent it only.
-pub async fn lookup(State(app): State<AppState>, Extension(c): Extension<Caller>, Path(command_id): Path<String>) -> Response {
-    let device = match Device::of(&app, &c) {
-        Ok(d) => d,
-        Err(r) => return r.response(),
-    };
-    match app.db.with_conn(|conn| log::lookup(conn, &device.scope, &command_id)) {
-        Ok(Some(receipt)) => no_store(Json(receipt).into_response()),
-        Ok(None) => error(StatusCode::NOT_FOUND, "not_found", "No such command."),
-        Err(e) => failed(e),
     }
 }
 

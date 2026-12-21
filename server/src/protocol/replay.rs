@@ -33,8 +33,9 @@ const PAGE: usize = 256;
 type Record = Result<SseEvent, Infallible>;
 
 /// Whose mirror a request reads: a signed-in person's, in this Server's partition for them.
-struct Reader {
-    scope: Scope,
+/// Commands are sent from the same partition.
+pub(super) struct Reader {
+    pub(super) scope: Scope,
     user: String,
     session: Option<String>,
     key: Option<String>,
@@ -43,7 +44,8 @@ struct Reader {
 impl Reader {
     /// Only people have a mirror. A Bot or a service account is refused, and so is a
     /// request with no person behind it.
-    fn of(app: &AppState, c: &Caller) -> Result<Reader, Response> {
+    #[allow(clippy::result_large_err)]
+    pub(super) fn of(app: &AppState, c: &Caller) -> Result<Reader, Response> {
         let user = match (&c.principal, &c.user) {
             (Principal::Bot, _) => return Err(error(StatusCode::FORBIDDEN, "forbidden", "Only a signed-in person has a mirror, not a Bot.")),
             (_, Some(u)) if u.service || c.service.is_some() => return Err(error(StatusCode::FORBIDDEN, "forbidden", "Only a signed-in person has a mirror, not a service account.")),
@@ -69,7 +71,7 @@ impl Reader {
     }
 }
 
-fn no_store(mut res: Response) -> Response {
+pub(super) fn no_store(mut res: Response) -> Response {
     res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     res
 }
@@ -91,8 +93,8 @@ fn gone(why: Resnapshot) -> Response {
 
 /// The mirrored sections of a snapshot, read inside its cut. Each slice that commits a kind
 /// of change to the log (R7 chat, R8 Drafts, R9 Read Markers, R10 cards) fills its section
-/// here, from the same connection, so the sections and the cursor always agree. Until then
-/// no change reaches the log and its section is empty.
+/// here, from the same connection, so the sections and the cursor always agree. Sections
+/// no slice fills yet are empty.
 fn mirror(conn: &rusqlite::Connection, scope: &Scope, _head: &log::Head) -> rusqlite::Result<Map<String, Value>> {
     let Value::Object(m) = json!({
         "bots": [],
@@ -101,8 +103,8 @@ fn mirror(conn: &rusqlite::Connection, scope: &Scope, _head: &log::Head) -> rusq
         "messages": [],
         "history": [],
         "drafts": [],
-        "readMarkers": [],
-        "unread": { "total": 0, "threads": [], "bots": [] },
+        "readMarkers": super::read::markers(conn, scope)?,
+        "unread": super::read::unread(conn, scope)?,
         "runs": [],
         "steps": [],
         "replies": [],
