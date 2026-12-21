@@ -323,8 +323,8 @@ async fn malformed_commands_are_refused_and_leave_no_record() {
     assert_eq!(head(&app, &s), h);
 
     // Kinds whose slice hasn't landed are still off.
-    let save = json!({ "protocolVersion": "1.0", "commandId": "cmd_save_0001", "kind": "draft.save", "threadId": "th_1", "baseRev": "0", "text": "hi" }).to_string();
-    assert_eq!(command(port, &alice, &save).await.0, 501);
+    let arrange = json!({ "protocolVersion": "1.0", "commandId": "cmd_arrange_01", "kind": "bots.arrange", "baseRev": "0", "order": [], "pins": [] }).to_string();
+    assert_eq!(command(port, &alice, &arrange).await.0, 501);
 
     // Signed out, a Bot, or read-only: refused before anything runs.
     let body = good.to_string();

@@ -130,12 +130,14 @@ async fn every_v1_route_needs_the_exact_version() {
         // lookup (ADR 0377) and replies (R7, ADR 0376) are served: a stream with no cursor
         // gets 410, and a command never sent or a reply that doesn't exist 404. Challenges are
         // served (R10, ADR 0378), but only to a session, never the break-glass password.
-        // `draft.save` and the rest are still off.
+        // `draft.save` is served (R8, ADR 0381): a thread the admin isn't in is 422. History
+        // is still off.
         let past = match path {
             "/api/v1/capabilities" | "/api/v1/snapshot" => 200,
             "/api/v1/events" => 410,
             "/api/v1/replies/rep_1" | "/api/v1/commands/cmd_00000001" => 404,
             "/api/v1/cards/card_1/challenges" => 403,
+            "/api/v1/commands" => 422,
             _ => 501,
         };
         let (code, _, res) = call_with(port, method, path, &admin, &sends("1.0"), body).await;
@@ -172,7 +174,7 @@ async fn credentials_and_roles_come_before_the_gate() {
         assert_eq!((code, parse(&res)), (426, update_required("1.0", Some("0.9"))), "{who}");
     }
     let (_, _, body) = ROUTES[5];
-    assert_eq!(call_with(port, "POST", "/api/v1/commands", &member, &sends("1.0"), body).await.0, 501);
+    assert_eq!(call_with(port, "POST", "/api/v1/commands", &member, &sends("1.0"), body).await.0, 422, "past the gate, into a thread that isn't theirs");
     assert_eq!(call_with(port, "POST", "/api/v1/commands", &reader, &sends("1.0"), body).await.0, 403, "read-only people can't send commands");
     let (_, _, body) = ROUTES[7];
     assert_eq!(call_with(port, "POST", "/api/v1/cards/card_1/challenges", &reader, &sends("1.0"), body).await.0, 403, "nor decide cards");

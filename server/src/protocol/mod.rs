@@ -5,8 +5,8 @@
 //! (`/api/auth/session*`, ADR 0367) is mounted here too, outside the gate, and v1 writes on
 //! the session cookie need its CSRF token. Snapshots and the event stream (ADR 0369) are in
 //! [`replay`]; commands and their lookup in [`commands`], with chat (ADR 0376) in [`chat`],
-//! Read Markers (ADR 0377) in [`read`] and cards with Q8's first-decision-wins arbitration
-//! (ADR 0378) in [`decisions`].
+//! Drafts (ADR 0381) in `protocol_chat::drafts`, Read Markers (ADR 0377) in [`read`] and
+//! cards with Q8's first-decision-wins arbitration (ADR 0378) in [`decisions`].
 
 pub mod apns;
 pub mod chat;
@@ -255,6 +255,8 @@ async fn not_found() -> Response {
 mod apns_http_tests;
 #[cfg(test)]
 mod chat_http_tests;
+#[cfg(test)]
+mod drafts_http_tests;
 #[cfg(test)]
 mod cohort_http_tests;
 #[cfg(test)]
