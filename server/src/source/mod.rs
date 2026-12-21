@@ -1004,4 +1004,4 @@ pub fn connect_for_test_as(app: &App, user: &str, id: &str, access: &str, refres
 }
 
 #[cfg(test)]
-mod http_tests;
+pub(crate) mod http_tests;
