@@ -147,19 +147,31 @@ async function settle(res: ResponseLike): Promise<{ res: ResponseLike; code: str
   return { res: replay, code: typeof o.code === "string" ? o.code : null };
 }
 
-/** One signal that aborts when either does. */
-function linked(a: AbortSignal | undefined, b: AbortSignal): AbortSignal {
-  if (!a) return b;
+const noop = () => {};
+
+/**
+ * One signal that aborts when the caller's (`a`) or the session's (`b`) does. `release`
+ * drops the listener on the session's long-lived signal once the request is answered, so it
+ * doesn't keep one per finished request. The caller's stays: it still aborts an event stream
+ * whose answer has arrived, and goes away with the caller's signal.
+ */
+function linked(a: AbortSignal | undefined, b: AbortSignal): { signal: AbortSignal; release: () => void } {
+  if (!a) return { signal: b, release: noop };
   const any = (AbortSignal as unknown as { any?: (s: AbortSignal[]) => AbortSignal }).any;
-  if (typeof any === "function") return any([a, b]);
+  if (typeof any === "function") return { signal: any([a, b]), release: noop };
   const c = new AbortController();
-  const stop = () => c.abort();
+  const release = () => b.removeEventListener("abort", stop);
+  const stop = () => {
+    a.removeEventListener("abort", stop);
+    release();
+    c.abort();
+  };
   if (a.aborted || b.aborted) c.abort();
   else {
     a.addEventListener("abort", stop, { once: true });
     b.addEventListener("abort", stop, { once: true });
   }
-  return c.signal;
+  return { signal: c.signal, release };
 }
 
 function isAbort(e: unknown): boolean {
@@ -419,16 +431,25 @@ export class BrowserSession {
     const csrf = CSRF_HEADER.toLowerCase();
     for (const [k, v] of Object.entries(init.headers)) if (k.toLowerCase() !== csrf) headers[k] = v;
     if (token) headers[CSRF_HEADER] = token;
+    const { signal, release } = linked(init.signal, this.controller.signal);
     const out: BrowserRequestInit = {
       method: init.method,
       headers,
-      signal: linked(init.signal, this.controller.signal),
+      signal,
       credentials: "include",
       mode: "same-origin",
       cache: "no-store",
     };
     if (init.body !== undefined) out.body = init.body;
-    return this.fetchImpl(url, out);
+    let sent: Promise<ResponseLike>;
+    try {
+      sent = this.fetchImpl(url, out);
+    } catch (e) {
+      release();
+      throw e;
+    }
+    // An event stream outlives its answer; the session closes its own streams when it ends.
+    return sent.finally(release);
   }
 
   private async readSession(gen: number): Promise<SessionState> {

@@ -662,6 +662,39 @@ describe("BrowserSession: across tabs", () => {
     expect(session.state).toEqual({ status: "signed_out", reason: "signed_out" });
   });
 
+  test("without AbortSignal.any, finished requests leave no listener on the session's signal", async () => {
+    const any = Object.getOwnPropertyDescriptor(AbortSignal, "any");
+    Object.defineProperty(AbortSignal, "any", { value: undefined, configurable: true });
+    try {
+      const server = new FakeServer();
+      server.signIn("ana");
+      const { session } = track(tab(server, "a"));
+      await session.refresh();
+      const sessionSignal = (session as unknown as { controller: AbortController }).controller.signal;
+      const live = new Set<unknown>();
+      const add = sessionSignal.addEventListener.bind(sessionSignal);
+      const remove = sessionSignal.removeEventListener.bind(sessionSignal);
+      sessionSignal.addEventListener = ((type: string, fn: EventListener, o?: AddEventListenerOptions) => (live.add(fn), add(type, fn, o))) as typeof add;
+      sessionSignal.removeEventListener = ((type: string, fn: EventListener) => (live.delete(fn), remove(type, fn))) as typeof remove;
+      const caller = new AbortController();
+      for (let i = 0; i < 5; i++) expect((await session.client.capabilities(caller.signal)).kind).toBe("ok");
+      server.intercept = () => {
+        throw new TypeError("Failed to fetch");
+      };
+      await expect(session.client.capabilities(caller.signal)).rejects.toThrow("Failed to fetch");
+      expect(live.size).toBe(0);
+      server.intercept = (s) => new Promise((_, reject) => s.init.signal!.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), { name: "AbortError" }))));
+      const pending = session.client.capabilities(caller.signal);
+      await flush();
+      caller.abort();
+      await pending.catch(() => {});
+      expect(live.size).toBe(0);
+    } finally {
+      if (any) Object.defineProperty(AbortSignal, "any", any);
+      else delete (AbortSignal as unknown as { any?: unknown }).any;
+    }
+  });
+
   test("sign-out still clears this tab when botd can't be reached", async () => {
     const server = new FakeServer();
     server.signIn("ana");
