@@ -1,5 +1,6 @@
 // The desktop app's protocol v1 transport (ADR 0375). Every authenticated `/api/v1/` request
-// and event stream runs here, in the main process, with the active session's token from the
+// and event stream, and the Daily Briefing's own routes (ADR 0390), run here, in the main
+// process, with the active session's token from the
 // vault (ADR 0372); the page gets status, JSON bodies and stream bytes back, never the token.
 // Each session change (lock, switch, sign-out, purge, a new sign-in) starts a new generation:
 // every request and stream of the old one is aborted, and nothing it answers reaches a page.
@@ -116,6 +117,47 @@ export const parseSubscribe = (v) => {
 
 export const parseUnsubscribe = (v) =>
   exactKeys(v, ["subscriptionId"]) && typeof v.subscriptionId === "string" && SUBSCRIPTION_ID.test(v.subscriptionId) ? { subscriptionId: v.subscriptionId } : null;
+
+/**
+ * The Daily Briefing's own routes (ADR 0390): the person's Microsoft 365 source (ADR 0374)
+ * and Routine (ADR 0384), outside `/api/v1/`. The page names a call, never a path. `starts`
+ * marks the calls that start or change something: Q21 holds them while versions differ, as it
+ * holds commands. Stopping (pause, disconnect, turning it off) and reading never wait.
+ * src/protocol/briefing.ts has the same table; a test checks they match.
+ */
+export const BRIEFING_CALLS = Object.freeze({
+  sources: { method: "GET", path: "/api/sources" },
+  connect: { method: "POST", path: "/api/sources/m365/connect", starts: true },
+  disconnect: { method: "DELETE", path: "/api/sources/m365" },
+  message: { method: "GET", path: "/api/sources/m365/messages/{ref}" },
+  routine: { method: "GET", path: "/api/briefing/routine" },
+  setRoutine: { method: "PUT", path: "/api/briefing/routine", starts: true },
+  pause: { method: "POST", path: "/api/briefing/routine/pause" },
+  resume: { method: "POST", path: "/api/briefing/routine/resume", starts: true },
+  removeRoutine: { method: "DELETE", path: "/api/briefing/routine" },
+});
+/** Every path the token may go to: protocol v1, and the Daily Briefing's routes. */
+const SESSION_PATH = /^\/api\/(v1\/|sources(\/m365(\/connect|\/messages\/[A-Za-z0-9_.~-]{1,1024})?)?$|briefing\/routine(\/pause|\/resume)?$)/;
+/** R13's `HH:MM`, 24-hour. */
+export const LOCAL_TIME = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
+/** An IANA zone's shape (`UTC`, `Europe/Zurich`, `America/Argentina/Buenos_Aires`); botd checks it's real. */
+export const TIME_ZONE = /^[A-Za-z][A-Za-z0-9_+-]{0,31}(\/[A-Za-z0-9_+-]{1,32}){0,2}$/;
+
+export const parseBriefing = (v) => {
+  if (!exactKeys(v, ["generation", "call"], ["ref", "time", "timezone"]) || !isGeneration(v.generation)) return null;
+  if (typeof v.call !== "string" || !Object.hasOwn(BRIEFING_CALLS, v.call)) return null;
+  const out = { generation: v.generation, call: v.call };
+  if (v.call === "message") {
+    if (typeof v.ref !== "string" || !PATTERNS.OpaqueToken.test(v.ref)) return null;
+    out.ref = v.ref;
+  } else if (v.ref !== undefined) return null;
+  if (v.call === "setRoutine") {
+    if (typeof v.time !== "string" || !LOCAL_TIME.test(v.time) || typeof v.timezone !== "string" || !TIME_ZONE.test(v.timezone)) return null;
+    out.time = v.time;
+    out.timezone = v.timezone;
+  } else if (v.time !== undefined || v.timezone !== undefined) return null;
+  return out;
+};
 
 /**
  * Spots an `update_required` record in stream bytes without holding the stream: it keeps
@@ -307,7 +349,7 @@ export function createTransport({ vault, fetch, windows = () => [], clientBuild,
       }
       const extra = { Accept: "application/json" };
       if (body !== undefined) extra["Content-Type"] = "application/json";
-      const init = { method, headers: headers(extra, path.startsWith("/api/v1/") ? token : null), redirect: "error", signal: call.signal };
+      const init = { method, headers: headers(extra, SESSION_PATH.test(path) ? token : null), redirect: "error", signal: call.signal };
       if (body !== undefined) init.body = JSON.stringify(body);
       const res = await fetch(`${base}${path}`, init);
       const bytes = await readCapped(res, MAX_JSON_BYTES, call.signal);
@@ -456,6 +498,16 @@ export function createTransport({ vault, fetch, windows = () => [], clientBuild,
     command: ({ generation: gen, command }) => gated(gen) ?? exchange(gen, "/api/v1/commands", { method: "POST", body: { ...command, protocolVersion: PROTOCOL_VERSION } }),
     challenge: ({ generation: gen, cardId, request }) =>
       gated(gen) ?? exchange(gen, `/api/v1/cards/${cardId}/challenges`, { method: "POST", body: { ...request, protocolVersion: PROTOCOL_VERSION } }),
+    /** One Daily Briefing call (ADR 0390), on the active session, with a fixed method and path. */
+    briefing: ({ generation: gen, call, ref, time, timezone }) => {
+      const route = BRIEFING_CALLS[call];
+      if (route.starts) {
+        const held = gated(gen);
+        if (held) return held;
+      }
+      const path = route.path.replace("{ref}", ref ?? "");
+      return exchange(gen, path, { method: route.method, body: call === "setRoutine" ? { time, timezone } : undefined });
+    },
     subscribe,
     /** Only the window that opened a stream may close it. */
     unsubscribe({ subscriptionId }, contents) {

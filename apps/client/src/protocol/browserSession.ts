@@ -16,6 +16,11 @@ const CSRF_TOKEN = /^[A-Za-z0-9_-]{43}$/;
 const MUTATING = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 const SESSION_PATH = "/api/auth/session";
 const EXCHANGE_PATH = "/api/auth/session/exchange";
+/**
+ * The person's own routes outside `/api/v1/` this session may call (ADR 0390): the Daily
+ * Briefing's Microsoft 365 source (ADR 0374) and Routine (ADR 0384).
+ */
+export const PERSONAL_PATH = /^\/api\/(sources(\/m365(\/connect|\/messages\/[A-Za-z0-9_.~-]{1,1024})?)?|briefing\/routine(\/pause|\/resume)?)$/;
 /** `setTimeout` can't wait longer than this; a longer session is checked again then. */
 const MAX_TIMER_MS = 2_147_483_647;
 /** How soon, and at most how often, an expiry check botd couldn't answer is tried again. */
@@ -382,6 +387,25 @@ export class BrowserSession {
     return res;
   }
 
+  /**
+   * One request to the person's own routes (`PERSONAL_PATH`), with the same rules as the
+   * protocol client's: same origin, the cookie, the CSRF token on writes, and a `401` ends the
+   * session everywhere. Answers with the status and the JSON body, or null for none.
+   */
+  async personal(method: HttpMethod, path: string, body?: unknown): Promise<{ status: number; body: unknown }> {
+    if (!PERSONAL_PATH.test(path)) throw new TypeError("not one of the person's own routes");
+    const headers: Record<string, string> = { Accept: "application/json" };
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    const res = await this.send(this.url(path), { method, headers, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
+    let json: unknown = null;
+    try {
+      json = await res.json();
+    } catch {
+      json = null;
+    }
+    return { status: res.status, body: json };
+  }
+
   /** Stops listening to other tabs and closes this tab's streams, without ending the session. */
   close(): void {
     if (this.closed) return;
@@ -406,7 +430,7 @@ export class BrowserSession {
 
   private guarded(url: string): boolean {
     const path = new URL(url).pathname;
-    return path.startsWith("/api/v1/") || path === SESSION_PATH;
+    return path.startsWith("/api/v1/") || path === SESSION_PATH || PERSONAL_PATH.test(path);
   }
 
   /**

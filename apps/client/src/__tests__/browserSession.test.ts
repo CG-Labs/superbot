@@ -277,6 +277,39 @@ describe("BrowserSession: CSRF", () => {
   });
 });
 
+describe("BrowserSession: the person's own routes (ADR 0390)", () => {
+  test("reach only the Daily Briefing's routes, with the CSRF header on writes", async () => {
+    const server = new FakeServer();
+    server.signIn("ana");
+    const { session, sent } = track(tab(server, "a"));
+    await session.refresh();
+    server.intercept = (s) => (/^\/api\/(sources|briefing)/.test(s.path) ? respond(200, { ok: s.path }) : undefined);
+    expect(await session.personal("GET", "/api/sources")).toEqual({ status: 200, body: { ok: "/api/sources" } });
+    expect(await session.personal("PUT", "/api/briefing/routine", { time: "07:30", timezone: "UTC" })).toEqual({ status: 200, body: { ok: "/api/briefing/routine" } });
+    await session.personal("GET", "/api/sources/m365/messages/AAMk.x~1");
+    const [get, put] = sent().slice(-3);
+    expect(header(get.init.headers, CSRF_HEADER)).toEqual([]);
+    expect(header(put.init.headers, CSRF_HEADER)).toEqual([expect.stringMatching(/^[A-Za-z0-9_-]{43}$/)]);
+    expect(put.init.body).toBe('{"time":"07:30","timezone":"UTC"}');
+    const before = sent().length;
+    for (const path of ["/api/v1/snapshot", "/api/admin/users", "/api/sources/m365/messages/a/b", "/api/briefing/routine/../../admin", "/api/sources?x=1", "https://evil.example.test/api/sources"]) {
+      await expect(session.personal("GET", path)).rejects.toThrow(TypeError);
+    }
+    expect(sent()).toHaveLength(before);
+  });
+
+  test("a 401 on them ends the session", async () => {
+    const server = new FakeServer();
+    server.signIn("ana");
+    const { session, ended } = track(tab(server, "a"));
+    await session.refresh();
+    server.intercept = (s) => (s.path === "/api/briefing/routine" ? respond(401, { code: "unauthorized" }) : undefined);
+    expect((await session.personal("GET", "/api/briefing/routine")).status).toBe(401);
+    expect(session.state).toEqual({ status: "signed_out", reason: "expired" });
+    expect(ended).toEqual(["expired"]);
+  });
+});
+
 describe("BrowserSession: expiry", () => {
   test("a 401 on a v1 request ends the session, closes its streams and aborts its requests", async () => {
     const server = new FakeServer();

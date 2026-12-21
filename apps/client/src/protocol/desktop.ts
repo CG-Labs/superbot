@@ -38,6 +38,18 @@ export type ProtocolEvent =
 
 export type ProtocolResource = "capabilities" | "snapshot" | "history" | "reply" | "command";
 
+/** The Daily Briefing's calls (ADR 0390); the main process maps each to one method and path. */
+export type BriefingCall = "sources" | "connect" | "disconnect" | "message" | "routine" | "setRoutine" | "pause" | "resume" | "removeRoutine";
+
+export interface BriefingRequest {
+  call: BriefingCall;
+  /** `message` only: the citation's `ref`. */
+  ref?: string;
+  /** `setRoutine` only. */
+  time?: string;
+  timezone?: string;
+}
+
 /** The protocol calls of `window.superbotDesktop`, as `electron/preload.cjs` exposes them. */
 export interface DesktopProtocolBridge {
   protocolState(): Promise<ProtocolLifecycle>;
@@ -47,6 +59,7 @@ export interface DesktopProtocolBridge {
   protocolChallenge(request: { generation: number; cardId: string; request: { rev: string; digest: string } }): Promise<TransportAnswer>;
   protocolSubscribe(request: { generation: number; subscriptionId: string; cursor: string }): Promise<TransportAnswer>;
   protocolUnsubscribe(request: { subscriptionId: string }): Promise<void>;
+  protocolBriefing(request: { generation: number } & BriefingRequest): Promise<TransportAnswer>;
   onProtocolEvent(fn: (event: ProtocolEvent) => void): () => void;
   onProtocolLifecycle(fn: (state: ProtocolLifecycle) => void): () => void;
 }
@@ -59,6 +72,7 @@ export const PROTOCOL_CALLS: (keyof DesktopProtocolBridge)[] = [
   "protocolChallenge",
   "protocolSubscribe",
   "protocolUnsubscribe",
+  "protocolBriefing",
   "onProtocolEvent",
   "onProtocolLifecycle",
 ];
@@ -291,6 +305,19 @@ export class DesktopProtocol {
     if (!s || s.locked || !s.active) return null;
     const origin = originOf(s.active.server);
     return origin ? new ProtocolClient({ baseUrl: origin, fetch: this.fetchFor(s.generation) }) : null;
+  }
+
+  /**
+   * One Daily Briefing call (ADR 0390) on the active session. Throws `DesktopTransportError`
+   * when it can't be sent or the session changed before it answered.
+   */
+  async briefing(request: BriefingRequest): Promise<{ status: number; body: unknown }> {
+    const s = this.current;
+    if (!s || s.locked || !s.active) throw new DesktopTransportError(s?.locked ? "locked" : "no_session", s?.locked ? "SuperBot is locked." : "Sign in first.");
+    const gen = s.generation;
+    const ok = this.check(gen, await this.bridge.protocolBriefing({ generation: gen, ...request }));
+    if (ok.kind !== "response") throw new DesktopTransportError("invalid", "That request isn't allowed.");
+    return { status: ok.status, body: ok.json ? ok.body : null };
   }
 
   /** Discovery for a Server before signing in to it: public, so no session is used. `server` may have a path prefix. */
