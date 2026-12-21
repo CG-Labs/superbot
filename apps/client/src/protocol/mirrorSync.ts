@@ -142,6 +142,8 @@ export class MirrorSync {
   private stream: EventStream | null = null;
   /** The open stream reached `caught_up`: the next drop reconnects without a long wait. */
   private wentLive = false;
+  /** The open stream applied a commit or reached `caught_up`: the next rebuild needn't wait. */
+  private progressed = false;
   private loop: Promise<void> | null = null;
   private readonly refetching = new Set<string>();
   private readonly listeners = new Set<(state: MirrorState, view: MirrorView) => void>();
@@ -320,6 +322,7 @@ export class MirrorSync {
     }
     this.stream = res.body;
     this.wentLive = false;
+    this.progressed = false;
     this.phase = "streaming";
     this.error = null;
     const done = this.follow(res.body, session);
@@ -438,15 +441,19 @@ export class MirrorSync {
     }
   }
 
-  /** The automatic refetch: asks again after a transient failure while the reply stays broken. */
+  /**
+   * The automatic refetch: asks again after a transient failure, or when deltas held during the
+   * fetch still leave a hole past the prefix it got, while the reply stays broken.
+   */
   private async healReply(replyId: string): Promise<void> {
     if (this.refetching.has(replyId)) return;
     const session = this.session;
     this.refetching.add(replyId);
     try {
       for (let attempt = 0; ; attempt++) {
-        const [, transient] = await this.fetchReply(replyId, session);
-        if (!transient || attempt >= REFETCH_RETRIES) return;
+        const [outcome, transient] = await this.fetchReply(replyId, session);
+        const again = transient || (outcome === "applied" && this.mirror.previews.get(replyId)?.broken === true);
+        if (!again || attempt >= REFETCH_RETRIES) return;
         await this.sleep(this.delay(attempt), this.controller.signal);
         if (session !== this.session || !this.mirror.previews.get(replyId)?.broken) return;
       }
@@ -513,6 +520,7 @@ export class MirrorSync {
           // The cursor moved; a mirror that didn't is out of step and must be rebuilt.
           if (outcome !== "applied") throw new MirrorError(`commit ${record.data.seq} didn't follow the mirror`);
           this.mirror = next;
+          this.progressed = true;
         }
         break;
       case "delta":
@@ -523,7 +531,7 @@ export class MirrorSync {
         }
         break;
       case "caught_up":
-        if (verdict === "apply") this.wentLive = true;
+        if (verdict === "apply") this.wentLive = this.progressed = true;
         break;
       case "reset":
       case "update_required":
@@ -558,7 +566,10 @@ export class MirrorSync {
 
   private async run(session: number): Promise<void> {
     let failures = 0;
+    // Rebuilds in a row with no stream progress between them: the first is immediate, the rest back off.
+    let rebuilds = 0;
     const current = () => this.running && !this.locked && !this.disposed && session === this.session;
+    const rebuild = async () => rebuilds++ === 0 || (await this.pause(rebuilds - 2, session));
     while (current()) {
       if (this.cursor.state.updateRequired) return;
       if (this.cursor.resumeFrom() === null || this.mirror.stale) {
@@ -573,7 +584,10 @@ export class MirrorSync {
       const o = await this.openStream();
       if (!current()) return;
       if (!o.opened) {
-        if (o.reason === "resnapshot") continue;
+        if (o.reason === "resnapshot") {
+          if (!(await rebuild())) return;
+          continue;
+        }
         if (o.reason !== "error") return;
         if (!(await this.pause(failures++, session))) return;
         continue;
@@ -582,7 +596,11 @@ export class MirrorSync {
       if (end === "superseded" || !current()) return;
       // A side request can shut the gate or expire the cursor and close the stream under it.
       if (end === "update_required" || this.cursor.state.updateRequired) return;
-      if (end === "resnapshot" || this.mirror.stale) continue;
+      if (this.progressed) rebuilds = 0;
+      if (end === "resnapshot" || this.mirror.stale) {
+        if (!(await rebuild())) return;
+        continue;
+      }
       if (this.wentLive) failures = 0;
       if (!(await this.pause(failures++, session))) return;
     }

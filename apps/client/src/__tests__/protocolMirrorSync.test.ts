@@ -70,7 +70,7 @@ async function push(rig: Rig, ...records: Json[]) {
 }
 
 /** A botd whose snapshot is whatever the test last set, and which opens every stream. */
-function serve(rig: Rig, first: Json, extra: (req: Req) => Answer | Promise<Answer> | undefined = () => undefined) {
+function serve(rig: Rig, first: Json, extra: (req: Req) => Answer | undefined | Promise<Answer | undefined> = () => undefined) {
   const botd = { snapshot: first };
   rig.handle(async (req) => {
     const custom = await extra(req);
@@ -170,6 +170,50 @@ for (const mode of MODES) {
       expect(rig.sync.state.previews.get("rpl_1")).toMatchObject({ text: "You’ve got two meetings", broken: false });
       await push(rig, { event: "delta", data: { replyId: "rpl_1", runId: "run_1", threadId: "th_1", generation: 1, offset: 25, text: "." } });
       expect(rig.sync.state.previews.get("rpl_1")?.text).toBe("You’ve got two meetings.");
+    });
+
+    it("keeps text that streams in while a refetch is in flight", async () => {
+      const rig = await makeRig(mode, { sync: immediately });
+      rigs.push(rig);
+      const replies = [{ id: "rpl_1", runId: "run_1", threadId: "th_1", generation: 1, state: "streaming", text: "You’ve got", nextOffset: 12 }];
+      let release!: () => void;
+      const answered = new Promise<void>((r) => (release = r));
+      serve(rig, snap(40, { replies }), async (req) => {
+        if (req.path !== "/api/v1/replies/rpl_1") return undefined;
+        // botd read the prefix before " and a call." streamed; the answer lands after it.
+        await answered;
+        return { status: 200, body: { ...replies[0], text: "You’ve got two meetings", nextOffset: 25 } };
+      });
+      const d = (offset: number, text: string) => ({ event: "delta", data: { replyId: "rpl_1", runId: "run_1", threadId: "th_1", generation: 1, offset, text } });
+      rig.sync.start();
+      await settle();
+      await push(rig, d(17, "meetings"));
+      await push(rig, d(25, " and a call."));
+      expect(rig.sync.state.previews.get("rpl_1")).toMatchObject({ text: "You’ve got", broken: true });
+      release();
+      await settle();
+      expect(routes(rig).filter((r) => r === "GET /api/v1/replies/rpl_1")).toHaveLength(1);
+      expect(rig.sync.state.previews.get("rpl_1")).toMatchObject({ text: "You’ve got two meetings and a call.", bytes: 37, broken: false, pending: [] });
+      await push(rig, d(37, " Bring notes."));
+      expect(rig.sync.state.previews.get("rpl_1")?.text).toBe("You’ve got two meetings and a call. Bring notes.");
+    });
+
+    it("refetches again when what it held still leaves a hole past the prefix", async () => {
+      const rig = await makeRig(mode, { sync: immediately });
+      rigs.push(rig);
+      const replies = [{ id: "rpl_1", runId: "run_1", threadId: "th_1", generation: 1, state: "streaming", text: "You’ve got", nextOffset: 12 }];
+      const prefixes = ["You’ve got two meetings", "You’ve got two meetings and a call."];
+      serve(rig, snap(40, { replies }), (req) => {
+        if (req.path !== "/api/v1/replies/rpl_1") return undefined;
+        const text = prefixes.shift()!;
+        return { status: 200, body: { ...replies[0], text, nextOffset: new TextEncoder().encode(text).length } };
+      });
+      rig.sync.start();
+      await settle();
+      await push(rig, { event: "delta", data: { replyId: "rpl_1", runId: "run_1", threadId: "th_1", generation: 1, offset: 30, text: "a call." } });
+      await settle(16);
+      expect(routes(rig).filter((r) => r === "GET /api/v1/replies/rpl_1")).toHaveLength(2);
+      expect(rig.sync.state.previews.get("rpl_1")).toMatchObject({ text: "You’ve got two meetings and a call.", broken: false });
     });
 
     it("retries a refetch that failed on a dropped request or a busy Server, a bounded number of times", async () => {
@@ -396,6 +440,36 @@ for (const mode of MODES) {
       expect(delays).toEqual([100, 200, 400, 800]);
       expect(rig.sync.view.status).toBe("replaying");
       expect(rig.sync.state.seq).toBe("40");
+    });
+
+    it("backs off rebuilds that make no progress, and rebuilds at once after progress", async () => {
+      const delays: number[] = [];
+      let wake: () => void = () => {};
+      const rig = await makeRig(mode, { sync: { backoff: { min: 100, max: 1000 }, random: () => 1, sleep: (ms) => (delays.push(ms), new Promise<void>((r) => (wake = r))) } });
+      rigs.push(rig);
+      serve(rig, snap(40));
+      rig.sync.start();
+      await settle();
+      const unreadable = { event: "update_required", data: { serverVersion: "1.1" } };
+      const snapshots = () => routes(rig).filter((r) => r === "GET /api/v1/snapshot").length;
+      await push(rig, unreadable);
+      expect(delays).toEqual([]);
+      expect(snapshots()).toBe(2);
+      for (const ms of [100, 200, 400]) {
+        await push(rig, unreadable);
+        expect(rig.sync.view).toMatchObject({ status: "stale", canAct: false });
+        expect(delays.at(-1)).toBe(ms);
+        const before = snapshots();
+        wake();
+        await settle();
+        expect(snapshots()).toBe(before + 1);
+      }
+      // A stream that reached caught_up made progress: its rebuild is immediate and the backoff starts over.
+      await push(rig, caughtUp(40), unreadable);
+      expect(delays).toEqual([100, 200, 400]);
+      expect(snapshots()).toBe(6);
+      await push(rig, unreadable);
+      expect(delays).toEqual([100, 200, 400, 100]);
     });
 
     it("stops touching the transport once disposed", async () => {

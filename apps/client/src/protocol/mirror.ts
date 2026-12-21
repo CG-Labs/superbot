@@ -36,9 +36,19 @@ export interface Preview {
   text: string;
   /** The UTF-8 byte length of `text`: the offset the next delta must name. */
   bytes: number;
-  /** A hole or a disagreeing overlap: deltas are ignored until a refetch replaces the prefix. */
+  /** A hole or a disagreeing overlap: deltas wait in `pending` until a refetch replaces the prefix. */
   broken: boolean;
+  /** Deltas that arrived while broken, replayed over the refetched prefix: text past its cut isn't lost. */
+  pending: readonly PendingDelta[];
 }
+
+export interface PendingDelta {
+  offset: number;
+  text: string;
+}
+
+/** What a broken preview holds back for a refetch; past this, a later refetch's prefix covers it. */
+const PENDING_BYTES = 400_000;
 
 export interface MirrorState {
   /** The partition of the snapshot this mirror holds; null when empty. */
@@ -197,11 +207,11 @@ function upsertMessage(e: Edit, m: Message): void {
   e.map("messages").set(m.threadId, next);
 }
 
-function openReply(e: Edit, p: Omit<Preview, "bytes" | "broken"> & { bytes?: number }): void {
+function openReply(e: Edit, p: Omit<Preview, "bytes" | "broken" | "pending"> & { bytes?: number }): void {
   if (e.get("fenced").has(p.replyId)) return;
   const held = e.get("previews").get(p.replyId);
   if (held && held.generation >= p.generation) return;
-  e.map("previews").set(p.replyId, { ...p, bytes: p.bytes ?? utf8(p.text).length, broken: false });
+  e.map("previews").set(p.replyId, { ...p, bytes: p.bytes ?? utf8(p.text).length, broken: false, pending: [] });
 }
 
 /** A closed reply is fenced for good, whatever generation a later record names. */
@@ -345,26 +355,61 @@ export function applyCommit(state: MirrorState, record: CommitRecord): [MirrorSt
 
 /**
  * `appended` at the preview's end; `duplicate`, an exact repeat of bytes it holds; `broken`,
- * a hole or a disagreeing overlap, so the reply must be refetched; `ignored`, a reply this
- * mirror doesn't stream (unknown, closed, another generation, or already broken).
+ * a hole or a disagreeing overlap, so the reply must be refetched; `held`, kept for the refetch
+ * of a broken preview; `ignored`, a reply this mirror doesn't stream (unknown, closed, another
+ * generation).
  */
-export type DeltaOutcome = "appended" | "duplicate" | "broken" | "ignored";
+export type DeltaOutcome = "appended" | "duplicate" | "broken" | "held" | "ignored";
 
 export function applyDelta(state: MirrorState, d: ReplyDelta): [MirrorState, DeltaOutcome] {
   if (state.stale) return [state, "ignored"];
   const p = state.previews.get(d.replyId);
-  if (!p || p.broken || d.generation !== p.generation || state.fenced.has(d.replyId)) return [state, "ignored"];
+  if (!p || d.generation !== p.generation || state.fenced.has(d.replyId)) return [state, "ignored"];
+  const ours = d.threadId === p.threadId && d.runId === p.runId;
   const bytes = utf8(d.text);
   const previews = new Map(state.previews);
-  if (d.threadId === p.threadId && d.runId === p.runId) {
+  if (p.broken) {
+    if (!ours || p.pending.reduce((n, w) => n + utf8(w.text).length, bytes.length) > PENDING_BYTES) return [state, "ignored"];
+    previews.set(p.replyId, { ...p, pending: [...p.pending, { offset: d.offset, text: d.text }] });
+    return [{ ...state, previews }, "held"];
+  }
+  if (ours) {
     if (d.offset === p.bytes) {
       previews.set(p.replyId, { ...p, text: p.text + d.text, bytes: p.bytes + bytes.length });
       return [{ ...state, previews }, "appended"];
     }
     if (d.offset + bytes.length <= p.bytes && sameBytes(utf8(p.text).subarray(d.offset, d.offset + bytes.length), bytes)) return [state, "duplicate"];
   }
-  previews.set(p.replyId, { ...p, broken: true });
+  previews.set(p.replyId, { ...p, broken: true, pending: ours ? [{ offset: d.offset, text: d.text }] : [] });
   return [{ ...state, previews }, "broken"];
+}
+
+const strictUtf8 = new TextDecoder("utf-8", { fatal: true });
+
+/**
+ * Replays what a broken preview held over a refetched prefix: bytes past the prefix's end are
+ * appended where they agree with it, and a delta past a hole that remains keeps it broken.
+ */
+function replayPending(p: Preview, pending: readonly PendingDelta[]): Preview {
+  let { text, bytes } = p;
+  const sorted = [...pending].sort((a, b) => a.offset - b.offset);
+  for (let i = 0; i < sorted.length; i++) {
+    const w = sorted[i];
+    if (w.offset > bytes) return { ...p, text, bytes, broken: true, pending: sorted.slice(i) };
+    const wb = utf8(w.text);
+    if (w.offset + wb.length <= bytes) continue;
+    const held = utf8(text);
+    if (!sameBytes(held.subarray(w.offset), wb.subarray(0, bytes - w.offset))) continue;
+    let tail: string;
+    try {
+      tail = strictUtf8.decode(wb.subarray(bytes - w.offset));
+    } catch {
+      continue;
+    }
+    text += tail;
+    bytes = w.offset + wb.length;
+  }
+  return { ...p, text, bytes, broken: false, pending: [] };
 }
 
 /**
@@ -384,7 +429,8 @@ export function applyReplyState(state: MirrorState, raw: unknown): MirrorState {
   if (state.fenced.has(r.id)) return state;
   const held = state.previews.get(r.id);
   if (held && (r.generation < held.generation || (r.generation === held.generation && !held.broken && bytes < held.bytes))) return state;
-  e.map("previews").set(r.id, { replyId: r.id, runId: r.runId, threadId: r.threadId, generation: r.generation, text: r.text, bytes, broken: false });
+  const fresh: Preview = { replyId: r.id, runId: r.runId, threadId: r.threadId, generation: r.generation, text: r.text, bytes, broken: false, pending: [] };
+  e.map("previews").set(r.id, held?.broken && held.generation === r.generation ? replayPending(fresh, held.pending) : fresh);
   return e.done();
 }
 

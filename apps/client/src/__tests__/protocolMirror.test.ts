@@ -118,7 +118,7 @@ describe("a mirror from a snapshot", () => {
     expect(s.unread.total).toBe(1);
     expect(s.runs.get("run_1")?.state).toBe("running");
     expect(s.steps.get("stp_1")?.tool).toBe("calendar");
-    expect(s.previews.get("rpl_1")).toEqual({ replyId: "rpl_1", runId: "run_1", threadId: "th_1", generation: 1, text: "You’ve got", bytes: 12, broken: false });
+    expect(s.previews.get("rpl_1")).toEqual({ replyId: "rpl_1", runId: "run_1", threadId: "th_1", generation: 1, text: "You’ve got", bytes: 12, broken: false, pending: [] });
     expect(threadPreviews(s, "th_1").map((p) => p.replyId)).toEqual(["rpl_1"]);
     expect(s.cards.get("card_1")?.state).toBe("open");
     expect(workflowEnabled(s, "daily_briefing_v1")).toBe(true);
@@ -338,11 +338,16 @@ describe("reply deltas", () => {
     expect(applyDelta(s, delta(3, "’ve"))).toEqual([s, "duplicate"]);
   });
 
-  it("break at a hole or a disagreeing overlap, then ignore deltas until a refetch", () => {
+  it("break at a hole or a disagreeing overlap, then hold deltas for the refetch", () => {
     const [hole, h] = applyDelta(s0(), delta(20, "later"));
     expect(h).toBe("broken");
-    expect(hole.previews.get("rpl_1")).toMatchObject({ text: "You’ve got", broken: true });
-    expect(applyDelta(hole, delta(12, " two"))).toEqual([hole, "ignored"]);
+    expect(hole.previews.get("rpl_1")).toMatchObject({ text: "You’ve got", broken: true, pending: [{ offset: 20, text: "later" }] });
+    const [held, w] = applyDelta(hole, delta(12, " two"));
+    expect(w).toBe("held");
+    expect(held.previews.get("rpl_1")).toMatchObject({ text: "You’ve got", bytes: 12, broken: true, pending: [{ offset: 20, text: "later" }, { offset: 12, text: " two" }] });
+    expect(hole.previews.get("rpl_1")?.pending).toHaveLength(1);
+    expect(applyDelta(hole, delta(12, " x", { threadId: "th_2" }))).toEqual([hole, "ignored"]);
+    expect(applyDelta(hole, delta(12, " x", { generation: 2 }))).toEqual([hole, "ignored"]);
     expect(applyDelta(s0(), delta(0, "You have"))[1]).toBe("broken");
     expect(applyDelta(s0(), delta(12, " x", { threadId: "th_2" }))[1]).toBe("broken");
   });
@@ -360,10 +365,24 @@ describe("reply refetches", () => {
   const reply = (over: Json = {}) => ({ id: "rpl_1", runId: "run_1", threadId: "th_1", generation: 1, state: "streaming", text: "You’ve got two meetings", nextOffset: 25, ...over });
 
   it("replace a broken preview with the whole prefix", () => {
-    const [broken] = applyDelta(mirrorFromSnapshot(snapshot()), delta(30, "x"));
+    const [broken] = applyDelta(mirrorFromSnapshot(snapshot()), delta(17, "meetings"));
     const s = applyReplyState(broken, reply());
-    expect(s.previews.get("rpl_1")).toMatchObject({ text: "You’ve got two meetings", bytes: 25, broken: false });
+    expect(s.previews.get("rpl_1")).toEqual({ replyId: "rpl_1", runId: "run_1", threadId: "th_1", generation: 1, text: "You’ve got two meetings", bytes: 25, broken: false, pending: [] });
     expect(applyDelta(s, delta(25, " and a call."))[1]).toBe("appended");
+  });
+
+  it("keep text held during the fetch that runs past the prefix's end", () => {
+    const hold = (...ds: [number, string][]) => ds.reduce((s, [o, t]) => applyDelta(s, delta(o, t))[0], mirrorFromSnapshot(snapshot()));
+    const healed = (s: MirrorState) => applyReplyState(s, reply()).previews.get("rpl_1");
+    // Out of order, a repeat of what the prefix covers, and one that starts inside it.
+    expect(healed(hold([17, "meetings"], [29, " a call."], [22, "ngs and"]))).toMatchObject({ text: "You’ve got two meetings and a call.", bytes: 37, broken: false, pending: [] });
+    // An overlap that disagrees with the prefix is dropped; the prefix is botd's word.
+    expect(healed(hold([17, "meetings"], [22, "XYZ and"]))).toMatchObject({ text: "You’ve got two meetings", bytes: 25, broken: false });
+    // A hole past the prefix stays broken and keeps what lies beyond it for the next refetch.
+    expect(healed(hold([17, "meetings"], [30, "a call."]))).toMatchObject({ text: "You’ve got two meetings", bytes: 25, broken: true, pending: [{ offset: 30, text: "a call." }] });
+    // A newer generation's prefix owes nothing to the old one's deltas.
+    const s2 = applyReplyState(hold([17, "meetings"], [25, " and"]), reply({ generation: 2, text: "Sorry,", nextOffset: 6 }));
+    expect(s2.previews.get("rpl_1")).toMatchObject({ generation: 2, text: "Sorry,", broken: false, pending: [] });
   });
 
   it("never take an older prefix, an older generation or a fenced reply", () => {
