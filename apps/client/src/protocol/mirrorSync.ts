@@ -349,10 +349,16 @@ export class MirrorSync {
     if (this.refetching.has(replyId)) return "ignored";
     const session = this.session;
     this.refetching.add(replyId);
+    let outcome: FetchOutcome = "error";
     try {
-      return (await this.fetchReply(replyId, session))[0];
+      outcome = (await this.fetchReply(replyId, session))[0];
+      return outcome;
     } finally {
-      if (session === this.session) this.refetching.delete(replyId);
+      if (session === this.session) {
+        this.refetching.delete(replyId);
+        // A hole on the rebuilt mirror couldn't start its own refetch while this one was out.
+        if (outcome === "superseded" && this.autoRefetch && this.mirror.previews.get(replyId)?.broken) void this.healReply(replyId);
+      }
     }
   }
 
@@ -451,7 +457,9 @@ export class MirrorSync {
 
   /**
    * The automatic refetch: asks again after a transient failure, or when deltas held during the
-   * fetch still leave a hole past the prefix it got, while the reply stays broken.
+   * fetch still leave a hole past the prefix it got, while the reply stays broken. An answer
+   * dropped because a snapshot rebuilt the mirror mid-fetch is asked again at once if the rebuilt
+   * mirror's preview has broken meanwhile: its own hole couldn't start a refetch while this was out.
    */
   private async healReply(replyId: string): Promise<void> {
     if (this.refetching.has(replyId)) return;
@@ -460,6 +468,11 @@ export class MirrorSync {
     try {
       for (let attempt = 0; ; attempt++) {
         const [outcome, transient] = await this.fetchReply(replyId, session);
+        if (outcome === "superseded") {
+          if (session !== this.session || !this.mirror.previews.get(replyId)?.broken) return;
+          attempt--;
+          continue;
+        }
         const again = transient || (outcome === "applied" && this.mirror.previews.get(replyId)?.broken === true);
         if (!again || attempt >= REFETCH_RETRIES) return;
         await this.sleep(this.delay(attempt), this.controller.signal);

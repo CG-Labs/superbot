@@ -301,6 +301,41 @@ for (const mode of MODES) {
       expect(rig.sync.view.status).toBe("replaying");
     });
 
+    it("heals a hole on the rebuilt mirror once a fetch from before the rebuild is dropped", async () => {
+      const rig = await makeRig(mode, { sync: immediately });
+      rigs.push(rig);
+      const reply = (text: string) => ({ id: "rpl_1", runId: "run_1", threadId: "th_1", generation: 1, state: "streaming", text, nextOffset: new TextEncoder().encode(text).length });
+      let release!: () => void;
+      const answered = new Promise<void>((r) => (release = r));
+      let fetched = 0;
+      const botd = serve(rig, snap(40, { replies: [reply("You’ve got")] }), async (req) => {
+        if (req.path !== "/api/v1/replies/rpl_1") return undefined;
+        if (++fetched === 1) {
+          await answered;
+          return { status: 200, body: reply("You’ve got two meetings") };
+        }
+        return { status: 200, body: reply("You’ve got two meetings and a call.") };
+      });
+      const d = (offset: number, text: string) => ({ event: "delta", data: { replyId: "rpl_1", runId: "run_1", threadId: "th_1", generation: 1, offset, text } });
+      rig.sync.start();
+      await settle();
+      await push(rig, d(17, "meetings"));
+      expect(fetched).toBe(1);
+
+      // A gap rebuilds the mirror mid-fetch, and the rebuilt preview breaks while that fetch is out.
+      botd.snapshot = snap(43, { replies: [reply("You’ve got two meetings")] });
+      await push(rig, created(43, "Out of order."));
+      expect(rig.sync.state).toMatchObject({ seq: "43", stale: false });
+      await push(rig, d(30, "a call."));
+      expect(rig.sync.state.previews.get("rpl_1")?.broken).toBe(true);
+      expect(fetched).toBe(1);
+
+      release();
+      await settle();
+      expect(fetched).toBe(2);
+      expect(rig.sync.state.previews.get("rpl_1")).toMatchObject({ text: "You’ve got two meetings and a call.", broken: false });
+    });
+
     it("restarts paging from a fresh snapshot when a history token expires", async () => {
       const rig = await makeRig(mode, { sync: immediately });
       rigs.push(rig);
