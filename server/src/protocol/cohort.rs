@@ -415,6 +415,24 @@ pub async fn set_flag(State(app): State<AppState>, Extension(by): Extension<Who>
     answer(&app, &cohort, changed)
 }
 
+/// What joining depends on: the person's cohort, and whether they still exist unerased, so an
+/// erasure that lands mid-request can't put them back ([`erase`]).
+fn joining(c: &Connection, account: &str) -> rusqlite::Result<(Option<String>, bool)> {
+    let present = c.query_row("SELECT 1 FROM users WHERE id = ? AND erased_at IS NULL", [account], |_| Ok(())).optional()?.is_some();
+    Ok((cohort_of(c, account)?, present))
+}
+
+fn plan_join((was, present): &(Option<String>, bool), cohort: &str, account: &str) -> Result<Plan, ApiError> {
+    if !present {
+        return Err(not_found("User"));
+    }
+    Ok(match was {
+        Some(w) if w == cohort => None,
+        Some(_) => Some(("cohort.member_moved", ("user", account.into()))),
+        None => Some(("cohort.member_added", ("user", account.into()))),
+    })
+}
+
 /// `PUT /api/admin/cohorts/{cohort}/members/{user} {reason?}`: puts a person (by id or
 /// email) in a cohort, moving them out of any other, audited `cohort.member_added` or
 /// `cohort.member_moved`. A person is in at most one cohort.
@@ -427,15 +445,9 @@ pub async fn add_member(State(app): State<AppState>, Extension(by): Extension<Wh
     let changed = change(
         &app,
         &by,
-        |c| cohort_of(c, &u.id),
-        |was| {
-            Ok(match was {
-                Some(w) if *w == cohort => None,
-                Some(_) => Some(("cohort.member_moved", ("user", u.id.clone()))),
-                None => Some(("cohort.member_added", ("user", u.id.clone()))),
-            })
-        },
-        |c, from, revision| {
+        |c| joining(c, &u.id),
+        |seen| plan_join(seen, &cohort, &u.id),
+        |c, (from, _), revision| {
             c.execute(
                 "INSERT INTO protocol_cohort_members (account, cohort, revision, changed_at, changed_by) VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT (account) DO UPDATE SET cohort = ?2, revision = ?3, changed_at = ?4, changed_by = ?5",
@@ -535,6 +547,32 @@ mod tests {
         if once.replace(false) {
             sql(app, s);
         }
+    }
+
+    #[test]
+    fn someone_erased_while_being_added_stays_out() {
+        let app = app();
+        let ana = app.db.create_user(None, Some("ana@example.com"), "Ana", crate::rbac::Role::Member).unwrap().id;
+        let once = std::cell::Cell::new(true);
+        let got = change(
+            &app,
+            &Who::system("test"),
+            |c| joining(c, &ana),
+            |seen| {
+                if once.replace(false) {
+                    app.db.erase_user(&ana, "erased-1", None, &[]).unwrap();
+                }
+                plan_join(seen, "pilot_a", &ana)
+            },
+            |c, _, revision| {
+                c.execute("INSERT INTO protocol_cohort_members (account, cohort, revision, changed_at) VALUES (?1, 'pilot_a', ?2, 0)", params![ana, revision])?;
+                Ok(json!({}))
+            },
+        );
+        assert_eq!(got.err().map(|e| e.0), Some(StatusCode::NOT_FOUND), "planned again after the erasure");
+        assert_eq!(with(&app, |c| cohort_of(c, &ana)).unwrap(), None, "not put back");
+        assert_eq!(with(&app, revision).unwrap(), 0);
+        assert!(events(&app).iter().all(|e| !e.action.starts_with("cohort.")), "no cohort event");
     }
 
     #[test]
