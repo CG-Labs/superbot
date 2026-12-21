@@ -2,12 +2,19 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { CredentialStoreUnavailable, memoryStore } from "./credentials.mjs";
 import { serverId } from "./login.mjs";
-import { createVault, INDEX_KEY, parseAccount, parseSignIn, secretKey, SessionError, sessionActions } from "./sessions.mjs";
+import { accountPrefix, createVault, INDEX_KEY, parseAccount, parseSignIn, SessionError, sessionActions } from "./sessions.mjs";
 
 const A = "https://a.example.com";
 const B = "https://b.example.com";
 const tok = (n) => `sbs_${String(n).repeat(64).slice(0, 64)}`;
-const signed = (base, id, token, extra = {}) => ({ base, token, account: { id, name: id.toUpperCase(), email: `${id}@example.com` }, session: { id: `s_${id}`, expiresAt: extra.expiresAt ?? 10_000 } });
+const signed = (base, id, token, extra = {}) => ({ base, token, account: { id, name: id.toUpperCase(), email: `${id}@example.com` }, session: { id: extra.sessionId ?? `s_${token}`, expiresAt: extra.expiresAt ?? 10_000 } });
+
+/** The tokens kept for one Account at one Server: one while signed in, none after. */
+async function tokensOf(store, base, accountId) {
+  const prefix = accountPrefix(serverId(base), accountId);
+  const keys = (await store.keys()).filter((k) => k.startsWith(prefix));
+  return Promise.all(keys.map((k) => store.get(k)));
+}
 
 function setup(now = () => 1000) {
   const store = memoryStore();
@@ -27,9 +34,9 @@ describe("the session vault", () => {
     const status = await vault.add(signed(B, "alice", tok(3)));
     assert.equal(status.accounts.length, 3);
     assert.deepEqual(status.active, { serverId: serverId(B), accountId: "alice" });
-    assert.equal(await store.get(secretKey(serverId(A), "alice")), tok(1));
-    assert.equal(await store.get(secretKey(serverId(A), "bob")), tok(2));
-    assert.equal(await store.get(secretKey(serverId(B), "alice")), tok(3));
+    assert.deepEqual(await tokensOf(store, A, "alice"), [tok(1)]);
+    assert.deepEqual(await tokensOf(store, A, "bob"), [tok(2)]);
+    assert.deepEqual(await tokensOf(store, B, "alice"), [tok(3)]);
     assert.deepEqual(await vault.tokenFor(serverId(B)), { server: B, token: tok(3) });
     assert.equal(await vault.tokenFor(serverId(A)), null, "only the active account's Server");
 
@@ -51,7 +58,7 @@ describe("the session vault", () => {
     await vault.add(signed(A, "alice", tok(1)));
     await vault.add(signed(A, "alice", tok(2)));
     assert.equal((await vault.status()).accounts.length, 1);
-    assert.equal(await store.get(secretKey(serverId(A), "alice")), tok(2));
+    assert.deepEqual(await tokensOf(store, A, "alice"), [tok(2)]);
     assert.deepEqual(revoked, [[`${A}/api/auth/session`, `Bearer ${tok(1)}`]]);
   });
 
@@ -81,8 +88,8 @@ describe("the session vault", () => {
     await vault.add(signed(B, "bob", tok(2)));
     const status = await vault.signOut({ serverId: serverId(B), accountId: "bob" });
     assert.deepEqual(revoked, [[`${B}/api/auth/session`, `Bearer ${tok(2)}`]]);
-    assert.equal(await store.get(secretKey(serverId(B), "bob")), null);
-    assert.equal(await store.get(secretKey(serverId(A), "alice")), tok(1));
+    assert.deepEqual(await tokensOf(store, B, "bob"), []);
+    assert.deepEqual(await tokensOf(store, A, "alice"), [tok(1)]);
     assert.deepEqual(status.active, { serverId: serverId(A), accountId: "alice" });
   });
 
@@ -106,10 +113,23 @@ describe("the session vault", () => {
     await assert.rejects(vault.add(signed(A, "alice", tok(2))), /disk full/);
     await assert.rejects(vault.add(signed(B, "bob", tok(3))), /disk full/);
     store.set = set;
-    assert.equal(await store.get(secretKey(serverId(A), "alice")), tok(1));
-    assert.equal(await store.get(secretKey(serverId(B), "bob")), null);
+    assert.deepEqual(await tokensOf(store, A, "alice"), [tok(1)]);
+    assert.deepEqual(await tokensOf(store, B, "bob"), []);
     assert.deepEqual(await vault.tokenFor(), { server: A, token: tok(1) });
     assert.deepEqual(revoked, [], "the old session stays live and in use");
+  });
+
+  it("survives a full disk: a failed re-sign-in only deletes, never rewrites", async () => {
+    const { store, revoked, vault } = setup();
+    await vault.add(signed(A, "alice", tok(1)));
+    const set = store.set;
+    let writes = 0;
+    store.set = async (key, value) => (writes++ === 0 ? set(key, value) : Promise.reject(new Error("ENOSPC")));
+    await assert.rejects(vault.add(signed(A, "alice", tok(2))), /ENOSPC/);
+    store.set = set;
+    assert.deepEqual(await tokensOf(store, A, "alice"), [tok(1)]);
+    assert.deepEqual(await vault.tokenFor(), { server: A, token: tok(1) });
+    assert.deepEqual(revoked, []);
   });
 
   it("keeps the token and the account when signing out can't save the index", async () => {
@@ -119,7 +139,7 @@ describe("the session vault", () => {
     store.set = async (key, value) => (key === INDEX_KEY ? Promise.reject(new Error("disk full")) : set(key, value));
     await assert.rejects(vault.signOut({ serverId: serverId(A), accountId: "alice" }), /disk full/);
     store.set = set;
-    assert.equal(await store.get(secretKey(serverId(A), "alice")), tok(1));
+    assert.deepEqual(await tokensOf(store, A, "alice"), [tok(1)]);
     assert.equal((await vault.status()).accounts.length, 1);
     assert.deepEqual(revoked, []);
     await vault.signOut({ serverId: serverId(A), accountId: "alice" });

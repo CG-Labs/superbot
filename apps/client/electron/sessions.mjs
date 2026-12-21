@@ -8,8 +8,12 @@ import { isLabel, isProvider, revokeSession, serverBase, serverId, signIn as run
 
 export const INDEX_KEY = "superbot/index";
 const SESSION_PREFIX = "superbot/session/";
-const accountKey = (accountId) => crypto.createHash("sha256").update(accountId, "utf8").digest("hex").slice(0, 32);
-export const secretKey = (sid, accountId) => `${SESSION_PREFIX}${sid}/${accountKey(accountId)}`;
+const hash = (s, n) => crypto.createHash("sha256").update(s, "utf8").digest("hex").slice(0, n);
+/** Every session of one Account at one Server is kept under this prefix. */
+export const accountPrefix = (sid, accountId) => `${SESSION_PREFIX}${sid}/${hash(accountId, 32)}/`;
+/** Each session has its own key, so a new one never overwrites the one in use. */
+export const secretKey = (sid, accountId, sessionId) => `${accountPrefix(sid, accountId)}${hash(String(sessionId), 16)}`;
+const entryKey = (a) => secretKey(a.serverId, a.accountId, a.sessionId);
 
 const SERVER_ID = /^[0-9a-f]{32}$/;
 const isAccountId = (a) => typeof a === "string" && a.length > 0 && a.length <= 256;
@@ -81,26 +85,34 @@ export function createVault({ store, fetch, now = Date.now }) {
     /** Throws CredentialStoreUnavailable before any browser opens, if there's nowhere safe to keep a session. */
     ensureAvailable: () => serial(async () => void (await store.get(INDEX_KEY))),
 
+    /**
+     * Keeps a new session. Its token goes under its own key and the index switches to it in
+     * one write; only then is the replaced session revoked and its token deleted. A failed
+     * index write deletes the new token and nothing else, so the account stays as it was
+     * even on a full disk.
+     */
     add: ({ base, token, account, session }) =>
       serial(async () => {
         const index = await load();
         if (index.locked) throw new SessionError("Unlock SuperBot first.", "locked");
         const sid = serverId(base);
-        const key = secretKey(sid, account.id);
-        const previous = await store.get(key);
-        await store.set(key, token);
         const entry = { serverId: sid, server: base, accountId: account.id, name: account.name, email: account.email, sessionId: session.id, expiresAt: session.expiresAt, addedAt: now() };
+        const old = index.accounts.find((a) => same(a, entry));
+        const key = entryKey(entry);
+        const oldKey = old && entryKey(old);
+        const oldToken = oldKey && oldKey !== key ? await store.get(oldKey) : null;
+        await store.set(key, token);
         index.accounts = [...index.accounts.filter((a) => !same(a, entry)), entry];
         index.active = { serverId: sid, accountId: account.id };
         try {
           await save(index);
         } catch (e) {
-          // Put the account back as it was; the caller revokes the new token.
-          if (previous) await store.set(key, previous);
-          else await store.delete(key);
+          // The caller revokes the new token.
+          if (key !== oldKey) await store.delete(key).catch(() => {});
           throw e;
         }
-        if (previous && previous !== token) await revokeSession(base, previous, { fetch });
+        if (oldToken && oldToken !== token) await revokeSession(base, oldToken, { fetch });
+        if (oldKey && oldKey !== key) await store.delete(oldKey).catch(() => {});
         return view(index, true);
       }),
 
@@ -141,8 +153,8 @@ export function createVault({ store, fetch, now = Date.now }) {
         const index = await load();
         const target = { serverId: sid, accountId };
         const entry = index.accounts.find((a) => same(a, target));
-        const key = secretKey(sid, accountId);
-        const token = await store.get(key);
+        const key = entry && entryKey(entry);
+        const token = key ? await store.get(key) : null;
         index.accounts = index.accounts.filter((a) => !same(a, target));
         if (same(index.active, target)) {
           const next = index.accounts.at(-1);
@@ -150,7 +162,7 @@ export function createVault({ store, fetch, now = Date.now }) {
         }
         await save(index);
         if (entry && token) await revokeSession(entry.server, token, { fetch });
-        await store.delete(key);
+        if (key) await store.delete(key);
         return view(index, true);
       }),
 
@@ -167,7 +179,7 @@ export function createVault({ store, fetch, now = Date.now }) {
         for (const a of index.accounts) {
           let token = null;
           try {
-            token = await store.get(secretKey(a.serverId, a.accountId));
+            token = await store.get(entryKey(a));
           } catch {
             // Can't read it, can still delete it.
           }
@@ -188,7 +200,7 @@ export function createVault({ store, fetch, now = Date.now }) {
         if (index.locked || !index.active || (sid && index.active.serverId !== sid)) return null;
         const entry = index.accounts.find((a) => same(a, index.active));
         if (!entry || (typeof entry.expiresAt === "number" && entry.expiresAt <= now())) return null;
-        const token = await store.get(secretKey(entry.serverId, entry.accountId));
+        const token = await store.get(entryKey(entry));
         return token ? { server: entry.server, token } : null;
       }),
   };
