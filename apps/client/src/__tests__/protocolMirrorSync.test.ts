@@ -25,7 +25,7 @@ const message = (id: string, seq: number, text: string, threadId = "th_1"): Json
   createdAt: 1797724800000 + seq,
 });
 
-function snap(head: number, opts: { epoch?: string; account?: string; messages?: Json[]; replies?: Json[] } = {}): Json {
+function snap(head: number, opts: { epoch?: string; account?: string; messages?: Json[]; replies?: Json[]; history?: string } = {}): Json {
   const epoch = opts.epoch ?? "ep_1";
   return {
     protocolVersion: "1.0",
@@ -39,7 +39,7 @@ function snap(head: number, opts: { epoch?: string; account?: string; messages?:
     arrangement: { rev: "1", order: [], pins: [] },
     threads: [],
     messages: opts.messages ?? [message("msg_1", head, `${opts.account ?? "acct_ana"} at ${head}`)],
-    history: [],
+    history: opts.history ? [{ threadId: "th_1", token: opts.history }] : [],
     drafts: [],
     readMarkers: [],
     unread: { total: 0, threads: [], bots: [] },
@@ -170,6 +170,110 @@ for (const mode of MODES) {
       expect(rig.sync.state.previews.get("rpl_1")).toMatchObject({ text: "You’ve got two meetings", broken: false });
       await push(rig, { event: "delta", data: { replyId: "rpl_1", runId: "run_1", threadId: "th_1", generation: 1, offset: 25, text: "." } });
       expect(rig.sync.state.previews.get("rpl_1")?.text).toBe("You’ve got two meetings.");
+    });
+
+    it("retries a refetch that failed on a dropped request or a busy Server, a bounded number of times", async () => {
+      const replies = [{ id: "rpl_1", runId: "run_1", threadId: "th_1", generation: 1, state: "streaming", text: "You’ve got", nextOffset: 12 }];
+      const healed = { status: 200, body: { ...replies[0], text: "You’ve got two meetings", nextOffset: 25 } };
+      const hole = { event: "delta", data: { replyId: "rpl_1", runId: "run_1", threadId: "th_1", generation: 1, offset: 20, text: "meetings" } };
+      const fetches = (rig: Rig) => routes(rig).filter((r) => r === "GET /api/v1/replies/rpl_1").length;
+      const busy = { status: 503, body: { code: "unavailable", error: "Busy." } };
+
+      const flaky = await makeRig(mode, { sync: immediately });
+      rigs.push(flaky);
+      const answers: (Answer | "drop")[] = ["drop", busy, healed];
+      serve(flaky, snap(40, { replies }), (req) => {
+        if (req.path !== "/api/v1/replies/rpl_1") return undefined;
+        const a = answers.shift()!;
+        if (a === "drop") throw new TypeError("network down");
+        return a;
+      });
+      flaky.sync.start();
+      await settle();
+      await push(flaky, hole);
+      await settle(32);
+      expect(fetches(flaky)).toBe(3);
+      expect(flaky.sync.state.previews.get("rpl_1")).toMatchObject({ text: "You’ve got two meetings", broken: false });
+
+      const down = await makeRig(mode, { sync: immediately });
+      rigs.push(down);
+      serve(down, snap(40, { replies }), (req) => (req.path === "/api/v1/replies/rpl_1" ? busy : undefined));
+      down.sync.start();
+      await settle();
+      await push(down, hole);
+      await settle(64);
+      expect(fetches(down)).toBe(5);
+      expect(down.sync.state.previews.get("rpl_1")?.broken).toBe(true);
+      expect(down.sync.view.status).toBe("replaying");
+
+      const gone = await makeRig(mode, { sync: immediately });
+      rigs.push(gone);
+      serve(gone, snap(40, { replies }), (req) => (req.path === "/api/v1/replies/rpl_1" ? { status: 404, body: { code: "not_found", error: "No such reply." } } : undefined));
+      gone.sync.start();
+      await settle();
+      await push(gone, hole);
+      await settle(32);
+      expect(fetches(gone)).toBe(1);
+    });
+
+    it("restarts paging from a fresh snapshot when a history token expires", async () => {
+      const rig = await makeRig(mode, { sync: immediately });
+      rigs.push(rig);
+      const botd = serve(rig, snap(40, { history: "hist_th_1_40" }), (req) => {
+        if (req.path === "/api/v1/history?token=hist_th_1_40") return { status: 410, body: { code: "page_expired", error: "This page has expired." } };
+        if (req.path === "/api/v1/history?token=hist_th_1_42") return { status: 200, body: { threadId: "th_1", messages: [message("msg_0", 5, "Older.")] } };
+        return undefined;
+      });
+      rig.sync.start();
+      await settle();
+      await push(rig, caughtUp(40));
+      botd.snapshot = snap(42, { history: "hist_th_1_42" });
+      expect(await rig.sync.loadOlder("th_1")).toBe("expired");
+      await settle();
+      expect(routes(rig)).toEqual(["GET /api/v1/snapshot", "events c_ep_1_40", "GET /api/v1/history?token=hist_th_1_40", "GET /api/v1/snapshot", "events c_ep_1_42"]);
+      expect(rig.sync.state).toMatchObject({ seq: "42", stale: false });
+      expect(rig.sync.state.history.get("th_1")).toBe("hist_th_1_42");
+      expect(await rig.sync.loadOlder("th_1")).toBe("applied");
+      expect(texts(rig.sync.state)).toEqual(["Older.", "acct_ana at 42"]);
+    });
+
+    for (const step of ["refreshCapabilities", "refetchReply", "loadOlder"] as const) {
+      it(`goes read-only with the update banner when ${step} gets 426`, async () => {
+        const rig = await makeRig(mode, { sync: immediately });
+        rigs.push(rig);
+        serve(rig, snap(40, { history: "hist_th_1_40" }), (req) =>
+          /^\/api\/v1\/(capabilities|replies|history)/.test(req.path) ? { status: 426, body: OLDER } : undefined,
+        );
+        rig.sync.start();
+        await settle();
+        await push(rig, created(41, "Two meetings."), caughtUp(41));
+        expect(rig.sync.view.canAct).toBe(true);
+        const outcome = step === "refreshCapabilities" ? rig.sync.refreshCapabilities() : step === "refetchReply" ? rig.sync.refetchReply("rpl_1") : rig.sync.loadOlder("th_1");
+        expect(await outcome).toBe("update_required");
+        const before = rig.requests.length;
+        await settle();
+        expect(rig.requests.length).toBe(before);
+        expect(rig.sync.state).toMatchObject({ seq: "41", stale: true });
+        expect(texts(rig.sync.state)).toContain("Two meetings.");
+        expect(rig.sync.view).toMatchObject({ status: "update_required", updateRequired: true, canAct: false, update: { serverVersion: "1.1" } });
+      });
+    }
+
+    it("runs one loop after a stop and an immediate start", async () => {
+      // Two loops would close each other's streams without end; a bounded nap budget turns that into a failure, not a hang.
+      let naps = 20;
+      const sleep = () => (naps-- > 0 ? Promise.resolve() : new Promise<void>(() => {}));
+      const { rig } = track(await live(mode, { sync: { sleep } }));
+      const before = rig.requests.length;
+      rig.sync.stop();
+      rig.sync.start();
+      await settle(16);
+      expect(routes(rig).slice(before)).toEqual(["events c_ep_1_41"]);
+      await push(rig, created(42, "And a call."), caughtUp(42));
+      await settle(16);
+      expect(routes(rig).slice(before)).toEqual(["events c_ep_1_41"]);
+      expect(rig.sync.state.seq).toBe("42");
+      expect(rig.sync.view.status).toBe("live");
     });
 
     it("stops at update_required and keeps the mirror read-only", async () => {

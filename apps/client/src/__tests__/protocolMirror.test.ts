@@ -138,6 +138,16 @@ describe("a mirror from a snapshot", () => {
     expect(() => mirrorFromSnapshot({ ...snapshot(), unread: undefined })).toThrow(/unread is missing/);
   });
 
+  it("counts a length limit in code points, so emoji up to the limit load", () => {
+    const named = (name: string) => snapshot({ bots: [{ id: "bot_1", name, rev: "1" }] });
+    expect(mirrorFromSnapshot(named("🤖".repeat(200))).bots.get("bot_1")?.name).toHaveLength(400);
+    expect(mirrorFromSnapshot(named(`${"é".repeat(199)}🤖`)).bots.size).toBe(1);
+    expect(() => mirrorFromSnapshot(named("🤖".repeat(201)))).toThrow(/bots\[0\]\.name/);
+    expect(() => mirrorFromSnapshot(named("a".repeat(201)))).toThrow(/at most 200/);
+    // A lone surrogate is still one code point.
+    expect(() => mirrorFromSnapshot(named("\ud83e".repeat(201)))).toThrow(/at most 200/);
+  });
+
   it("refuses a message past the snapshot's head, and a prefix whose offset isn't its byte length", () => {
     expect(() => mirrorFromSnapshot(snapshot({ messages: [msg("msg_9", 41, "From the future")] }))).toThrow(/after the snapshot's head/);
     const replies = [{ id: "rpl_1", runId: "run_1", threadId: "th_1", generation: 1, state: "streaming", text: "You’ve got", nextOffset: 10 }];

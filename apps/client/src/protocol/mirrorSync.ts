@@ -91,7 +91,10 @@ export interface MirrorView {
 export type SnapshotOutcome = "ok" | "update_required" | "unauthorized" | "no_session" | "foreign" | "error" | "superseded";
 export type OpenFailure = "resnapshot" | "update_required" | "unauthorized" | "no_session" | "error" | "superseded";
 export type Opened = { opened: true; done: Promise<StreamEnd | "superseded"> } | { opened: false; reason: OpenFailure };
-export type FetchOutcome = "applied" | "ignored" | "none" | "expired" | "unauthorized" | "no_session" | "error" | "superseded";
+export type FetchOutcome = "applied" | "ignored" | "none" | "expired" | "update_required" | "unauthorized" | "no_session" | "error" | "superseded";
+
+/** Automatic refetches of a broken reply after a dropped request or a busy Server, before waiting for the next reconnect. */
+const REFETCH_RETRIES = 4;
 
 export interface MirrorSyncOptions {
   /** Refetch a reply as soon as its preview breaks. Tests that check the broken state turn it off. */
@@ -125,7 +128,10 @@ type Phase = "idle" | "snapshotting" | "streaming" | "reconnecting";
 export class MirrorSync {
   private mirror: MirrorState = emptyMirror();
   private readonly cursor = new StreamCursor();
-  /** Bumped on every session change, so an answer for an older session never lands. */
+  /**
+   * Bumped on every session change and every stop, so neither an answer nor a loop from before
+   * it lands: each run of the loop lives only as long as the value it started with.
+   */
   private session = 0;
   private phase: Phase = "idle";
   private error: string | null = null;
@@ -197,10 +203,8 @@ export class MirrorSync {
   /** Stops the loop and closes the stream; the mirror stays, read-only. */
   stop(): void {
     this.running = false;
-    this.controller.abort();
-    this.controller = new AbortController();
-    this.closeStream();
-    this.loop = null;
+    this.retire();
+    this.phase = "idle";
     this.emit();
   }
 
@@ -266,10 +270,7 @@ export class MirrorSync {
         return "ok";
       }
       case "update_required":
-        // Q21: what's held stays readable; nothing applies until the versions match.
-        this.cursor.updateRequired(res.body);
-        this.mirror = markStale(this.mirror);
-        this.emit();
+        this.shutGate(res.body);
         return "update_required";
       case "unauthorized":
         this.clear();
@@ -307,9 +308,7 @@ export class MirrorSync {
           this.invalidate();
           return { opened: false, reason: "resnapshot" };
         case "update_required":
-          this.cursor.updateRequired(res.body);
-          this.mirror = markStale(this.mirror);
-          this.emit();
+          this.shutGate(res.body);
           return { opened: false, reason: "update_required" };
         case "unauthorized":
           return { opened: false, reason: "unauthorized" };
@@ -325,7 +324,7 @@ export class MirrorSync {
     this.error = null;
     const done = this.follow(res.body, session);
     this.emit();
-    if (this.autoRefetch) for (const p of this.mirror.previews.values()) if (p.broken) void this.refetchReply(p.replyId);
+    if (this.autoRefetch) for (const p of this.mirror.previews.values()) if (p.broken) void this.healReply(p.replyId);
     return { opened: true, done };
   }
 
@@ -337,31 +336,20 @@ export class MirrorSync {
 
   /** `GET /api/v1/replies/{id}`: the whole prefix, after a hole in its deltas. */
   async refetchReply(replyId: string): Promise<FetchOutcome> {
-    const client = this.client();
-    if (!client) return "no_session";
     if (this.refetching.has(replyId)) return "ignored";
     const session = this.session;
     this.refetching.add(replyId);
     try {
-      const res = await client.reply(replyId, this.controller.signal);
-      if (session !== this.session) return "superseded";
-      if (res.kind === "unauthorized") return "unauthorized";
-      if (res.kind !== "ok") return "error";
-      const next = applyReplyState(this.mirror, res.body);
-      if (next === this.mirror) return "ignored";
-      this.mirror = next;
-      this.emit();
-      return "applied";
-    } catch (e) {
-      if (session !== this.session) return "superseded";
-      this.error = why(e);
-      return "error";
+      return (await this.fetchReply(replyId, session))[0];
     } finally {
       if (session === this.session) this.refetching.delete(replyId);
     }
   }
 
-  /** The next page of older messages for a thread, from the token the mirror holds for it. */
+  /**
+   * The next page of older messages for a thread, from the token the mirror holds for it. A
+   * `410 page_expired` freezes the mirror, so the loop's fresh snapshot restarts paging.
+   */
   async loadOlder(threadId: string): Promise<FetchOutcome> {
     const client = this.client();
     if (!client) return "no_session";
@@ -371,7 +359,12 @@ export class MirrorSync {
     try {
       const res = await client.history(token, this.controller.signal);
       if (session !== this.session) return "superseded";
-      if (res.kind === "resnapshot_required") return "expired";
+      if (res.kind === "update_required") return this.shutGate(res.body);
+      if (res.kind === "resnapshot_required" || (res.kind === "error" && res.status === 410)) {
+        // The token's cut expired: only a fresh snapshot's token pages again.
+        if (this.mirror.history.get(threadId) === token) this.invalidate();
+        return "expired";
+      }
       if (res.kind === "unauthorized") return "unauthorized";
       if (res.kind !== "ok") return "error";
       const [next, outcome] = mergeHistory(this.mirror, token, res.body);
@@ -393,6 +386,7 @@ export class MirrorSync {
     try {
       const res = await client.capabilities(this.controller.signal);
       if (session !== this.session) return "superseded";
+      if (res.kind === "update_required") return this.shutGate(res.body);
       if (res.kind === "unauthorized") return "unauthorized";
       if (res.kind !== "ok") return "error";
       const next = applyCapabilities(this.mirror, res.body);
@@ -417,6 +411,67 @@ export class MirrorSync {
 
   private client(): ProtocolClient | null {
     return this.locked || this.disposed ? null : this.transport.client();
+  }
+
+  /** `transient` is a dropped request or a busy Server (`502` to `504`), worth asking again. */
+  private async fetchReply(replyId: string, session: number): Promise<[FetchOutcome, transient: boolean]> {
+    const client = this.client();
+    if (!client) return ["no_session", false];
+    try {
+      const res = await client.reply(replyId, this.controller.signal);
+      if (session !== this.session) return ["superseded", false];
+      if (res.kind === "update_required") return [this.shutGate(res.body), false];
+      if (res.kind === "unauthorized") return ["unauthorized", false];
+      if (res.kind !== "ok") {
+        this.error = `reply answered ${res.status}`;
+        return ["error", res.kind === "error" && res.status >= 502 && res.status <= 504];
+      }
+      const next = applyReplyState(this.mirror, res.body);
+      if (next === this.mirror) return ["ignored", false];
+      this.mirror = next;
+      this.emit();
+      return ["applied", false];
+    } catch (e) {
+      if (session !== this.session) return ["superseded", false];
+      this.error = why(e);
+      return ["error", true];
+    }
+  }
+
+  /** The automatic refetch: asks again after a transient failure while the reply stays broken. */
+  private async healReply(replyId: string): Promise<void> {
+    if (this.refetching.has(replyId)) return;
+    const session = this.session;
+    this.refetching.add(replyId);
+    try {
+      for (let attempt = 0; ; attempt++) {
+        const [, transient] = await this.fetchReply(replyId, session);
+        if (!transient || attempt >= REFETCH_RETRIES) return;
+        await this.sleep(this.delay(attempt), this.controller.signal);
+        if (session !== this.session || !this.mirror.previews.get(replyId)?.broken) return;
+      }
+    } finally {
+      if (session === this.session) this.refetching.delete(replyId);
+    }
+  }
+
+  /** Q21: what's held stays readable, and nothing applies, here or on the stream, until the versions match. */
+  private shutGate(body: UpdateRequired | null): "update_required" {
+    this.cursor.updateRequired(body);
+    this.mirror = markStale(this.mirror);
+    this.closeStream();
+    this.emit();
+    return "update_required";
+  }
+
+  /** Ends everything in flight: requests, the stream, refetches and the loop that started them. */
+  private retire(): void {
+    this.session++;
+    this.controller.abort();
+    this.controller = new AbortController();
+    this.closeStream();
+    this.refetching.clear();
+    this.loop = null;
   }
 
   private failed(session: number, error: string): "error" | "superseded" {
@@ -464,7 +519,7 @@ export class MirrorSync {
         if (verdict === "apply") {
           const [next, outcome] = applyDelta(this.mirror, record.data);
           this.mirror = next;
-          if (outcome === "broken" && this.autoRefetch) void this.refetchReply(record.data.replyId);
+          if (outcome === "broken" && this.autoRefetch) void this.healReply(record.data.replyId);
         }
         break;
       case "caught_up":
@@ -525,19 +580,16 @@ export class MirrorSync {
       }
       const end = await o.done;
       if (end === "superseded" || !current()) return;
-      if (end === "update_required") return;
-      if (end === "resnapshot") continue;
+      // A side request can shut the gate or expire the cursor and close the stream under it.
+      if (end === "update_required" || this.cursor.state.updateRequired) return;
+      if (end === "resnapshot" || this.mirror.stale) continue;
       if (this.wentLive) failures = 0;
       if (!(await this.pause(failures++, session))) return;
     }
   }
 
   private reset(): void {
-    this.session++;
-    this.controller.abort();
-    this.controller = new AbortController();
-    this.closeStream();
-    this.loop = null;
+    this.retire();
     this.clear();
     this.emit();
     this.kick();

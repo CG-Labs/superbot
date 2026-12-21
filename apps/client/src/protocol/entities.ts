@@ -37,6 +37,18 @@ function fail(what: string, why: string): never {
   throw new MirrorError(`${what} ${why}`);
 }
 
+/** JSON Schema's `maxLength` counts code points, so an emoji is one character, not two UTF-16 units. */
+function longerThan(s: string, max: number): boolean {
+  if (s.length <= max) return false;
+  let n = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length && (s.charCodeAt(i + 1) & 0xfc00) === 0xdc00) i++;
+    if (++n > max) return true;
+  }
+  return false;
+}
+
 function check(x: unknown, spec: Spec, what: string): unknown {
   if (typeof spec === "string") {
     switch (spec) {
@@ -64,7 +76,7 @@ function check(x: unknown, spec: Spec, what: string): unknown {
     return x;
   }
   if ("str" in spec) {
-    if (typeof x !== "string" || x.length > spec.str) fail(what, `is not a string of at most ${spec.str} characters`);
+    if (typeof x !== "string" || longerThan(x, spec.str)) fail(what, `is not a string of at most ${spec.str} characters`);
     return x;
   }
   if ("re" in spec) {
