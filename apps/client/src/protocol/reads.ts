@@ -31,8 +31,14 @@ export interface ReadContext extends ComposerContext {
 export class ReadTracker {
   private readonly threads = new Map<string, ThreadReads>();
   private readonly listeners = new Set<() => void>();
+  /** The mirror swaps these on every change, so a new one means `marker()` or `unread()` may answer otherwise. */
+  private seenMarkers: MirrorState["readMarkers"];
+  private seenUnread: MirrorState["unread"];
 
-  constructor(private readonly ctx: ReadContext) {}
+  constructor(private readonly ctx: ReadContext) {
+    this.seenMarkers = ctx.sync.state.readMarkers;
+    this.seenUnread = ctx.sync.state.unread;
+  }
 
   /**
    * The thread is on screen through `messageId` (by default its newest committed message).
@@ -79,14 +85,22 @@ export class ReadTracker {
     return () => this.listeners.delete(fn);
   }
 
-  /** Every mirror change: drop what the stream now shows. */
+  /** Every mirror change: drop what the stream now shows, and tell listeners when a marker, a count or a pending read changed. */
   reconcile(state: MirrorState): void {
-    if (!state.scope) return;
-    for (const [threadId, t] of this.threads) {
-      const held = state.readMarkers.get(threadId)?.seq;
-      if (held !== undefined && t.acked !== undefined && compareCounters(held, t.acked) >= 0) t.acked = undefined;
-      if (t.want && this.covered(state, threadId, t, t.want.seq)) t.want = undefined;
+    let changed = state.readMarkers !== this.seenMarkers || state.unread !== this.seenUnread;
+    this.seenMarkers = state.readMarkers;
+    this.seenUnread = state.unread;
+    if (state.scope) {
+      for (const [threadId, t] of this.threads) {
+        const held = state.readMarkers.get(threadId)?.seq;
+        if (held !== undefined && t.acked !== undefined && compareCounters(held, t.acked) >= 0) t.acked = undefined;
+        if (t.want && this.covered(state, threadId, t, t.want.seq)) {
+          t.want = undefined;
+          changed = true;
+        }
+      }
     }
+    if (changed) this.emit();
   }
 
   /** Connected again: send what waited, the same command for a read that failed in transit. */
