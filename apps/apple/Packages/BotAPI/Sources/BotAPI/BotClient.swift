@@ -9,6 +9,9 @@ public struct ProtocolDiscovery: Equatable, Sendable {
     public let info: ProtocolInfo
     public let serverVersion: ProtocolVersion
     public let compatibility: Compatibility
+
+    /// The protocol's ID for this Server, which opaque notifications name instead of an origin.
+    public var serverID: String { info.server.id }
 }
 
 /// The answer to a command: a receipt, or a stored rejection. A receipt acknowledges acceptance,
