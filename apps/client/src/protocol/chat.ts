@@ -42,6 +42,7 @@ export class MirrorChat {
   private generation = 0;
   private controller = new AbortController();
   private wasConnected = false;
+  private wasFrozen = false;
   private readonly offs: (() => void)[];
 
   constructor(
@@ -61,12 +62,19 @@ export class MirrorChat {
     this.ctx = { ...base, foreground: opts.foreground ?? pageVisible };
     this.reads = new ReadTracker(this.ctx);
     this.wasConnected = connected(sync.view);
+    this.wasFrozen = sync.view.updateRequired;
+    if (this.wasFrozen) this.controller.abort();
     this.offs = [
       sync.onClear(() => this.reset()),
       sync.onCommit((commit) => {
         for (const c of this.composers.values()) c.noteCommit(commit);
       }),
       sync.subscribe((state, view) => {
+        // Q21: the gate stops command retries and lookups out in every thread, not just the stream.
+        // Only the requests go: unsent text and sends whose outcome is unknown stay on screen.
+        if (view.updateRequired && !this.wasFrozen) this.controller.abort();
+        else if (!view.updateRequired && this.controller.signal.aborted) this.controller = new AbortController();
+        this.wasFrozen = view.updateRequired;
         for (const c of this.composers.values()) c.reconcile(state);
         this.reads.reconcile(state);
         const now = connected(view);
@@ -99,6 +107,7 @@ export class MirrorChat {
     this.controller.abort();
     this.controller = new AbortController();
     this.wasConnected = false;
+    this.wasFrozen = false;
     for (const c of this.composers.values()) c.reset();
     this.reads.reset();
   }
