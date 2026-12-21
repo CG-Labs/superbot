@@ -259,6 +259,8 @@ Locked by the owner on 20 Dec 2026 ([product decisions](product-decisions.md)): 
 
 **C2 Contracts done** ([ADR 0368](adr/0368-protocol-contract-gate.md)): the `protocol` workflow and `protocol/v1/check.sh` fail on drift between `openapi.yaml` and the pinned Swift and TypeScript bindings, replay every canonical and negative fixture through Rust, Swift and TypeScript, and check that each runtime covered every fixture listed in `protocol/v1/conformance.json` with the outcome it names.
 
+**R11 APNs done** ([ADR 0370](adr/0370-direct-apns.md)): botd sends to the native Apple apps through APNs directly, beside Expo (`PUSH_PROVIDER=apns` or `expo,apns`), over HTTP/2 with its own cached ES256 provider token and the production or sandbox endpoint. Alerts are opaque (a fixed sentence and IDs only). `/api/v1/push/apns` registers, rotates and removes a session's device behind the gate, and tokens APNs calls gone are deleted. A7 builds the apps' side on it.
+
 ---
 
 ## Deployment & hosting

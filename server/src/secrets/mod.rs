@@ -185,7 +185,8 @@ pub fn server_secret(name: &str) -> bool {
 /// user's machine (ADR 0025), botd's Incus client key, which can do the same to every
 /// container and administers the Incus host (ADR 0065), the notifier's SMTP
 /// password, webhook URL, and webhook signing key (ADR 0061), and the Expo access
-/// token that lets botd push to every registered phone (ADR 0080), the token
+/// token that lets botd push to every registered phone (ADR 0080) and the APNs signing
+/// key that does the same for the native Apple apps (ADR 0370), the token
 /// scrapers send to `/metrics` (ADR 0089), the error tracker's DSN (ADR 0113), the
 /// headers sent to the trace collector (ADR 0118) and the audit log's SIEM sink (ADR
 /// 0122; each named sink's are `AUDIT_EXPORT_HEADERS_<NAME>`, ADR 0191), and the keys to
@@ -193,7 +194,7 @@ pub fn server_secret(name: &str) -> bool {
 /// server's own (ADR 0109) and the audit archive (ADR 0154), the service account
 /// key that reads the Google Workspace directory (ADR 0162), and the login to the
 /// operator's npm registry that botd hands only to enrolled machines (ADR 0219).
-pub const SERVER_SECRETS: [&str; 17] = [
+pub const SERVER_SECRETS: [&str; 18] = [
     "TURNSTILE_SECRET",
     "LINODE_TOKEN",
     "INCUS_CLIENT_KEY",
@@ -201,6 +202,7 @@ pub const SERVER_SECRETS: [&str; 17] = [
     "NOTIFY_WEBHOOK_URL",
     "NOTIFY_WEBHOOK_SECRET",
     "EXPO_ACCESS_TOKEN",
+    "APNS_KEY",
     "METRICS_TOKEN",
     "ERROR_REPORT_DSN",
     "TRACES_OTLP_HEADERS",

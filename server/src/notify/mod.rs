@@ -14,6 +14,7 @@
 //! reaching the devices of the same `Plan::deciders`.
 
 pub mod api;
+pub mod apns;
 pub mod push;
 pub mod smtp;
 pub mod webhook;
@@ -716,8 +717,11 @@ impl Notifier {
             (false, _) => "no global webhook",
         };
         let push = match &self.push {
-            Some(p) => format!("push through {}", p.provider()),
-            None => format!("push off (set {}=expo)", push::PROVIDER),
+            Some(p) => match p.apns() {
+                Some(a) => format!("push through {} (APNs {})", p.provider(), a.environment.as_str()),
+                None => format!("push through {}", p.provider()),
+            },
+            None => format!("push off (set {}=expo, apns or expo,apns)", push::PROVIDER),
         };
         let links = if self.links.base.is_some() { "" } else { "; links off (set PUBLIC_URL)" };
         format!("{email}; {hook}; {push}{links}")
