@@ -26,9 +26,13 @@ if ! $skip_swift && ! command -v swift >/dev/null; then
   exit 1
 fi
 
-SUPERBOT_CONFORMANCE_DIR="$(mktemp -d)"
+# A directory given in SUPERBOT_CONFORMANCE_DIR keeps the reports (C4's candidate.sh reads them).
+if [ -z "${SUPERBOT_CONFORMANCE_DIR:-}" ]; then
+  SUPERBOT_CONFORMANCE_DIR="$(mktemp -d)"
+  trap 'rm -rf "$SUPERBOT_CONFORMANCE_DIR"' EXIT
+fi
+mkdir -p "$SUPERBOT_CONFORMANCE_DIR"
 export SUPERBOT_CONFORMANCE_DIR
-trap 'rm -rf "$SUPERBOT_CONFORMANCE_DIR"' EXIT
 
 step() { printf '\n=== %s\n' "$1"; }
 

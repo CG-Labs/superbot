@@ -27,6 +27,8 @@ on:
       - 'Cargo.lock'
       - '.github/workflows/entra-checkpoint.yml'
   workflow_dispatch:
+  # candidate-gate.yml (C4, ADR 0392) runs it as part of the candidate gate.
+  workflow_call:
 
 permissions:
   contents: read
