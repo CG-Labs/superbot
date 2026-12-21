@@ -261,6 +261,8 @@ Locked by the owner on 20 Dec 2026 ([product decisions](product-decisions.md)): 
 
 **R11 APNs done** ([ADR 0370](adr/0370-direct-apns.md)): botd sends to the native Apple apps through APNs directly, beside Expo (`PUSH_PROVIDER=apns` or `expo,apns`), over HTTP/2 with its own cached ES256 provider token and the production or sandbox endpoint. Alerts are opaque (a fixed sentence and IDs only). `/api/v1/push/apns` registers, rotates and removes a session's device behind the gate, and tokens APNs calls gone are deleted. A7 builds the apps' side on it.
 
+**A7 Alerts done** ([ADR 0379](adr/0379-apple-alerts.md)): the Apple apps register their APNs token on the session of each Server's open Account, follow token rotation, remove it when a person switches away or signs out (before the session ends, even while locked) and forget it locally on every purge. A tapped notice is read from its opaque IDs only, held while the app is locked, and routed after the unlock only to the one signed-in, open Account it was registered for, never to an Account switched to. Tested on Linux against a fake botd and the real `SessionManager`; A4 wires it to the screens.
+
 ---
 
 ## Deployment & hosting
