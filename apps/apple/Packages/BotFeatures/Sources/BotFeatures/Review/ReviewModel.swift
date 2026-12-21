@@ -110,11 +110,19 @@ public final class ReviewModel {
         expiry?.cancel()
         let next = cards.lazy.map(\.card).filter { $0.isOpen && !$0.isExpired(at: now) }.map(\.expiresAt).min()
         guard let next else { return }
-        let delay = UInt64(max(0, next.timeIntervalSince(now)) * 1_000_000_000) + 1_000_000
+        let delay = Self.expiryDelay(from: now, until: next)
         expiry = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: delay)
+            try? await Task.sleep(for: delay)
             guard !Task.isCancelled else { return }
             self?.redraw()
         }
+    }
+
+    /// How long to wait for the next expiry: just past it, but never more than an hour, so a
+    /// card that expires centuries ahead only means a redraw now and then.
+    static func expiryDelay(from now: Date, until next: Date) -> Duration {
+        let seconds = next.timeIntervalSince(now)
+        guard seconds.isFinite else { return .seconds(3600) }
+        return .milliseconds(1) + .seconds(min(max(0, seconds), 3600))
     }
 }

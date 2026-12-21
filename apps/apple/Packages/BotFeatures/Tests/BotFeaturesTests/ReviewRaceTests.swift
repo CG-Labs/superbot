@@ -217,6 +217,21 @@ import Testing
         #expect(left.card("card_test") == right.card("card_test"))
     }
 
+    /// A card that expires millions of years ahead is reviewable, and waiting for its expiry
+    /// doesn't overflow.
+    @MainActor @Test func aDistantExpiryIsReviewable() async throws {
+        let botd = try FakeBotd(cards: [try ReviewFixtures.approval(expiresAt: .max)])
+        let mac = try await ReviewDevice("mac", botd: botd)
+        let sync = try await mac.openWindow()
+        let window = ReviewModel(partition: mac.partition, desk: mac.desk, now: { mac.clock.now })
+        await window.follow(store: mac.store, sync: sync, lock: mac.manager)
+        defer { window.stop() }
+        try await until("the window can decide") { @MainActor in window.card("card_test")?.canDecide == true }
+        #expect(ReviewModel.expiryDelay(from: mac.clock.now, until: .distantFuture) == .seconds(3600) + .milliseconds(1))
+        #expect(ReviewModel.expiryDelay(from: mac.clock.now, until: mac.clock.now + 2) == .seconds(2) + .milliseconds(1))
+        #expect(ReviewModel.expiryDelay(from: mac.clock.now, until: .distantPast) == .milliseconds(1))
+    }
+
     /// A device whose window shows a card another device just decided can't act on it.
     @MainActor @Test func aWindowElsewhereLocksOutWhenTheStreamDelivers() async throws {
         let botd = try FakeBotd(cards: [try ReviewFixtures.approval()])
