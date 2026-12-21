@@ -129,6 +129,62 @@ struct ComposerEdgeTests {
         #expect(botd.messages().map(\.text) == ["First", "Second"])
     }
 
+    @Test("a save botd committed whose answer couldn't be stored is retried with backoff, not at once")
+    func committedSaveNotStored() async throws {
+        let botd = FakeBotd()
+        let disk = SwitchablePersistence()
+        let phone = try Device("iphone", botd: botd, outbox: OutboxStore(persistence: disk))
+        _ = await phone.open()
+        botd.onSaveCommitted { disk.failing = true }
+        await phone.edit("Hello")
+        await eventually("botd commits the save") { botd.draft()?.text == "Hello" }
+        botd.onSaveCommitted(nil)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(botd.commands("iphone", kind: "draft.save").count < 15, "retries back off")
+        #expect(await phone.composer()?.saving != nil, "the answer couldn't be stored")
+
+        disk.failing = false
+        await eventually("the save settles") { await phone.composer()?.isClean == true }
+        #expect(Set(botd.strings("iphone", kind: "draft.save", "commandId")).count == 1, "every retry reused the ID")
+    }
+
+    @Test("a lookup refused while the stream stays up is retried, so the send settles and the next goes")
+    func refusedLookupRetries() async throws {
+        let botd = FakeBotd()
+        let phone = try Device("iphone", botd: botd)
+        let sync = await phone.open()
+        await phone.edit("First")
+        await eventually("the Draft is saved") { await phone.composer()?.isClean == true }
+        botd.refuseLookups("iphone", true)
+        botd.loseAnswers("iphone")
+        #expect(await sync.send("th_2") == .unknown)
+        await eventually("the mirror shows the commit") { await phone.draftInMirror()?.sent != nil }
+        await eventually("a lookup was refused") { !botd.lookups("iphone").isEmpty }
+        try await Task.sleep(for: .milliseconds(50))
+
+        botd.refuseLookups("iphone", false)
+        await eventually("the send settles") { await phone.composer()?.unsettledSend == nil }
+        await phone.edit("Second")
+        #expect(await sync.send("th_2") == .accepted(messageID: "msg_2"))
+        #expect(botd.messages().map(\.text) == ["First", "Second"])
+    }
+
+    @Test("a read refused while the stream stays up is retried until botd takes it")
+    func refusedReadRetries() async throws {
+        let botd = FakeBotd()
+        let message = botd.botSays("Hello")
+        let phone = try Device("iphone", botd: botd)
+        let sync = await phone.open()
+        botd.refuseCommands("iphone", true)
+        await sync.markRead("th_2", messageID: message.id, seq: message.seq)
+        #expect(!botd.commands("iphone", kind: "read.advance").isEmpty)
+        try await Task.sleep(for: .milliseconds(50))
+
+        botd.refuseCommands("iphone", false)
+        await eventually("the read reaches botd") { botd.marker() == message.seq }
+        await eventually("the read is settled") { await phone.hub.outbox.outbox(for: phone.partition).reads.isEmpty }
+    }
+
     @Test("an edit that can't be stored says so, and nothing is saved")
     func unstoredEdit() async throws {
         let botd = FakeBotd()

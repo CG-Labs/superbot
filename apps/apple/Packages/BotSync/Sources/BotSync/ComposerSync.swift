@@ -322,10 +322,13 @@ public actor ComposerSync {
         guard era == self.era else { return }
         release(key)
         var retry = false
+        // An answer that couldn't be stored leaves the save unanswered here, so it is asked
+        // again with the same ID, after a backoff.
+        var stored = true
         switch outcome {
         case .success(.committed(let receipt)):
             if let rev = receipt.entity.flatMap({ ProtocolCounter.value($0.rev) }) {
-                await change { $0.withExisting(threadID) { $0.saveCommitted(intent.commandID, rev: rev) } }
+                stored = await store(since: era) { $0.withExisting(threadID) { $0.saveCommitted(intent.commandID, rev: rev) } }
             } else {
                 retry = true
             }
@@ -334,10 +337,10 @@ public actor ComposerSync {
         case .success(.rejected(let rejection)):
             if let conflict = rejection.revisionConflict {
                 let current = conflict.currentDraft
-                await change { $0.withExisting(threadID) { $0.saveRejected(intent.commandID, current: current) } }
+                stored = await store(since: era) { $0.withExisting(threadID) { $0.saveRejected(intent.commandID, current: current) } }
             } else {
                 let reason = "\(rejection)"
-                await change { $0.withExisting(threadID) { $0.saveAbandoned(intent.commandID, reason: reason) } }
+                stored = await store(since: era) { $0.withExisting(threadID) { $0.saveAbandoned(intent.commandID, reason: reason) } }
             }
         case .failure(let error):
             switch Self.disposition(of: error) {
@@ -345,10 +348,11 @@ public actor ComposerSync {
             // could wait forever: back off instead, and a save finds the window not live.
             case .retry, .wait: retry = true
             case .give(let reason):
-                await change { $0.withExisting(threadID) { $0.saveAbandoned(intent.commandID, reason: reason) } }
+                stored = await store(since: era) { $0.withExisting(threadID) { $0.saveAbandoned(intent.commandID, reason: reason) } }
             }
         }
-        if retry {
+        guard era == self.era else { return }
+        if retry || !stored {
             retryLater(key) { [weak self] in await self?.save(threadID) }
         } else {
             failures[key] = nil
@@ -467,6 +471,14 @@ public actor ComposerSync {
         if stored != true { lookUpLater(intent) }
     }
 
+    /// Whether the change was stored. `false` once the partition was purged since `era`, too.
+    private func store(since era: Int, _ body: @escaping @Sendable (inout Outbox) -> Void) async -> Bool {
+        await change(since: era) { outbox -> Bool in
+            body(&outbox)
+            return true
+        } == true
+    }
+
     private func lookUpLater(_ intent: SendIntent) {
         retryLater("lookup:\(intent.commandID)") { [weak self] in await self?.lookUp(intent) }
     }
@@ -508,7 +520,12 @@ public actor ComposerSync {
             await settled(intent) { $0.sendNotFound(id) }
             debounce(intent.threadID)
         case .failure(let error):
-            if case .retry = Self.disposition(of: error) { lookUpLater(intent) }
+            switch Self.disposition(of: error) {
+            // A session that can't act for a moment doesn't always end the stream, and the
+            // mirror may already show the commit, so nothing else would ask again.
+            case .retry, .wait: lookUpLater(intent)
+            case .give: break
+            }
         }
     }
 
@@ -526,23 +543,25 @@ public actor ComposerSync {
         guard era == self.era else { return }
         release(key)
         var retry = false
+        var stored = true
         switch outcome {
         case .success(.committed):
-            await change { $0.readCommitted(pending.commandID) }
+            stored = await store(since: era) { $0.readCommitted(pending.commandID) }
             await catchUp()
         case .success(.rejected):
-            await change { $0.dropRead(pending.commandID) }
+            stored = await store(since: era) { $0.dropRead(pending.commandID) }
         case .success(.pending):
             retry = true
         case .failure(let error):
             switch Self.disposition(of: error) {
-            case .retry: retry = true
-            case .wait: break
+            // As with a save: the stream may stay live, so back off instead of waiting for it.
+            case .retry, .wait: retry = true
             // A 422 leaves no record: no committed message at that seq. Drop the read.
-            case .give: await change { $0.dropRead(pending.commandID) }
+            case .give: stored = await store(since: era) { $0.dropRead(pending.commandID) }
             }
         }
-        if retry {
+        guard era == self.era else { return }
+        if retry || !stored {
             retryLater(key) { [weak self] in await self?.read(threadID) }
         } else {
             failures[key] = nil
@@ -557,7 +576,9 @@ public actor ComposerSync {
     private enum Disposition {
         /// Lost in transit or botd hiccuped: retry the same request after a backoff.
         case retry
-        /// The session can't act now (locked, signed out, outdated): retry once live again.
+        /// The session can't act now (locked, signed out, outdated). Saves, reads and lookups
+        /// back off and retry: the stream doesn't always end, and once it does, a retry finds
+        /// the window not live and waits for live again.
         case wait
         /// botd refused the request itself: retrying can't help.
         case give(String)

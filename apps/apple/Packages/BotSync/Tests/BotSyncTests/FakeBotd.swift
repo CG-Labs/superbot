@@ -51,8 +51,10 @@ final class FakeBotd: @unchecked Sendable {
     private var disconnecting: Set<String> = []
     private var dropping: [String: Int] = [:]
     private var refusing: Set<String> = []
+    private var refusingLookups: Set<String> = []
     private var holding = false
     private var committedSend: (@Sendable () -> Void)?
+    private var committedSave: (@Sendable () -> Void)?
     private var requests: [(device: String, method: String, path: String, body: [String: Any]?)] = []
     private var nextMessage = 1
 
@@ -97,9 +99,21 @@ final class FakeBotd: @unchecked Sendable {
         }
     }
 
+    /// The device's command lookups are answered `401` while its stream stays up.
+    func refuseLookups(_ device: String, _ refuse: Bool) {
+        lock.withLock {
+            if refuse { refusingLookups.insert(device) } else { refusingLookups.remove(device) }
+        }
+    }
+
     /// Runs as botd commits each send, before it answers.
     func onSendCommitted(_ action: (@Sendable () -> Void)?) {
         lock.withLock { committedSend = action }
+    }
+
+    /// Runs as botd commits each Draft save that changes the text, before it answers.
+    func onSaveCommitted(_ action: (@Sendable () -> Void)?) {
+        lock.withLock { committedSave = action }
     }
 
     /// Sends are recorded and answered `202` until ``commitHeldSends()``.
@@ -217,6 +231,9 @@ final class FakeBotd: @unchecked Sendable {
                 }
                 return Self.response(result.status, result.body)
             case ("GET", _) where path.hasPrefix("/api/v1/commands/"):
+                if refusingLookups.contains(device) {
+                    return Self.response(401, ["code": "unauthorized", "error": "The session can't be read."])
+                }
                 return lookup(String(path.dropFirst("/api/v1/commands/".count)))
             default:
                 return Self.response(404, ["code": "not_found", "error": "No such route."])
@@ -255,6 +272,7 @@ final class FakeBotd: @unchecked Sendable {
                 return store(id, kind, fingerprint, .committed(seq: head, entity: draftEntity(threadID, current.rev), noop: true))
             }
             let draft = StoredDraft(rev: baseRev + 1, text: text)
+            committedSave?()
             drafts[threadID] = draft
             append([["kind": "draft.updated", "draft": json(draft, threadID)]], commandID: id)
             return store(id, kind, fingerprint, .committed(seq: head, entity: draftEntity(threadID, draft.rev), noop: false))
