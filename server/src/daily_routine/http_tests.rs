@@ -147,3 +147,20 @@ async fn a_new_routine_waits_for_tomorrow_and_pausing_holds_it() {
     let reasons: Vec<&str> = v["occurrences"].as_array().unwrap().iter().map(|o| o["reason"].as_str().unwrap()).collect();
     assert_eq!(reasons, ["briefing_unavailable", "missed"], "{v}");
 }
+
+#[tokio::test]
+async fn rescheduling_drops_an_occurrence_that_never_started() {
+    let (port, app, admin, _) = serve_app().await;
+    flag(port, &admin, true).await;
+    let (ana_id, ana) = member(port, &admin, "ana@example.com", true).await;
+    super::tests::connect(&app, &ana_id);
+    let now = crate::db::now();
+    let hhmm = |at: i64| chrono::DateTime::from_timestamp_millis(at).unwrap().format("%H:%M").to_string();
+    req(port, "PUT", PATH, &ana, json!({ "time": hhmm(now - HOUR), "timezone": "UTC" })).await;
+    // As if set yesterday: today's occurrence is made, but no scheduler has claimed it yet.
+    app.db.with_conn(|c| c.execute("UPDATE daily_routines SET active_from = ?", [now - 2 * HOUR])).unwrap();
+    assert_eq!(super::schedule(&app, now).unwrap(), 1);
+    let (_, v) = req(port, "PUT", PATH, &ana, json!({ "time": hhmm(now - 30 * MINUTE), "timezone": "UTC" })).await;
+    assert_eq!(v["occurrences"], json!([]), "{v}");
+    assert!(tick(&app, now).await.unwrap().is_empty(), "no briefing for a time already past when it was set");
+}

@@ -424,3 +424,51 @@ async fn a_server_without_routines_has_no_tables() {
     let id = app.db.create_user(None, Some("ana@example.com"), "ana", Role::Member).unwrap().id;
     app.db.erase_user(&id, "erased-1", None, &[]).unwrap();
 }
+
+#[tokio::test]
+async fn microsofts_longer_wait_is_kept_up_to_the_deadline() {
+    let script = Script::answering([Outcome::Retry { reason: "busy".into(), after: Some(2 * HOUR) }, Outcome::Retry { reason: "busy".into(), after: Some(30 * HOUR) }]);
+    let app = app_with(&script);
+    let ana = reader(&app, "ana");
+    let due = utc("2027-01-15T06:30:00Z");
+    routine(&app, &ana, "07:30", "Europe/Zurich", due - HOUR);
+    tick(&app, due).await.unwrap();
+    assert_eq!(occurrences(&app, &ana)[0].next_attempt_at, Some(due + 2 * HOUR), "never sooner than Retry-After");
+    assert_eq!(ticks(&app, due + MINUTE, due + 2 * HOUR - MINUTE, 10 * MINUTE).await, 0);
+    tick(&app, due + 2 * HOUR).await.unwrap();
+    let s = &occurrences(&app, &ana)[0];
+    assert_eq!((s.state.as_str(), s.attempts), ("failed", 2), "a wait past the deadline fails now");
+}
+
+#[tokio::test]
+async fn a_rescheduled_occurrence_never_started_does_not_start() {
+    let script = Script::answering([]);
+    let app = app_with(&script);
+    let ana = reader(&app, "ana");
+    let due = utc("2027-01-15T06:30:00Z");
+    routine(&app, &ana, "07:30", "Europe/Zurich", due - HOUR);
+    assert_eq!(schedule(&app, due).unwrap(), 1);
+    // Rescheduled before any scheduler claimed it.
+    with(&app, |c| c.execute("UPDATE daily_routines SET local_time = '07:00', active_from = ?, revision = revision + 1", [due + MINUTE])).unwrap();
+    assert_eq!(tick(&app, due + 2 * MINUTE).await.unwrap().len(), 0);
+    let s = &occurrences(&app, &ana)[0];
+    assert_eq!((s.state.as_str(), s.reason.as_deref()), ("skipped", Some("rescheduled")));
+    assert!(script.calls().is_empty());
+}
+
+#[tokio::test]
+async fn a_fifth_attempt_that_crashed_fails_with_its_audit_event() {
+    let app = crate::runner::test_app();
+    let ana = reader(&app, "ana");
+    let due = utc("2027-01-15T06:30:00Z");
+    routine(&app, &ana, "07:30", "Europe/Zurich", due - HOUR);
+    schedule(&app, due).unwrap();
+    with(&app, |c| c.execute("UPDATE daily_routine_occurrences SET state = 'running', attempts = ?, lease = 'gone', lease_until = ?", params![MAX_ATTEMPTS, due + HOUR])).unwrap();
+    assert!(claim_due(&app, due + HOUR).unwrap().is_empty());
+    let s = &occurrences(&app, &ana)[0];
+    assert_eq!((s.state.as_str(), s.reason.as_deref()), ("failed", Some("interrupted")));
+    let events = app.db.audit_events(&crate::audit::Filter { actions: vec!["briefing.occurrence_failed".into()], ..Default::default() }, 10, true);
+    assert_eq!((events.len(), events[0].details["reason"].as_str()), (1, Some("interrupted")));
+    assert!(claim_due(&app, due + 2 * HOUR).unwrap().is_empty());
+    assert_eq!(app.db.audit_events(&crate::audit::Filter { actions: vec!["briefing.occurrence_failed".into()], ..Default::default() }, 10, true).len(), 1, "once");
+}

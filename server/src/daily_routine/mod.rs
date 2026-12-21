@@ -327,6 +327,9 @@ fn blocked(app: &App, c: &Connection, row: &Row, now: i64) -> rusqlite::Result<O
     if r.paused_at.is_some() {
         return Ok(Some(("skipped", "paused")));
     }
+    if row.attempts == 0 && o.due_at < r.active_from {
+        return Ok(Some(("skipped", "rescheduled")));
+    }
     let active: bool = c.query_row("SELECT status = 'active' AND erased_at IS NULL FROM users WHERE id = ?", [&o.user_id], |r| r.get(0)).optional()?.unwrap_or(false);
     if !active {
         return Ok(Some(("skipped", "not_active")));
@@ -361,10 +364,12 @@ fn claim(app: &App, row: &Row, now: i64) -> rusqlite::Result<Claimed> {
             return Ok(Claimed::Lost);
         }
         if let Some((state, reason)) = blocked(app, &tx, row, now)? {
-            finish(&tx, &o.id, state, reason, now)?;
-            tx.commit()?;
             if state == "failed" {
+                // Settled with its audit event below, in a transaction of their own.
                 failed = Some(reason);
+            } else {
+                finish(&tx, &o.id, state, reason, now)?;
+                tx.commit()?;
             }
             return Ok(Claimed::Settled);
         }
@@ -377,7 +382,7 @@ fn claim(app: &App, row: &Row, now: i64) -> rusqlite::Result<Claimed> {
         Ok(Claimed::Run(o.clone(), lease))
     })?;
     if let Some(reason) = failed {
-        audit_failed(app, &row.occurrence, reason, row.attempts);
+        fail(app, &row.occurrence, Guard::Seen(&row.state, row.attempts), reason, row.attempts, now)?;
     }
     Ok(res)
 }
@@ -389,13 +394,33 @@ fn finish(c: &Connection, id: &str, state: &str, reason: &str, now: i64) -> rusq
     )
 }
 
-fn audit_failed(app: &App, o: &Occurrence, reason: &str, attempts: i64) {
-    let e = Who::system("routines")
-        .event("briefing.occurrence_failed")
-        .target("user", &o.user_id)
-        .outcome(AuditOutcome::Failure)
-        .details(json!({ "routine": ROUTINE, "occurrence": o.id, "localDate": o.local_date, "reason": reason, "attempts": attempts }));
-    app.db.record(&e);
+/// Which occurrence row a settle may change: one still in the state and attempt count a claim
+/// saw, or one still running under a lease.
+enum Guard<'a> {
+    Seen(&'a str, i64),
+    Lease(&'a str),
+}
+
+/// Settles an occurrence `failed`, with its `briefing.occurrence_failed` event in the same
+/// transaction, if `guard` still holds. Answers whether it did.
+fn fail(app: &App, o: &Occurrence, guard: Guard, reason: &str, attempts: i64, now: i64) -> rusqlite::Result<bool> {
+    let e = Who::system("routines").event("briefing.occurrence_failed").target("user", &o.user_id).outcome(AuditOutcome::Failure);
+    let set = "UPDATE daily_routine_occurrences SET state = 'failed', reason = ?2, lease = NULL, lease_until = NULL, next_attempt_at = NULL, updated_at = ?3, finished_at = ?3 WHERE id = ?1";
+    let res = app.db.record_with(&e, |c, _, _| {
+        let n = match guard {
+            Guard::Seen(state, seen) => c.execute(&format!("{set} AND state = ?4 AND attempts = ?5"), params![o.id, reason, now, state, seen])?,
+            Guard::Lease(lease) => c.execute(&format!("{set} AND state = 'running' AND lease = ?4"), params![o.id, reason, now, lease])?,
+        };
+        if n == 0 {
+            return Err(abort(Abort::Unchanged));
+        }
+        Ok(json!({ "routine": ROUTINE, "occurrence": o.id, "localDate": o.local_date, "reason": reason, "attempts": attempts }))
+    });
+    match res {
+        Ok(_) => Ok(true),
+        Err(rusqlite::Error::ToSqlConversionFailure(e)) if e.is::<Abort>() => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 /// The wait after attempt `n` (from 1) failed: 1, 2, 4, 8 ... minutes, at most [`MAX_BACKOFF`].
@@ -411,7 +436,8 @@ pub fn settle(app: &App, o: &Occurrence, lease: &str, outcome: &Outcome, now: i6
         Outcome::Skip { reason } => ("skipped", Some(reason.as_str()), None),
         Outcome::Fail { reason } => ("failed", Some(reason.as_str()), None),
         Outcome::Retry { reason, after } => {
-            let next = now + backoff(o.attempt).max(after.unwrap_or(0).clamp(0, MAX_BACKOFF));
+            // Microsoft's own wait is never shortened; the deadline bounds a very long one.
+            let next = now.saturating_add(backoff(o.attempt).max(after.unwrap_or(0).max(0)));
             if o.attempt >= MAX_ATTEMPTS || next > o.due_at + DEADLINE {
                 ("failed", Some(reason.as_str()), None)
             } else {
@@ -420,6 +446,9 @@ pub fn settle(app: &App, o: &Occurrence, lease: &str, outcome: &Outcome, now: i6
         }
     };
     let reason = reason.map(|r| r.chars().take(200).collect::<String>());
+    if state == "failed" {
+        return fail(app, o, Guard::Lease(lease), reason.as_deref().unwrap_or(""), o.attempt, now);
+    }
     let n = with(app, |c| {
         let finished = (next.is_none()).then_some(now);
         c.execute(
@@ -428,9 +457,6 @@ pub fn settle(app: &App, o: &Occurrence, lease: &str, outcome: &Outcome, now: i6
             params![o.id, lease, state, reason, next, now, finished],
         )
     })?;
-    if n == 1 && state == "failed" {
-        audit_failed(app, o, reason.as_deref().unwrap_or(""), o.attempt);
-    }
     Ok(n == 1)
 }
 
@@ -721,6 +747,9 @@ async fn set(State(app): State<AppState>, Extension(caller): Extension<Caller>, 
                 "UPDATE daily_routines SET local_time = ?2, timezone = ?3, active_from = ?4, revision = revision + 1, updated_at = ?4 WHERE id = ?1",
                 params![r.id, time, timezone, now],
             )?;
+            // One made for the old time but never started: nothing was briefed, so the new
+            // time may still have that date.
+            c.execute("DELETE FROM daily_routine_occurrences WHERE user_id = ? AND routine = ? AND state = 'scheduled' AND attempts = 0", params![r.user_id, ROUTINE])?;
             Ok(json!({ "routine": r.id, "time": time, "timezone": timezone, "from": { "time": r.local_time, "timezone": r.timezone }, "created": false }))
         }
         None => {
