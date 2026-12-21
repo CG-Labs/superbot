@@ -265,27 +265,35 @@ export function Card({
 interface PillButtonProps {
   label: string;
   onPress: () => void;
-  /** Primary fills with the accent; use it for the one next step on a screen. */
-  tone?: "primary" | "secondary";
+  /** Primary fills with the accent; use it for the one next step on a screen. Danger confirms something that can't be undone. */
+  tone?: "primary" | "secondary" | "danger";
   /** Disables the button and shows `busyLabel` while the action runs. */
   busy?: boolean;
   busyLabel?: string;
   disabled?: boolean;
   hint?: string;
   small?: boolean;
+  /** The name assistive tech reads, when the label alone doesn't say what it acts on. */
+  name?: string;
+  /** For a button that shows or hides more: whether it's showing it. */
+  expanded?: boolean;
+  /** For moving keyboard focus to the button. */
+  ref?: React.Ref<React.ComponentRef<typeof View>>;
 }
 
 /** The kit's pill button as a component, for empty and error states, toasts and banners (ADR 0339). */
-export function PillButton({ label, onPress, tone = "secondary", busy, busyLabel, disabled, hint, small }: PillButtonProps) {
+export function PillButton({ label, onPress, tone = "secondary", busy, busyLabel, disabled, hint, small, name, expanded, ref }: PillButtonProps) {
   const ui = useUi();
   const off = !!(disabled || busy);
   const text = busy && busyLabel ? busyLabel : label;
   return (
     <Pressable
+      ref={ref}
       role="button"
-      aria-label={text}
+      aria-label={busy ? text : (name ?? text)}
       aria-disabled={off}
       aria-busy={!!busy}
+      aria-expanded={expanded}
       accessibilityHint={hint}
       disabled={off}
       hitSlop={small ? 8 : 4}
@@ -295,11 +303,12 @@ export function PillButton({ label, onPress, tone = "secondary", busy, busyLabel
         { minHeight: small ? 32 : 40 },
         small && ui.btnSmall,
         tone === "primary" && ui.primary,
-        pressed && (tone === "primary" ? { opacity: 0.7 } : ui.btnPressed),
+        tone === "danger" && ui.danger,
+        pressed && (tone === "secondary" ? ui.btnPressed : { opacity: 0.7 }),
         off && ui.disabled,
       ]}
     >
-      <Text style={[ui.btnText, tone === "primary" && ui.primaryText]}>{text}</Text>
+      <Text style={[ui.btnText, tone === "primary" && ui.primaryText, tone === "danger" && ui.dangerText]}>{text}</Text>
     </Pressable>
   );
 }
