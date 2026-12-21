@@ -1,13 +1,17 @@
 //! The Window Client protocol's version gate (ADR 0362, Q21): public discovery at
 //! `GET /api/protocol`, and an exact Protocol Version match on every `/api/v1/` request.
 //! The contract is `protocol/v1/openapi.yaml` (ADR 0360). Pilot workflow flags per cohort
-//! (ADR 0366, Q20) are in [`cohort`].
+//! (ADR 0366, Q20) are in [`cohort`]. Sign-in for Window Clients
+//! (`/api/auth/session*`, ADR 0367) is mounted here too, outside the gate, and v1 writes on
+//! the session cookie need its CSRF token.
 
 pub mod cohort;
+pub mod csrf;
 pub mod gate;
 
 use crate::AppState;
 use crate::db::Db;
+use crate::sso;
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -185,6 +189,8 @@ pub fn routes(app: AppState) -> Router<AppState> {
         .route("/v1", any(not_found))
         .route("/v1/", any(not_found))
         .route("/v1/{*rest}", any(not_found))
+        // A write on the session cookie needs its CSRF token (ADR 0367), checked after the gate.
+        .layer(middleware::from_fn(csrf::check))
         // `layer`, not `route_layer`: wrong methods are gated too.
         .layer(middleware::from_fn_with_state(app, gate::check));
     Router::new()
@@ -194,6 +200,11 @@ pub fn routes(app: AppState) -> Router<AppState> {
         .route("/admin/cohorts", get(cohort::list))
         .route("/admin/cohorts/{cohort}/workflows/{workflow}", put(cohort::set_flag))
         .route("/admin/cohorts/{cohort}/members/{user}", put(cohort::add_member).delete(cohort::remove_member))
+        // Session exchange (ADR 0367): version-independent like discovery, since the start is a
+        // browser navigation that can't send the version header.
+        .route("/auth/session/start", get(sso::exchange::start))
+        .route("/auth/session/exchange", post(sso::exchange::exchange))
+        .route("/auth/session", get(sso::exchange::current).delete(sso::exchange::end))
         .merge(v1)
 }
 
