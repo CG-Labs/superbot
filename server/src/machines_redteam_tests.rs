@@ -612,7 +612,9 @@ echo \"up=$(ip -o link show sb0 | grep -c ',UP')\"",
     assert_eq!((said("root"), said("table"), said("egress"), said("up")), ("sent", "read", "read", "1"), "the rules and the link are as they were: {after}");
 }
 
-#[tokio::test]
+// botd asks for heartbeats from its own runtime, on another host: here the jobs' spawns,
+// kills and output share the process, so the heartbeats get threads of their own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs root and cgroup v2 on a throwaway host: SUPERBOT_MACHINE_BOT_USER_TEST=1, as CI's isolation job runs it"]
 async fn as_root_red_team_a_run_cant_exhaust_the_machine() {
     if !as_root() {
