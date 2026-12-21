@@ -689,6 +689,44 @@ describe("BrowserSession: across tabs", () => {
       caller.abort();
       await pending.catch(() => {});
       expect(live.size).toBe(0);
+      server.intercept = null;
+      const open = await session.events({ cursor: "cur_1_30", signal: new AbortController().signal });
+      expect(open.kind).toBe("ok");
+      expect(live.size).toBe(1);
+      if (open.kind === "ok") open.body.close();
+      await flush();
+      expect(live.size).toBe(0);
+    } finally {
+      if (any) Object.defineProperty(AbortSignal, "any", any);
+      else delete (AbortSignal as unknown as { any?: unknown }).any;
+    }
+  });
+
+  test("without AbortSignal.any, signing out still aborts a request whose body is being read", async () => {
+    const any = Object.getOwnPropertyDescriptor(AbortSignal, "any");
+    Object.defineProperty(AbortSignal, "any", { value: undefined, configurable: true });
+    try {
+      const server = new FakeServer();
+      server.signIn("ana");
+      const { session } = track(tab(server, "a"));
+      await session.refresh();
+      let signal: AbortSignal | undefined;
+      server.intercept = (s) => {
+        if (s.path !== "/api/v1/capabilities") return undefined;
+        signal = s.init.signal;
+        return {
+          status: 200,
+          body: null,
+          json: () => new Promise((_, reject) => signal!.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), { name: "AbortError" })))),
+        };
+      };
+      const read = session.client.capabilities(new AbortController().signal);
+      await flush();
+      expect(signal?.aborted).toBe(false);
+      server.intercept = null;
+      await session.signOut();
+      expect(signal?.aborted).toBe(true);
+      expect((await read).kind).not.toBe("ok");
     } finally {
       if (any) Object.defineProperty(AbortSignal, "any", any);
       else delete (AbortSignal as unknown as { any?: unknown }).any;

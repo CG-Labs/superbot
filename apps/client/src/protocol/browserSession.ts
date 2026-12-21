@@ -151,9 +151,8 @@ const noop = () => {};
 
 /**
  * One signal that aborts when the caller's (`a`) or the session's (`b`) does. `release`
- * drops the listener on the session's long-lived signal once the request is answered, so it
- * doesn't keep one per finished request. The caller's stays: it still aborts an event stream
- * whose answer has arrived, and goes away with the caller's signal.
+ * drops the listener on the session's long-lived signal once the request is finished, so it
+ * doesn't keep one per finished request. The caller's stays and goes away with its signal.
  */
 function linked(a: AbortSignal | undefined, b: AbortSignal): { signal: AbortSignal; release: () => void } {
   if (!a) return { signal: b, release: noop };
@@ -172,6 +171,42 @@ function linked(a: AbortSignal | undefined, b: AbortSignal): { signal: AbortSign
     b.addEventListener("abort", stop, { once: true });
   }
   return { signal: c.signal, release };
+}
+
+/**
+ * The answer, calling `release` once its body has been read to the end, failed or been
+ * cancelled: until then, ending the session must still abort the read.
+ */
+function releasedAfterBody(res: ResponseLike, release: () => void): ResponseLike {
+  const body = res.body;
+  return {
+    status: res.status,
+    json: () => res.json().finally(release),
+    body: body
+      ? {
+          getReader: () => {
+            const reader = body.getReader();
+            return {
+              read: () =>
+                reader.read().then(
+                  (r) => {
+                    if (r.done) release();
+                    return r;
+                  },
+                  (e) => {
+                    release();
+                    throw e;
+                  },
+                ),
+              cancel: (reason?: unknown) => {
+                release();
+                return reader.cancel?.(reason);
+              },
+            };
+          },
+        }
+      : body,
+  };
 }
 
 function isAbort(e: unknown): boolean {
@@ -441,6 +476,7 @@ export class BrowserSession {
       cache: "no-store",
     };
     if (init.body !== undefined) out.body = init.body;
+    if (release === noop) return this.fetchImpl(url, out);
     let sent: Promise<ResponseLike>;
     try {
       sent = this.fetchImpl(url, out);
@@ -448,8 +484,13 @@ export class BrowserSession {
       release();
       throw e;
     }
-    // An event stream outlives its answer; the session closes its own streams when it ends.
-    return sent.finally(release);
+    return sent.then(
+      (res) => releasedAfterBody(res, release),
+      (e) => {
+        release();
+        throw e;
+      },
+    );
   }
 
   private async readSession(gen: number): Promise<SessionState> {
