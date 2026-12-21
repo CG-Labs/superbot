@@ -28,7 +28,7 @@ settings:
     LOCALIZATION_PREFERS_STRING_CATALOGS: YES
 
 # Local packages, lowest layer first. Dependencies only point down this list:
-# BotAPI <- BotAuth, BotStore, BotSync <- BotFeatures; BotDesign stands alone.
+# BotAPI <- BotAuth, BotStore <- BotSync <- BotFeatures; BotDesign stands alone.
 # BotAPI pulls in protocol/v1/codegen/swift, whose OpenAPI generator plugin needs Xcode 26.
 packages:
   BotAPI:
