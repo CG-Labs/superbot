@@ -9,7 +9,7 @@ use super::replay::{Reader, no_store};
 use crate::protocol_log::{self as log, Answer};
 use crate::users::Caller;
 use crate::{AppState, db};
-use axum::body::Bytes;
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -34,13 +34,13 @@ fn answer(a: log::Result<Answer>) -> Response {
 }
 
 /// `POST /api/v1/commands`.
-pub async fn submit(State(app): State<AppState>, Extension(c): Extension<Caller>, body: Bytes) -> Response {
+pub async fn submit(State(app): State<AppState>, Extension(c): Extension<Caller>, body: Result<Json<Value>, JsonRejection>) -> Response {
     let reader = match Reader::of(&app, &c) {
         Ok(r) => r,
         Err(res) => return res,
     };
-    let body: Value = match serde_json::from_slice(&body) {
-        Ok(v @ Value::Object(_)) => v,
+    let body = match body {
+        Ok(Json(v @ Value::Object(_))) => v,
         _ => return invalid_request("A command is one JSON object."),
     };
     match body.get("kind").and_then(Value::as_str) {
