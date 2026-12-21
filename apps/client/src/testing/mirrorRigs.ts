@@ -2,6 +2,7 @@
 // through a stand-in main process behind `DesktopProtocol` (W4), and the web through a
 // `BrowserSession` on a stand-in botd (W5). The test answers every protocol request the same
 // way in both, so each test runs the same mirror code over both transports.
+import { BRIEFING_ROUTES, browserBriefingTransport, desktopBriefingTransport, type BriefingTransport } from "../protocol/briefing";
 import { BrowserSession, type BrowserFetch } from "../protocol/browserSession";
 import type { ProtocolClient, ResponseLike, Result } from "../protocol/client";
 import { DesktopProtocol, type DesktopProtocolBridge, type ProtocolActive, type ProtocolEvent, type ProtocolLifecycle, type TransportAnswer } from "../protocol/desktop";
@@ -115,6 +116,10 @@ export interface Rig {
   csrfToken?(): string | null;
   /** Windows only: a lifecycle update from the main process, generation unchanged unless given. */
   lifecycle?(next: Partial<ProtocolLifecycle>): void;
+  /** The Daily Briefing's calls on this window's session (ADR 0390). */
+  readonly briefing: BriefingTransport;
+  /** Every link the window handed outside the app: the system browser on Windows, a new tab on the web. */
+  readonly opened: { url: string; target?: string; features?: string }[];
   dispose(): void;
 }
 
@@ -234,6 +239,11 @@ async function electronRig(opts: RigOptions): Promise<Rig> {
       const line = subscribed.get(subscriptionId);
       if (line) line.closed = true;
     },
+    protocolBriefing: (r) => {
+      const route = BRIEFING_ROUTES[r.call];
+      const body = r.call === "setRoutine" ? { time: r.time, timezone: r.timezone } : undefined;
+      return answer(r.generation, { method: route.method, path: route.path.replace("{ref}", r.ref ?? ""), ...(body ? { body } : {}) });
+    },
     onProtocolEvent: (fn) => {
       eventFns.add(fn);
       return () => eventFns.delete(fn);
@@ -250,9 +260,13 @@ async function electronRig(opts: RigOptions): Promise<Rig> {
   const dp = new DesktopProtocol(bridge, { newId: () => `sub_${String(++n).padStart(8, "0")}` });
   await dp.start();
   const sync = new MirrorSync(desktopMirrorTransport(dp), opts.sync);
+  const opened: Rig["opened"] = [];
+  const shell = { openExternal: async (url: string) => void opened.push({ url }) };
   return {
     mode: "electron",
     sync,
+    briefing: desktopBriefingTransport(dp, shell),
+    opened,
     requests,
     lines,
     ipc,
@@ -320,6 +334,8 @@ async function browserRig(opts: RigOptions): Promise<Rig> {
   };
   const session = new BrowserSession({ baseUrl: ORIGIN, pageOrigin: ORIGIN, fetch: fetchImpl, sync: opts.tabSync ?? null });
   const sync = new MirrorSync(browserMirrorTransport(session), opts.sync);
+  const opened: Rig["opened"] = [];
+  const win = { open: (url: string, target?: string, features?: string) => void opened.push({ url, target, features }) };
   const signIn = async () => {
     jar.sessions++;
     jar.signedIn = true;
@@ -332,6 +348,8 @@ async function browserRig(opts: RigOptions): Promise<Rig> {
   return {
     mode: "browser",
     sync,
+    briefing: browserBriefingTransport(session, win),
+    opened,
     requests,
     lines,
     handle: (fn) => (handler = fn),

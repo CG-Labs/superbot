@@ -22,6 +22,7 @@ const CHANNELS = Object.freeze({
   protocolChallenge: "superbot:protocol-challenge",
   protocolSubscribe: "superbot:protocol-subscribe",
   protocolUnsubscribe: "superbot:protocol-unsubscribe",
+  protocolBriefing: "superbot:protocol-briefing",
 });
 
 /** Main to page only (ADR 0375); transport.mjs's PUSH. */
@@ -158,13 +159,15 @@ const listen = (channel, fn) => {
  *   protocolChallenge(request: { generation: number, cardId: string, request: { rev: string, digest: string } }): Promise<object>,
  *   protocolSubscribe(request: { generation: number, subscriptionId: string, cursor: string }): Promise<object>,
  *   protocolUnsubscribe(request: { subscriptionId: string }): Promise<void>,
+ *   protocolBriefing(request: { generation: number, call: string, ref?: string, time?: string, timezone?: string }): Promise<object>,
  *   onProtocolEvent(fn: (event: object) => void): () => void,
  *   onProtocolLifecycle(fn: (state: object) => void): () => void,
  * }}
  *
  * The protocol calls (ADR 0375) run every protocol v1 request and stream in the main process
  * with the active session; they answer with a generation, a status and a JSON body, and
- * stream bytes arrive through `onProtocolEvent`.
+ * stream bytes arrive through `onProtocolEvent`. `protocolBriefing` names one of the Daily
+ * Briefing's calls (ADR 0390); the main process picks its method and path.
  */
 const api = Object.freeze({
   appInfo: () => ipcRenderer.invoke(CHANNELS.appInfo),
@@ -198,6 +201,13 @@ const api = Object.freeze({
   protocolSubscribe: (r) =>
     call(CHANNELS.protocolSubscribe, r, { generation: "generation", subscriptionId: "string", cursor: "string" }, "protocolSubscribe needs { generation, subscriptionId, cursor }"),
   protocolUnsubscribe: (r) => call(CHANNELS.protocolUnsubscribe, r, { subscriptionId: "string" }, "protocolUnsubscribe needs { subscriptionId }"),
+  protocolBriefing: (r) =>
+    call(
+      CHANNELS.protocolBriefing,
+      r,
+      { generation: "generation", call: "string", ref: "string?", time: "string?", timezone: "string?" },
+      "protocolBriefing needs { generation, call, ref?, time?, timezone? }",
+    ),
   onProtocolEvent: (fn) => listen(PUSH.event, fn),
   onProtocolLifecycle: (fn) => listen(PUSH.lifecycle, fn),
 });

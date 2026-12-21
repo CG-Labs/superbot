@@ -84,6 +84,7 @@ function fakeMain(initial: Partial<ProtocolLifecycle> = {}) {
     protocolChallenge: record("challenge"),
     protocolSubscribe: record("subscribe"),
     protocolUnsubscribe: async ({ subscriptionId }) => void unsubscribed.push(subscriptionId),
+    protocolBriefing: (req) => record("briefing")({ ...req }),
     onProtocolEvent: (fn) => {
       eventFns.add(fn);
       return () => eventFns.delete(fn);
@@ -179,6 +180,23 @@ describe("the desktop protocol bridge (ADR 0375)", () => {
     main.lifecycle({ updateRequired: true, update: OLDER as never });
     expect(dp.state?.updateRequired).toBe(true);
     expect(changes).toHaveLength(1);
+  });
+
+  it("names a Daily Briefing call for the main process, which picks its route (ADR 0390)", async () => {
+    const { main, dp } = await started();
+    main.answer((_c, req) => ({ kind: "response", generation: req.generation, status: 200, json: true, body: { sources: [] } }));
+    expect(await dp.briefing({ call: "sources" })).toEqual({ status: 200, body: { sources: [] } });
+    await dp.briefing({ call: "setRoutine", time: "07:30", timezone: "UTC" });
+    expect(main.calls.slice(-2)).toEqual([
+      ["briefing", { generation: 1, call: "sources" }],
+      ["briefing", { generation: 1, call: "setRoutine", time: "07:30", timezone: "UTC" }],
+    ]);
+    main.answer((_c, req) => ({ kind: "response", generation: req.generation, status: 502, json: false, body: null }));
+    expect(await dp.briefing({ call: "routine" })).toEqual({ status: 502, body: null });
+    main.answer((_c, req) => ({ kind: "error", generation: req.generation, code: "invalid", message: "That request isn't allowed." }));
+    await expect(dp.briefing({ call: "routine" })).rejects.toMatchObject({ code: "invalid" });
+    main.lifecycle({ generation: 2, locked: true });
+    await expect(dp.briefing({ call: "sources" })).rejects.toMatchObject({ code: "locked" });
   });
 
   it("refuses requests the transport has no channel for", async () => {

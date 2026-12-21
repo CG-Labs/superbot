@@ -3,7 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { parseAccount, parseSignIn } from "./sessions.mjs";
-import { parseChallenge, parseCommand, parseDiscover, parseGet, parseSubscribe, parseUnsubscribe } from "./transport.mjs";
+import { parseBriefing, parseChallenge, parseCommand, parseDiscover, parseGet, parseSubscribe, parseUnsubscribe } from "./transport.mjs";
 
 /** The app is served from this privileged scheme rather than file://, so it has one origin. */
 export const APP_SCHEME = "app";
@@ -62,6 +62,7 @@ export const IPC = Object.freeze({
   protocolChallenge: "superbot:protocol-challenge",
   protocolSubscribe: "superbot:protocol-subscribe",
   protocolUnsubscribe: "superbot:protocol-unsubscribe",
+  protocolBriefing: "superbot:protocol-briefing",
 });
 
 export const MAX_URL_LENGTH = 2048;
@@ -131,6 +132,7 @@ export function ipcHandlers({ appInfo, openExternal, session, transport }) {
     [IPC.protocolChallenge]: { parse: oneArg(parseChallenge), run: settled((r) => transport.challenge(r)) },
     [IPC.protocolSubscribe]: { parse: oneArg(parseSubscribe), run: settled((r, sender) => transport.subscribe(r.generation, r, sender)) },
     [IPC.protocolUnsubscribe]: { parse: oneArg(parseUnsubscribe), run: (r, sender) => transport.unsubscribe(r, sender) },
+    [IPC.protocolBriefing]: { parse: oneArg(parseBriefing), run: settled((r) => transport.briefing(r)) },
     [IPC.sessionStatus]: { parse: noArgs, run: () => session.status() },
     [IPC.signIn]: { parse: oneArg(parseSignIn), run: (request) => session.signIn(request) },
     [IPC.cancelSignIn]: { parse: noArgs, run: () => session.cancelSignIn() },

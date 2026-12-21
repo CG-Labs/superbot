@@ -5,14 +5,18 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { standInBotd } from "./testing.mjs";
 import {
+  BRIEFING_CALLS,
   BUILD_HEADER,
   LAST_EVENT_ID_HEADER,
+  LOCAL_TIME,
   MAX_STREAMS_PER_WINDOW,
   PATTERNS,
   PROTOCOL_VERSION,
   PUSH,
   VERSION_HEADER,
+  TIME_ZONE,
   createTransport,
+  parseBriefing,
   parseChallenge,
   parseCommand,
   parseDiscover,
@@ -392,6 +396,69 @@ describe("the main-process transport (ADR 0375)", () => {
       await botd.close();
     }
   });
+
+  it("sends the Daily Briefing's calls to their fixed routes with the session (ADR 0390)", async () => {
+    const sent = [];
+    const transport = createTransport({
+      vault: fakeVault("https://bots.example.test/superbot"),
+      fetch: async (url, init) => {
+        sent.push({ url, init });
+        return new Response('{"ok":true}', { status: 200, headers: { "Content-Type": "application/json" } });
+      },
+    });
+    const g = transport.generation;
+    for (const call of ["sources", "connect", "disconnect", "routine", "pause", "resume", "removeRoutine"]) {
+      const res = await transport.briefing({ generation: g, call });
+      assert.deepEqual(res, { kind: "response", generation: g, status: 200, json: true, body: { ok: true } });
+    }
+    await transport.briefing({ generation: g, call: "message", ref: "AAMk.x~1" });
+    await transport.briefing({ generation: g, call: "setRoutine", time: "07:30", timezone: "Europe/London" });
+    assert.deepEqual(
+      sent.map((s) => `${s.init.method} ${s.url.replace("https://bots.example.test/superbot", "")}`),
+      [
+        "GET /api/sources",
+        "POST /api/sources/m365/connect",
+        "DELETE /api/sources/m365",
+        "GET /api/briefing/routine",
+        "POST /api/briefing/routine/pause",
+        "POST /api/briefing/routine/resume",
+        "DELETE /api/briefing/routine",
+        "GET /api/sources/m365/messages/AAMk.x~1",
+        "PUT /api/briefing/routine",
+      ],
+    );
+    assert.deepEqual(JSON.parse(sent.at(-1).init.body), { time: "07:30", timezone: "Europe/London" });
+    for (const s of sent) {
+      assert.equal(s.init.headers.Authorization, `Bearer ${TOKEN}`, "these routes need the person's session");
+      assert.equal(s.init.redirect, "error");
+    }
+  });
+
+  it("holds only the briefing calls that start something while the versions differ (Q21)", async () => {
+    const { botd, transport, gen } = await setup();
+    try {
+      botd.protocol.version = "2.0";
+      assert.equal((await transport.get({ generation: gen(), resource: "snapshot" })).status, 426);
+      const before = botd.seen.requests.length;
+      for (const r of [{ call: "connect" }, { call: "resume" }, { call: "setRoutine", time: "07:00", timezone: "UTC" }]) {
+        const held = await transport.briefing({ generation: gen(), ...r });
+        assert.equal(held.status, 426, r.call);
+        assert.equal(held.local, true);
+      }
+      assert.equal(botd.seen.requests.length, before, "nothing that starts work reached botd");
+      for (const call of ["pause", "disconnect", "removeRoutine", "sources", "routine"]) {
+        await transport.briefing({ generation: gen(), call });
+      }
+      assert.deepEqual(
+        botd.seen.requests.slice(before).map((r) => r.path),
+        ["/api/briefing/routine/pause", "/api/sources/m365", "/api/briefing/routine", "/api/sources", "/api/briefing/routine"],
+        "stopping and reading never wait",
+      );
+      assert.equal((await transport.briefing({ generation: gen() + 1, call: "sources" })).code, "session_changed");
+    } finally {
+      await botd.close();
+    }
+  });
 });
 
 describe("withTransport: session changes end the generation", () => {
@@ -488,6 +555,34 @@ describe("protocol call argument checks", () => {
     }
     assert.deepEqual(parseUnsubscribe({ subscriptionId: "sub_00000001" }), { subscriptionId: "sub_00000001" });
     assert.equal(parseUnsubscribe({ subscriptionId: "sub_00000001", generation: 1 }), null);
+
+    assert.deepEqual(parseBriefing({ generation: 1, call: "sources" }), { generation: 1, call: "sources" });
+    assert.deepEqual(parseBriefing({ generation: 1, call: "message", ref: "m_1" }), { generation: 1, call: "message", ref: "m_1" });
+    assert.deepEqual(parseBriefing({ generation: 1, call: "setRoutine", time: "23:59", timezone: "America/Argentina/Buenos_Aires" }), {
+      generation: 1,
+      call: "setRoutine",
+      time: "23:59",
+      timezone: "America/Argentina/Buenos_Aires",
+    });
+    for (const bad of [
+      { generation: 1, call: "admin" },
+      { generation: 1, call: "toString" },
+      { generation: 1, call: "__proto__" },
+      { generation: 1, call: "message" },
+      { generation: 1, call: "message", ref: "../../api/v1/snapshot" },
+      { generation: 1, call: "message", ref: "a/b" },
+      { generation: 1, call: "sources", ref: "m_1" },
+      { generation: 1, call: "setRoutine", time: "7:30", timezone: "UTC" },
+      { generation: 1, call: "setRoutine", time: "24:00", timezone: "UTC" },
+      { generation: 1, call: "setRoutine", time: "07:30", timezone: "../etc" },
+      { generation: 1, call: "setRoutine", time: "07:30" },
+      { generation: 1, call: "pause", time: "07:30" },
+      { generation: 1, call: "sources", path: "/api/admin" },
+      { generation: 0, call: "sources" },
+      null,
+    ]) {
+      assert.equal(parseBriefing(bad), null, JSON.stringify(bad));
+    }
   });
 });
 
@@ -521,4 +616,13 @@ describe("one contract across the main process and the page", () => {
       assert.equal(m[1], String(re), name);
     }
   });
+
+  it("names the Daily Briefing's routes, time and zone checks as src/protocol/briefing.ts does", () => {
+    const ts = fs.readFileSync(path.join(here, "../src/protocol/briefing.ts"), "utf8");
+    const routes = Object.fromEntries([...ts.matchAll(/^  (\w+): \{ method: "(\w+)", path: "([^"]+)" \},$/gm)].map((m) => [m[1], { method: m[2], path: m[3] }]));
+    assert.deepEqual(routes, Object.fromEntries(Object.entries(BRIEFING_CALLS).map(([k, { method, path: p }]) => [k, { method, path: p }])));
+    assert.equal(ts.match(/^export const LOCAL_TIME = (\/.+\/);$/m)[1], String(LOCAL_TIME));
+    assert.equal(ts.match(/^const ZONE_SHAPE = (\/.+\/);$/m)[1], String(TIME_ZONE));
+  });
 });
+

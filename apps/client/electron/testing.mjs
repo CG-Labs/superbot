@@ -83,6 +83,14 @@ export async function standInBotd({ user = { id: "u_alice", email: "alice@exampl
       return send(200, { user, session, token, client: "windows" });
     }
     if (u.pathname === "/api/protocol" || u.pathname.startsWith("/api/v1/")) return serveProtocol(req, res, u, send);
+    if (/^\/api\/(sources|briefing)(\/|$)/.test(u.pathname)) {
+      let raw = "";
+      for await (const chunk of req) raw += chunk;
+      seen.requests.push({ method: req.method, path: u.pathname, headers: { ...req.headers }, body: raw ? JSON.parse(raw) : undefined });
+      const bearer = (req.headers.authorization ?? "").replace(/^Bearer /, "");
+      if (!protocol.users.has(bearer) || seen.revoked.includes(bearer)) return send(401, { code: "unauthorized", error: "Sign in again." });
+      return send(200, { ok: true });
+    }
     if (req.method === "DELETE" && u.pathname === "/api/auth/session") {
       seen.revoked.push((req.headers.authorization ?? "").replace(/^Bearer /, ""));
       return send(200, { ok: true });

@@ -73,6 +73,7 @@ describe("preload", () => {
       "onProtocolEvent",
       "onProtocolLifecycle",
       "openExternal",
+      "protocolBriefing",
       "protocolChallenge",
       "protocolCommand",
       "protocolDiscover",
@@ -124,6 +125,7 @@ describe("preload", () => {
     await api.protocolChallenge({ generation: 1, cardId: "card_1", request: { rev: "2", digest, protocolVersion: "1.0" } });
     await api.protocolSubscribe({ generation: 1, subscriptionId: "sub_00000001", cursor: "cur_1" });
     await api.protocolUnsubscribe({ subscriptionId: "sub_00000001" });
+    await api.protocolBriefing({ generation: 1, call: "setRoutine", time: "07:30", timezone: "Europe/London" });
     assert.deepEqual(JSON.parse(JSON.stringify(invoked)), [
       [IPC.appInfo],
       [IPC.openExternal, "https://example.com"],
@@ -142,6 +144,7 @@ describe("preload", () => {
       [IPC.protocolChallenge, { generation: 1, cardId: "card_1", request: { rev: "2", digest, protocolVersion: "1.0" } }],
       [IPC.protocolSubscribe, { generation: 1, subscriptionId: "sub_00000001", cursor: "cur_1" }],
       [IPC.protocolUnsubscribe, { subscriptionId: "sub_00000001" }],
+      [IPC.protocolBriefing, { generation: 1, call: "setRoutine", time: "07:30", timezone: "Europe/London" }],
     ]);
     assert.deepEqual(new Set(invoked.map(([c]) => c)), new Set(Object.values(IPC)));
   });
@@ -265,6 +268,11 @@ describe("preload", () => {
       ["protocolSubscribe", { generation: 1, subscriptionId: "s", cursor: 1 }],
       ["protocolUnsubscribe", { subscriptionId: "s", generation: 1 }],
       ["protocolUnsubscribe", undefined],
+      ["protocolBriefing", { generation: 1 }],
+      ["protocolBriefing", { generation: 1, call: 2 }],
+      ["protocolBriefing", { generation: 1, call: "message", ref: { toString: () => "m1" } }],
+      ["protocolBriefing", { generation: 1, call: "sources", path: "/api/v1/snapshot" }],
+      ["protocolBriefing", { generation: 1, call: "sources", headers: { Authorization: "x" } }],
     ]) {
       await assert.rejects(api[fn](bad), TypeError, `${fn} ${JSON.stringify(bad)?.slice(0, 80)}`);
     }
