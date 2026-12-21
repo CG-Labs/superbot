@@ -115,6 +115,40 @@ import Testing
         }
     }
 
+    /// Tags after 🏴 are shown only as a whole subdivision flag; any other tags are drawn as
+    /// code points and block the decision.
+    @Test func onlyWholeSubdivisionFlagsMayCarryTags() throws {
+        func tags(_ text: String) -> [Unicode.Scalar] { text.unicodeScalars.map { Unicode.Scalar($0.value + 0xE0000)! } }
+        let cancel: Unicode.Scalar = "\u{E007F}"
+        let malformed: [[Unicode.Scalar]] = [
+            tags("c"),
+            tags("gbsct"),
+            [cancel],
+            tags("gb") + [cancel],
+            tags("gbengxx") + [cancel],
+            tags("GBSCT") + [cancel],
+            tags("gb-ct") + [cancel],
+            tags("gbsct") + [cancel] + tags("c"),
+            tags("gbsct") + [cancel, cancel],
+        ]
+        for sequence in malformed {
+            var value = "acme🏴"
+            value.unicodeScalars.append(contentsOf: sequence)
+            value += "corp"
+            let card = try review(try ReviewFixtures.approval(terms: [("To", value)]))
+            let codes = sequence.map { "⟨U+" + String($0.value, radix: 16, uppercase: true) + "⟩" }.joined()
+            #expect(card.blocks == [.unsafeText(field: "term 1 value")], "\(codes)")
+            #expect(card.terms[0].shownValue == "acme🏴" + codes + "corp")
+        }
+        for region in ["gbeng", "gbsct", "gbwls", "usca", "fr75c"] {
+            var value = "Team 🏴"
+            value.unicodeScalars.append(contentsOf: tags(region) + [cancel])
+            let card = try review(try ReviewFixtures.approval(terms: [("Team", value)]))
+            #expect(card.isReviewable, "\(region)")
+            #expect(card.terms[0].shownValue == value)
+        }
+    }
+
     @Test func titlesAndLabelsMayNotBreakLines() throws {
         let card = try review(try ReviewFixtures.approval(title: "Pay\nnow", terms: [("A\tB", "ok")]))
         #expect(card.blocks == [.unsafeText(field: "title"), .unsafeText(field: "term 1 label")])

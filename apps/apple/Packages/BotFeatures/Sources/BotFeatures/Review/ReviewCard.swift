@@ -195,10 +195,11 @@ public enum ReviewText {
 
     /// Invisible characters are allowed only where an emoji needs them: a zero-width joiner
     /// between two pictographs, as in a family; a text or emoji variation selector right after an
-    /// emoji, as in ❤️; and tag characters inside a subdivision flag, as in 🏴󠁧󠁢󠁳󠁣󠁴󠁿. Anywhere else they
+    /// emoji, as in ❤️; and the tags of a whole subdivision flag, as in 🏴󠁧󠁢󠁳󠁣󠁴󠁿. Anywhere else they
     /// hide between letters.
     private static func isSafe(_ character: Character, multiline: Bool) -> Bool {
         let scalars = Array(character.unicodeScalars)
+        let flag = flagTags(scalars)
         for (index, scalar) in scalars.enumerated() where !isSafe(scalar, multiline: multiline) {
             guard index > 0, let first = scalars.first, isSafe(first, multiline: multiline) else { return false }
             switch scalar.value {
@@ -207,7 +208,7 @@ public enum ReviewText {
             case 0xFE0E, 0xFE0F:
                 guard scalars[index - 1].properties.isEmoji, !isInvisible(scalars[index - 1]) else { return false }
             case 0xE0020...0xE007F:
-                guard first == "\u{1F3F4}" else { return false }
+                guard flag?.contains(index) == true else { return false }
             default:
                 return false
             }
@@ -232,6 +233,17 @@ public enum ReviewText {
     /// the blank Braille pattern.
     private static func isInvisible(_ scalar: Unicode.Scalar) -> Bool {
         scalar.properties.isDefaultIgnorableCodePoint || scalar == "\u{2800}"
+    }
+
+    /// Where a well-formed subdivision flag's tags sit: right after 🏴, three to six tags for
+    /// lowercase letters or digits (a region and subdivision such as `gbsct`), then the cancel tag.
+    private static func flagTags(_ scalars: [Unicode.Scalar]) -> ClosedRange<Int>? {
+        guard scalars.first == "\u{1F3F4}", let end = scalars.firstIndex(of: "\u{E007F}") else { return nil }
+        let spec = scalars[1..<end]
+        guard (3...6).contains(spec.count),
+            spec.allSatisfy({ (0xE0030...0xE0039).contains($0.value) || (0xE0061...0xE007A).contains($0.value) })
+        else { return nil }
+        return 1...end
     }
 
     private static func isPictograph(_ scalar: Unicode.Scalar) -> Bool {
