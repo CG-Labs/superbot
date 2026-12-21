@@ -4,7 +4,8 @@
 //! SQLite holds the rules a reply's text depends on, whatever code path writes it: a chunk
 //! lands only on a streaming reply of its own generation, exactly at the reply's UTF-8 byte
 //! length, a closed reply never streams again, and a committed message never changes thread,
-//! role or author.
+//! role or author. A Draft belongs to a member of its thread and only moves to newer
+//! revisions, so a stale save can never bring back a revision a send consumed.
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 
@@ -133,7 +134,24 @@ WHEN NEW.thread_id <> OLD.thread_id OR NEW.role <> OLD.role OR NEW.author_id IS 
 BEGIN SELECT RAISE(ABORT, 'protocol chat: a message keeps its identity and only moves to newer revisions'); END;
 ";
 
-const MIGRATIONS: [&str; 1] = [V1];
+/// Drafts (ADR 0381): the commit that set each revision, so an unchanged save can name it,
+/// and the rules a Draft keeps whatever code path writes it.
+const V2: &str = "
+ALTER TABLE protocol_chat_drafts ADD COLUMN epoch TEXT;
+ALTER TABLE protocol_chat_drafts ADD COLUMN at_seq INTEGER;
+
+CREATE TRIGGER protocol_chat_drafts_member BEFORE INSERT ON protocol_chat_drafts
+WHEN NOT EXISTS (
+  SELECT 1 FROM protocol_chat_members m WHERE m.thread_id = NEW.thread_id AND m.account_id = NEW.account_id
+)
+BEGIN SELECT RAISE(ABORT, 'protocol chat: a Draft is a thread member''s own'); END;
+
+CREATE TRIGGER protocol_chat_drafts_forward BEFORE UPDATE ON protocol_chat_drafts
+WHEN NEW.rev <= OLD.rev OR NEW.account_id <> OLD.account_id OR NEW.thread_id <> OLD.thread_id
+BEGIN SELECT RAISE(ABORT, 'protocol chat: a Draft only moves to newer revisions'); END;
+";
+
+const MIGRATIONS: [&str; 2] = [V1, V2];
 
 pub const VERSION: i64 = MIGRATIONS.len() as i64;
 

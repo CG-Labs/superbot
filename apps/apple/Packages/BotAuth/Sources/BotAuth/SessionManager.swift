@@ -65,6 +65,8 @@ public struct SignOutReport: Sendable, Equatable {
 public struct BoundSession: Sendable {
     public let endpoint: ServerEndpoint
     public let partition: Partition
+    /// The window this binding belongs to: switching it away ends the streams opened through it.
+    let window = UUID()
     private let manager: SessionManager
 
     init(endpoint: ServerEndpoint, partition: Partition, manager: SessionManager) {
@@ -80,14 +82,102 @@ public struct BoundSession: Sendable {
     public func client(clientBuild: String? = nil) -> BotClient {
         .live(endpoint: endpoint, clientBuild: clientBuild, session: token)
     }
+
+    /// `client`'s event stream after `cursor`, which the manager ends, closing the connection,
+    /// when the app locks (``BotAPIError/locked``), this Account is signed out, forgotten or
+    /// purged (``BotAPIError/unauthorized(message:)``), or this window switches away
+    /// (``BotAPIError/cancelled``). An open stream never asks for the token again, so without
+    /// this it would keep delivering after any of those. Throws ``BotAPIError/locked`` at once
+    /// while locked; botd's refusals, such as `410`, end the stream with their error.
+    public func events(from client: BotClient, after cursor: String) async throws(BotAPIError) -> SessionEventStream {
+        let (stream, continuation) = AsyncThrowingStream.makeStream(of: StreamEvent.self)
+        let pump = Pump()
+        continuation.onTermination = { _ in pump.cancel() }
+        let id = try await manager.openStream(partition, window: window) { error in
+            pump.end(error)
+            continuation.finish(throwing: error)
+        }
+        // Opening is inside the task too, so ending the stream also cancels a request still
+        // waiting for its answer.
+        pump.start { [manager] in
+            do {
+                for try await event in try await client.events(after: cursor) { continuation.yield(event) }
+                continuation.finish()
+            } catch {
+                continuation.finish(throwing: error)
+            }
+            await manager.closeStream(id)
+        }
+        return SessionEventStream(events: stream, pump: pump)
+    }
+}
+
+/// One window's event stream from ``BoundSession/events(from:after:)``. Once the manager ends
+/// it, the next read throws why, even if events were already waiting to be read.
+public struct SessionEventStream: AsyncSequence, Sendable {
+    public typealias Element = StreamEvent
+
+    let events: AsyncThrowingStream<StreamEvent, any Error>
+    let pump: Pump
+
+    public func makeAsyncIterator() -> Iterator {
+        Iterator(events: events.makeAsyncIterator(), pump: pump)
+    }
+
+    public struct Iterator: AsyncIteratorProtocol {
+        var events: AsyncThrowingStream<StreamEvent, any Error>.Iterator
+        let pump: Pump
+
+        public mutating func next() async throws -> StreamEvent? {
+            if let ending = pump.ending { throw ending }
+            let event = try await events.next()
+            if let ending = pump.ending { throw ending }
+            return event
+        }
+    }
+}
+
+/// The task copying one stream, cancelled once its consumer or the manager ends it, even if
+/// that happens before it starts.
+final class Pump: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: Task<Void, Never>?
+    private var cancelled = false
+    private var endedWith: BotAPIError?
+
+    /// Why the manager ended the stream, if it did.
+    var ending: BotAPIError? { lock.withLock { endedWith } }
+
+    func end(_ error: BotAPIError) {
+        lock.withLock { endedWith = endedWith ?? error }
+        cancel()
+    }
+
+    func start(_ body: @escaping @Sendable () async -> Void) {
+        let task = Task { await body() }
+        let cancel = lock.withLock {
+            self.task = task
+            return cancelled
+        }
+        if cancel { task.cancel() }
+    }
+
+    func cancel() {
+        let task = lock.withLock {
+            cancelled = true
+            return self.task
+        }
+        task?.cancel()
+    }
 }
 
 /// The app's sessions (ADR 0371): sign-in into the vault, the app lock, per-partition binding
 /// for switching, and sign-out that revokes on botd and then purges everything local.
 ///
-/// Locking wipes every token held in memory and cancels a sign-in in progress; while locked no
-/// token is handed out and no sign-in starts, but signing out still works. Every purge also bumps
-/// an epoch, so a Keychain read that was in flight can't put a token back.
+/// Locking wipes every token held in memory, ends every open event stream and cancels a sign-in
+/// in progress; while locked no token is handed out and no sign-in starts, but signing out still
+/// works. Every purge also bumps an epoch, so a Keychain read that was in flight can't put a
+/// token back.
 public actor SessionManager {
     public typealias Sessions = @Sendable (ServerEndpoint) -> any SessionService
     public typealias PurgeHook = @Sendable (PurgeScope) async -> Void
@@ -112,6 +202,14 @@ public actor SessionManager {
     /// Bumped each time a partition's stored session is replaced, so a read that spans the
     /// replacement can't put the old token back in memory.
     private var generations: [Partition: Int] = [:]
+    /// Event streams open through ``BoundSession/events(from:after:)``.
+    private var streams: [UUID: OpenStream] = [:]
+
+    private struct OpenStream {
+        let partition: Partition
+        let window: UUID
+        let end: @Sendable (BotAPIError) -> Void
+    }
 
     public init(
         vault: any SessionVault,
@@ -135,6 +233,7 @@ public actor SessionManager {
     public func lock() {
         epoch += 1
         wipeCache { _ in true }
+        endStreams(.locked) { _ in true }
         signInTask?.cancel()
         guard lockState != .locked else { return }
         lockState = .locked
@@ -261,6 +360,13 @@ public actor SessionManager {
 
     /// Moves a window from one Account to another: the old Account's token leaves memory (other
     /// windows read it again from the Keychain), and the new one must be signed in and unlocked.
+    /// Moves `window` to another Account, as ``switchAccount(from:to:)``, after ending every
+    /// stream opened through it, even when the switch then fails.
+    public func switchAccount(_ window: BoundSession, to new: Partition) async throws(SignInError) -> BoundSession {
+        endStreams(.cancelled) { $0.window == window.window }
+        return try await switchAccount(from: window.partition, to: new)
+    }
+
     public func switchAccount(from old: Partition?, to new: Partition) async throws(SignInError) -> BoundSession {
         try requireUnlocked()
         if let old, old != new { cache.removeValue(forKey: old)?.wipe() }
@@ -323,6 +429,7 @@ public actor SessionManager {
     public func forget(_ partition: Partition) async {
         epoch += 1
         wipeCache { $0 == partition }
+        endStreams(signedOut) { $0.partition == partition }
         try? await vault.remove(partition)
         await runHooks(.partition(partition))
     }
@@ -343,6 +450,7 @@ public actor SessionManager {
         epoch += 1
         var partitions = Set(cache.keys.filter(scope.covers))
         wipeCache(scope.covers)
+        endStreams(signedOut) { scope.covers($0.partition) }
         var listingFailure: String?
         if case .partition(let only) = scope {
             partitions.insert(only)
@@ -397,6 +505,31 @@ public actor SessionManager {
             }
         } catch {
             return .failed(error)
+        }
+    }
+
+    // MARK: Streams
+
+    func openStream(_ partition: Partition, window: UUID, end: @escaping @Sendable (BotAPIError) -> Void) throws(BotAPIError) -> UUID {
+        guard lockState == .unlocked else { throw .locked }
+        let id = UUID()
+        streams[id] = OpenStream(partition: partition, window: window, end: end)
+        return id
+    }
+
+    func closeStream(_ id: UUID) {
+        streams[id] = nil
+    }
+
+    /// How many streams are open, for tests.
+    public var openStreams: Int { streams.count }
+
+    private var signedOut: BotAPIError { .unauthorized(message: "Signed out of this Account. Sign in again.") }
+
+    private func endStreams(_ error: BotAPIError, _ which: (OpenStream) -> Bool) {
+        for (id, stream) in streams where which(stream) {
+            streams[id] = nil
+            stream.end(error)
         }
     }
 

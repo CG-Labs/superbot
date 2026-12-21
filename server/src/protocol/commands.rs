@@ -1,8 +1,9 @@
 //! `POST /api/v1/commands` and `GET /api/v1/commands/{commandId}` (ADR 0377). Each command
 //! runs once per (Server, Account, command ID) through the ordered log (ADR 0363), which
 //! keeps its receipt with its commit. The Account is the signed-in person's, never one the
-//! body names. `message.send` (R7, ADR 0376), `read.advance` (R9) and `card.decide` (R10, in
-//! [`super::decisions`]) are served; the other kinds answer `501` until their slice lands.
+//! body names. `draft.save` (R8, ADR 0381), `message.send` (R7, ADR 0376), `read.advance`
+//! (R9) and `card.decide` (R10, in [`super::decisions`]) are served; `bots.arrange` answers
+//! `501` until its slice lands.
 
 use super::read;
 use super::replay::{Reader, no_store};
@@ -58,10 +59,17 @@ pub async fn submit(State(app): State<AppState>, Extension(c): Extension<Caller>
             let version = app.protocol.version().to_string();
             answer(app.db.with_conn(|conn| log::submit(conn, &reader.scope, &body, db::now(), |ctx| chat::send(ctx, &version, &body))))
         }
+        Some("draft.save") => {
+            let cmd = match chat::drafts::Save::parse(&body, &app.protocol.version().to_string()) {
+                Ok(cmd) => cmd,
+                Err(why) => return invalid_request(why),
+            };
+            answer(app.db.with_conn(|conn| log::submit(conn, &reader.scope, &body, db::now(), |ctx| chat::drafts::save(ctx, &cmd))))
+        }
         Some("card.decide") => super::decisions::command(&app, &c, &by, &body).await,
         // Unless its command ID already has a receipt: then `submit` answers it as any reuse,
         // with the stored answer or `command_id_reused`.
-        Some("draft.save" | "bots.arrange") => {
+        Some("bots.arrange") => {
             let id = body.get("commandId").and_then(Value::as_str).unwrap_or_default();
             match app.db.with_conn(|conn| log::lookup(conn, &reader.scope, id)) {
                 Ok(Some(_)) => answer(app.db.with_conn(|conn| log::submit(conn, &reader.scope, &body, db::now(), |_| Err(log::Abort::Failed("not served yet".into()))))),

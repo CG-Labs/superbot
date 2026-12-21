@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # The Mac CI run (ADR 0361): preflight, generate the Xcode project, lint, build both apps
-# unsigned, run the package, macOS and iOS Simulator tests, and pack the unsigned apps. The
-# apple workflow's `mac` job runs it with --runner on the self-hosted unsigned runner; on your
-# own Mac, run it without. --dry-run prints every command, and works on Linux.
+# unsigned, run the package, macOS and iOS Simulator tests, run the Entra checkpoint's Apple
+# suite when Rust is installed (ADR 0380), and pack the unsigned apps. The apple workflow's
+# `mac` job runs it with --runner on the self-hosted unsigned runner; on your own Mac, run it
+# without. --dry-run prints every command, and works on Linux.
 set -euo pipefail
 # shellcheck source=SCRIPTDIR/lib.sh
 source "$(dirname "$0")/lib.sh"
 
-all_steps="preflight,generate,lint,build,test,package"
+all_steps="preflight,generate,lint,build,test,checkpoint,package"
 
 usage() {
   cat <<EOF
@@ -58,6 +59,14 @@ for step in "${chosen[@]}"; do
     lint) "$SCRIPTS_DIR/lint.sh" ;;
     build) "$SCRIPTS_DIR/build.sh" --out "$out" --configuration Release ;;
     test) "$SCRIPTS_DIR/test.sh" --out "$out" ;;
+    checkpoint)
+      # C3 (ADR 0380) on a real Mac, against botds built from this checkout: evidence in
+      # $out/checkpoint for C4. Without Rust the Linux run's evidence stands alone.
+      if dry_run || command -v cargo >/dev/null; then
+        run "$REPO_DIR/protocol/checkpoints/entra.sh" --out "$out/checkpoint" apple
+      else
+        log "no cargo on this Mac: skipping the Entra checkpoint"
+      fi ;;
     package) "$SCRIPTS_DIR/package.sh" --out "$out" --configuration Release ;;
   esac
   end

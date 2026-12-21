@@ -8,7 +8,8 @@ name: apple
 # this workflow. Swift 6.2, because the protocol bindings' generator needs it.
 #
 # The `mac` job builds both apps unsigned, lints, runs the package, macOS and iOS Simulator
-# tests and keeps the unsigned apps, on a self-hosted Apple silicon Mac (ADR 0361, runbook in
+# tests, runs the Entra checkpoint's Apple suite when the Mac has Rust (ADR 0380) and keeps the
+# unsigned apps and that evidence, on a self-hosted Apple silicon Mac (ADR 0361, runbook in
 # docs/ops/apple-mac-runner.md). `runner-checks` tests that job's scripts and its gate on Linux
 # on every run, so they're checked before the Mac is on.
 on:
@@ -17,6 +18,7 @@ on:
       - 'apps/apple/**'
       - 'apps/client/src/tokens.json'
       - 'protocol/v1/**'
+      - 'protocol/checkpoints/**'
       - '.github/workflows/apple.yml'
       - '.github/actionlint.yaml'
       - 'server/tests/apple_mac_runner.rs'
@@ -25,6 +27,7 @@ on:
       - 'apps/apple/**'
       - 'apps/client/src/tokens.json'
       - 'protocol/v1/**'
+      - 'protocol/checkpoints/**'
       - '.github/workflows/apple.yml'
       - '.github/actionlint.yaml'
       - 'server/tests/apple_mac_runner.rs'
@@ -103,7 +106,7 @@ jobs:
         with:
           persist-credentials: false
           clean: true
-      - name: Preflight, generate, lint, build, test and package, unsigned
+      - name: Preflight, generate, lint, build, test, checkpoint and package, unsigned
         run: apps/apple/scripts/ci-mac.sh --runner --out "$RUNNER_TEMP/superbot-apple"
       - name: Keep the unsigned apps
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -112,6 +115,14 @@ jobs:
           path: ${{ runner.temp }}/superbot-apple/artifacts
           if-no-files-found: error
           retention-days: 14
+      - name: Keep the Entra checkpoint evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: entra-checkpoint-evidence-mac-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/superbot-apple/checkpoint/evidence
+          if-no-files-found: ignore
+          retention-days: 90
       - name: Keep the test results
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

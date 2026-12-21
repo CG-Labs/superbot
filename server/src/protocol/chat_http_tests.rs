@@ -374,8 +374,13 @@ async fn a_send_commits_once_and_every_retry_gets_its_receipt() {
         (409, Some("command_id_reused")),
         "a used ID is reused whatever its kind"
     );
-    let unused = json!({ "protocolVersion": "1.0", "commandId": "cmd_ana_save_0001", "kind": "draft.save", "threadId": "th_ana", "baseRev": "1", "text": "x" });
-    assert_eq!(post(port, &ana, &unused).await.0, 501);
+    let stale_save = json!({ "protocolVersion": "1.0", "commandId": "cmd_ana_save_0001", "kind": "draft.save", "threadId": "th_ana", "baseRev": "0", "text": "x" });
+    let (code, conflict) = post(port, &ana, &stale_save).await;
+    assert_eq!(
+        (code, &conflict["draft"]["sent"]["messageId"]),
+        (409, &first["entity"]["id"]),
+        "a save over the revision the send consumed conflicts: {conflict}"
+    );
     let not_found = json!({ "code": "not_found", "error": "No such command." });
     assert_eq!(
         get(port, &bob, "/api/v1/commands/cmd_ana_send_0001").await,
@@ -492,15 +497,13 @@ async fn bad_or_foreign_sends_are_refused_and_not_kept() {
             "{body}"
         );
     }
-    for kind in ["draft.save", "bots.arrange"] {
-        let body =
-            json!({ "protocolVersion": "1.0", "commandId": "cmd_ana_kind_0001", "kind": kind });
-        assert_eq!(
-            post(port, &ana, &body).await.0,
-            501,
-            "{kind} is a later slice's"
-        );
-    }
+    let arrange =
+        json!({ "protocolVersion": "1.0", "commandId": "cmd_ana_kind_0001", "kind": "bots.arrange" });
+    assert_eq!(
+        post(port, &ana, &arrange).await.0,
+        501,
+        "bots.arrange is a later slice's"
+    );
     assert_eq!(
         head(&app, &scope_of(&app, "acct_ana")).seq,
         before.seq,
