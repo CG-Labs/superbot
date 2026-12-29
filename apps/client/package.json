@@ -56,6 +56,12 @@
     "typescript": "~6.0.3",
     "wait-on": "^9.5.1"
   },
+  "overrides": {
+    "react-native-svg": {
+      "css-select": "^7.0.0"
+    },
+    "parse5": "^8.1.1"
+  },
   "scripts": {
     "start": "expo start",
     "android": "expo start --android",
@@ -101,6 +107,11 @@
         "displayName": "native",
         "preset": "jest-expo",
         "testPathIgnorePatterns": ["/node_modules/", "<rootDir>/scripts/", "<rootDir>/electron/", "\\.web\\.test\\.tsx$"],
+        "transformIgnorePatterns": [
+          "/node_modules/(?!(.pnpm|react-native|@react-native|@react-native-community|expo|@expo|@expo-google-fonts|react-navigation|@react-navigation|@sentry/react-native|native-base|standard-navigation|parse5|entities))",
+          "/node_modules/react-native-reanimated/plugin/",
+          "/node_modules/@react-native/babel-preset/"
+        ],
         "moduleNameMapper": { "^marked$": "<rootDir>/node_modules/marked/lib/marked.umd.js" }
       },
       {

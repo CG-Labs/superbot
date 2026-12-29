@@ -606,6 +606,8 @@ pub(crate) mod tests {
         wait_for(|| !x.watch_status().unwrap().following);
         let w = x.watch_status().unwrap();
         assert_eq!((w.lost, w.last_loss.as_deref()), (1, Some("Pub/Sub answered 503 Service Unavailable (UNAVAILABLE) to a pull")));
+        // Audited after the status moves, so it can land a moment later.
+        wait_for(|| audited(SUBSCRIPTION).iter().any(|e| e.details["state"] == "lost"));
         let lost: Vec<_> = audited(SUBSCRIPTION).into_iter().filter(|e| e.details["state"] == "lost").collect();
         assert!(lost.iter().any(|e| e.outcome == Outcome::Failure && e.details["error"] == "Pub/Sub answered 503 Service Unavailable (UNAVAILABLE) to a pull"));
         assert!(!format!("{lost:?}").contains("quoting"), "never Google's text");
@@ -621,7 +623,7 @@ pub(crate) mod tests {
         assert_eq!((w.following, w.lost), (true, 1));
         assert_eq!(get(&x, "GCP_GAP_TOKEN").as_deref(), Some("gcp-gap-2"));
         assert!(audited(SUBSCRIPTION).iter().any(|e| e.details["state"] == "resumed"));
-        assert!(audited("gcp-secret-manager").iter().any(|e| e.action == "secret.cache_refreshed" && e.details["trigger"] == "gcp-events-resumed"));
+        wait_for(|| audited("gcp-secret-manager").iter().any(|e| e.action == "secret.cache_refreshed" && e.details["trigger"] == "gcp-events-resumed"));
 
         // A message botd can't acknowledge comes back; that is a loss too, not a loop of reads.
         f.pubsub.ack_status.store(400, Ordering::SeqCst);
